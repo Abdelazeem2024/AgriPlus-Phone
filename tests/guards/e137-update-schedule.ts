@@ -2,11 +2,12 @@
  * E137: جدولة فحص التحديث — محاولة فاشلة مش فحص ناجح.
  *
  * المالك طلب إن التحديث يظهر حتى لو الجهاز قعد شهور، فالتطبيق بيفحص عند الفتح
- * وكل ٦ ساعات وهو مفتوح وفوراً لما الاتصال يرجع. والحارس ده بيقيس الجدولة نفسها:
+ * وكل ٦ ساعات وهو مفتوح، وforce بيختصر انتظار اليوم بس ما بيخترقش backoff
+ * ولا الفاصل الأدنى ٦ ساعات (U-081). والحارس ده بيقيس الجدولة نفسها:
  *  - أول فحص ⇒ بيتنفّذ وبيتسجّل.
  *  - فحص تاني في نفس اليوم ⇒ بيتخطى (مش بيضرب السيرفر كل فتحة).
- *  - محاولة من غير نت ⇒ **مابتتسجّلش**، فالفحص اللي بعدها بيحاول تاني فوراً.
- *  - رجوع الاتصال (force) ⇒ بيتنفّذ حتى لو النهارده اتفحص.
+ *  - محاولة من غير نت ⇒ **مابتتسجّلش** فحص ناجح، وتدخل backoff ساعة.
+ *  - رجوع الاتصال (force) داخل backoff/الفاصل الأدنى ⇒ محجوب، وبعدهما بيتنفّذ.
  *  - إصدار المستخدم رفضه ⇒ مفيش إشعار ليه تاني.
  *  - إصدار جديد متاح ⇒ إشعار مرة واحدة.
  */
@@ -69,18 +70,27 @@ nextOutcome = { state: 'none', offline: true, reason: 'تعذّر قراءة ب�
 r = await runUpdateCheckWithSchedule({ currentVersionCode: 1070060, now: NOW, check, notify });
 assert.strictEqual(r.marked, false, 'محاولة من غير نت ماحسبتش فحص');
 assert.strictEqual(shouldCheckToday(new Date(NOW.getTime() + 1000)), false, 'U-045: فشل الشبكة يدخل backoff ساعة فلا إعادة فورية');
-// النت رجع في نفس اللحظة
+// النت رجع بعد ثانيتين: U-081 force ما بيخترقش backoff
 nextOutcome = { state: 'none', reason: 'مفيش بيان تحديث (404)' };
+const callsBeforeForce = calls;
 r = await runUpdateCheckWithSchedule({ currentVersionCode: 1070060, now: new Date(NOW.getTime() + 2000), force: true, check, notify });
-assert.strictEqual(r.marked, true, 'ولما النت رجع، المحاولة اتسجّلت (مفيش تحديث حالياً)');
-assert.strictEqual(shouldCheckToday(new Date(NOW.getTime() + 3000)), false, 'وبعدها بقى مستحق بكرة');
+assert.strictEqual(r.outcome, null, 'force داخل backoff محجوب (U-081)');
+assert.strictEqual(r.marked, false, 'والمحاولة المحجوبة ماتسجّلتش');
+assert.strictEqual(calls, callsBeforeForce, 'ومفيش طلب إضافي للسيرفر');
+// بعد انتهاء backoff (ساعة) المحاولة بتمشي وبتتسجّل
+r = await runUpdateCheckWithSchedule({ currentVersionCode: 1070060, now: new Date(NOW.getTime() + 61 * 60 * 1000), force: true, check, notify });
+assert.strictEqual(r.marked, true, 'بعد انتهاء backoff، المحاولة اتسجّلت (مفيش تحديث حالياً)');
+assert.strictEqual(shouldCheckToday(new Date(NOW.getTime() + 62 * 60 * 1000)), false, 'وبعدها الفحص العادي مستحق بكرة');
 
-// ── ٥) force (رجوع الاتصال) بيتخطى العدّاد ──────────────────────────────
+// ── ٥) force بيختصر اليوم بعد الفاصل الأدنى بس ──────────────────────────
 const before = calls;
 nextOutcome = { state: 'available', manifest };
 notified.length = 0;
-r = await runUpdateCheckWithSchedule({ currentVersionCode: 1070060, now: new Date(NOW.getTime() + 4000), force: true, check, notify });
-assert.strictEqual(calls, before + 1, 'force بينادي السيرفر حتى لو النهارده اتفحص');
+r = await runUpdateCheckWithSchedule({ currentVersionCode: 1070060, now: new Date(NOW.getTime() + 62 * 60 * 1000), force: true, check, notify });
+assert.strictEqual(r.outcome, null, 'force داخل الفاصل الأدنى ٦ ساعات محجوب (U-081)');
+assert.strictEqual(calls, before, 'ومفيش طلب إضافي للسيرفر');
+r = await runUpdateCheckWithSchedule({ currentVersionCode: 1070060, now: new Date(NOW.getTime() + (61 + 361) * 60 * 1000), force: true, check, notify });
+assert.strictEqual(calls, before + 1, 'force بعد الفاصل الأدنى بينادي السيرفر حتى لو النهارده اتفحص');
 assert.deepStrictEqual(notified, [1080000], 'وبيبلّغ');
 
 // ── ٦) الإصدار المرفوض مايتكررش ────────────────────────────────────────
@@ -92,4 +102,4 @@ r = await runUpdateCheckWithSchedule({ currentVersionCode: 1070060, now: muchLat
 assert.strictEqual(r.marked, true, 'الفحص بيحصل عادي');
 assert.deepStrictEqual(notified, [], 'بس مفيش إشعار تاني لنفس الإصدار اللي اترفض');
 
-console.log('PASS E137: الفحص بيتسجّل بعد محاولة وصلت للسيرفر بس (المحاولة الفاشلة تدخل backoff متصاعد)، و٢٤ ساعة/force/رفض الإصدار كلهم مقاسين');
+console.log('PASS E137: الفحص بيتسجّل بعد محاولة وصلت للسيرفر بس (المحاولة الفاشلة تدخل backoff متصاعد)، وforce محجوب داخل backoff والفاصل الأدنى ٦ ساعات (U-081) وبيختصر اليوم بعدهما، ورفض الإصدار مقاس');
