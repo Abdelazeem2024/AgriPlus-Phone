@@ -1,0 +1,83 @@
+// E35: إعداد الإصدار والتوقيع لحزمة أندرويد — يُلصق في app/build.gradle بعد
+// إضافة مشروع أندرويد (E36 موقوف: مفيش مشروع أندرويد في المستودع).
+// رقم الإصدار بيتطابق مع package.json، والتوقيع بياخد المفتاح من متغيرات بيئة
+// على جهاز المالك — مفيش keystore ولا كلمة سر في المستودع.
+// ⚠️ الملف ده بيتلصق/بيتـapply **قبل** بلوك android في android/app/build.gradle.
+// إعلان release هنا فيه minifyEnabled true، والبلوك اللي بعديه بيقفله — والترتيب
+// ده هو اللي بينجد جسر SQLite من R8. متغيّرش الترتيب. الحارس e135 بيفشل لو اتغيّر.
+// (versionCode هنا رقم احتياطي فقط؛ الرقم الحقيقي بيتحسب من package.json في
+//  android/app/build.gradle بصيغة major×1000000 + minor×10000 + patch×10.)
+
+// ---------------------------------------------------------------------------
+// N41-02: ممنوع release غير موقّع أو موقّع بمفتاح ناقص الإعداد بصمت.
+// قبل كده: لو AGRI_ANDROID_KEYSTORE مش موجود، بلوك التوقيع كان بيبقى فاضي
+// وassembleRelease بيطلع APK غير موقّع (app-release-unsigned.apk) من غير أي
+// خطأ — حزمة شكلها جاهز وهي ماتتثبتش، أو أسوأ: حد يوقّعها بعدين بمفتاح
+// جديد فماتتركبش فوق نسخ العملاء. دلوقتي:
+//  - إعداد جزئي (بعض المتغيرات موجود وبعضها لأ، أو ملف keystore مش موجود)
+//    = فشل فوري وقت الإعداد، في أي مهمة.
+//  - مفيش إعداد خالص: مهام debug/الاختبارات/cap sync بتشتغل عادي، لكن أي
+//    مهمة release (assemble/bundle/package/sign) بتفشل قبل ما تبدأ.
+//  - استمرارية الشهادة نفسها (إن المفتاح هو مفتاح العملاء) بوابتها في
+//    build-android.yml: بصمة SHA-256 الفعلية بتتقارن بمتغيّر المستودع غير
+//    السرّي AGRI_ANDROID_CERT_SHA256 قبل البناء وبعده (android/tools/
+//    check-release-gates.mjs). مفيش بصمة مضمّنة هنا ولا في أي مكان في الشجرة.
+// ---------------------------------------------------------------------------
+def agriSigningEnv = [
+    'AGRI_ANDROID_KEYSTORE',
+    'AGRI_ANDROID_STORE_PASSWORD',
+    'AGRI_ANDROID_KEY_ALIAS',
+    'AGRI_ANDROID_KEY_PASSWORD',
+]
+def agriSigningValues = agriSigningEnv.collectEntries { [(it): System.getenv(it)] }
+def agriSigningPresent = agriSigningEnv.findAll { agriSigningValues[it] }
+def agriSigningReady = agriSigningPresent.size() == agriSigningEnv.size()
+if (!agriSigningPresent.empty && !agriSigningReady) {
+    def missing = agriSigningEnv.findAll { !agriSigningValues[it] }
+    throw new GradleException(
+        "إعداد توقيع الإصدار ناقص: المتغيرات الناقصة ${missing.join(', ')}. " +
+        "الأربعة لازم ييجوا مع بعض (${agriSigningEnv.join(', ')}) — " +
+        "إعداد جزئي معناه غالباً سر غلط، والبناء واقف بدل ما يطلع حزمة غلط.")
+}
+if (agriSigningReady && !file(agriSigningValues['AGRI_ANDROID_KEYSTORE']).exists()) {
+    throw new GradleException(
+        "ملف مفتاح التوقيع مش موجود: AGRI_ANDROID_KEYSTORE بيشاور على " +
+        "${agriSigningValues['AGRI_ANDROID_KEYSTORE']} والملف مش هناك. " +
+        "راجع فك السر في الـworkflow أو المسار على جهازك — ماتولّدش مفتاح جديد.")
+}
+gradle.taskGraph.whenReady { graph ->
+    def releaseTasks = graph.allTasks.findAll {
+        it.name ==~ /(?i).*(assemble|bundle|package|sign).*release.*/
+    }
+    if (!releaseTasks.empty && !agriSigningReady) {
+        throw new GradleException(
+            "بناء release من غير مفتاح توقيع ممنوع: المتغيرات ${agriSigningEnv.join(', ')} " +
+            "مش موجودة. قبل كده ده كان بيطلع APK غير موقّع بصمت. المفتاح هو مفتاح " +
+            "العملاء الحالي (أسرار المستودع الأربعة) — ماتولّدش مفتاح جديد، " +
+            "لأن الجديد مايتركبش فوق النسخ المتثبتة إلا بإلغاء تثبيت يمسح بيانات المحل.")
+    }
+}
+
+android {
+    defaultConfig {
+        versionCode 1
+        versionName "1.7.41"
+    }
+    signingConfigs {
+        release {
+            if (agriSigningReady) {
+                storeFile file(agriSigningValues['AGRI_ANDROID_KEYSTORE'])
+                storePassword agriSigningValues['AGRI_ANDROID_STORE_PASSWORD']
+                keyAlias agriSigningValues['AGRI_ANDROID_KEY_ALIAS']
+                keyPassword agriSigningValues['AGRI_ANDROID_KEY_PASSWORD']
+            }
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled true
+            shrinkResources true
+        }
+    }
+}

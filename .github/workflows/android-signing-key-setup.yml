@@ -1,0 +1,127 @@
+name: التحقق من أسرار مفتاح التوقيع
+
+# ده مش بناء ومش بيولّد مفتاح. ده فحص للمفتاح اللي إنت حاططه بنفسك:
+# بيفك السر، بيقرا المفتاح بكلمة السر والاسم المستعار، وبيطبع بصمة الشهادة بس.
+# المفتاح نفسه (وملفه وكلمة سره) مايطلعش من هنا في أي صورة: مفيش artifact،
+# ومفيش base64 في السجل، ومفيش ملف كلمة سر.
+#
+# المفتاح بيتولّد على GitHub بالـworkflow «توليد مفتاح توقيع الإصدار (مرة واحدة
+# في عمر التطبيق)»، مرة واحدة بس، وبعدها يتحفظ عند المالك. الطريقة المحلية
+# (android/tools/create-signing-key.sh أو .cmd) بديل لو حبيت تولّده على جهازك.
+# التفاصيل في دليل-بناء-الهاتف-على-GitHub.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: تحميل الكود (عشان بوابة البصمة android/tools/check-release-gates.mjs)
+        uses: actions/checkout@v4
+
+      - name: تجهيز Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: فك المفتاح وقراءته (بدون طباعة أي سر)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AGRI_ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.AGRI_ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.AGRI_ANDROID_KEY_ALIAS }}
+          AGRI_ANDROID_CERT_SHA256: ${{ vars.AGRI_ANDROID_CERT_SHA256 }}
+          KEY_PASSWORD: ${{ secrets.AGRI_ANDROID_KEY_PASSWORD }}
+        run: |
+          # pipefail مقصود: من غيره `keytool | grep | tee` بيرجع صفر حتى لو keytool
+          # فشل، فالفحص اللي موجود عشان يمنع الفشل الصامت كان بيبقى فشل صامت هو نفسه.
+          set -euo pipefail
+          KS="$RUNNER_TEMP/k.p12"
+
+          for v in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then
+              echo "::error title=سر ناقص::السر $v فاضي. المفتاح بيتولّد مرة واحدة من Actions → «توليد مفتاح توقيع الإصدار (مرة واحدة في عمر التطبيق)» → Run workflow → اكتب CREATE، والأسرار الأربعة بتتحط في Settings → Secrets and variables → Actions. التفاصيل في دليل-بناء-الهاتف-على-GitHub.md (الخطوة 7)."
+              exit 1
+            fi
+          done
+
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS"
+          echo "الملف اتفك: $(stat -c%s "$KS") بايت، sha256 $(sha256sum "$KS" | cut -c1-16)…"
+
+          # 1) قراءة المخزن بالاسم المستعار وكلمة سر المخزن. الفشل هنا = سر غلط.
+          if ! keytool -list -v -keystore "$KS" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" \
+                 > "$RUNNER_TEMP/cert.txt" 2> "$RUNNER_TEMP/cert.err"; then
+            echo "::error title=الأسرار مش مطابقة::keytool ماقدرش يقرا المفتاح بالاسم المستعار «$KEY_ALIAS» وكلمة سر المخزن. غالباً AGRI_ANDROID_STORE_PASSWORD أو AGRI_ANDROID_KEY_ALIAS غلط. رسالة keytool:"
+            sed -n '1,6p' "$RUNNER_TEMP/cert.err"
+            rm -f "$KS"
+            exit 1
+          fi
+          grep -E "Alias name|Owner|Valid from|SHA256:" "$RUNNER_TEMP/cert.txt" > "$RUNNER_TEMP/fingerprint.txt" || true
+          cat "$RUNNER_TEMP/fingerprint.txt"
+
+          # 2) البصمة نفسها: لو ماطلعتش، الفحص كله ملوش معنى.
+          FINGERPRINT="$(grep -m1 'SHA256:' "$RUNNER_TEMP/fingerprint.txt" | sed 's/.*SHA256: *//' | tr -d ' ' || true)"
+          if [ -z "$FINGERPRINT" ]; then
+            echo "::error title=مفيش بصمة شهادة::المفتاح اتفك واتقرا، بس مفيش بصمة SHA-256 في مخرج keytool. ماتعتمدش على الفحص ده."
+            rm -f "$KS"
+            exit 1
+          fi
+
+          # 3) كلمة سر المفتاح: keytool -list مابيفحصهاش، وأول ما تبان غلط هو وقت
+          #    البناء. المخزن هنا PKCS12، وفيه كلمة سر المفتاح لازم تساوي كلمة سر
+          #    المخزن، فالمقارنة دي هي الفحص الحقيقي (keytool بيتجاهل -keypass في PKCS12).
+          if [ "$KEY_PASSWORD" != "$STORE_PASSWORD" ]; then
+            echo "::error title=كلمة سر المفتاح مختلفة::AGRI_ANDROID_KEY_PASSWORD لازم يكون نفس AGRI_ANDROID_STORE_PASSWORD بالحرف. المخزن PKCS12 (زي اللي بيولّده الـworkflow و create-signing-key)، وفيه الاتنين لازم يتطابقوا، وإلا البناء بيفشل عند التوقيع."
+            rm -f "$KS"
+            exit 1
+          fi
+
+          # 4) قراءة المفتاح نفسه (مش الشهادة بس): certreq بيفشل لو المفتاح تالف.
+          if ! keytool -certreq -alias "$KEY_ALIAS" -keystore "$KS" \
+                 -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+                 -file "$RUNNER_TEMP/check.csr" > "$RUNNER_TEMP/certreq.log" 2>&1; then
+            echo "::error title=المفتاح نفسه مش مقروء::المخزن اتقرا بس المفتاح جواه مش سليم. رسالة keytool:"
+            sed -n '1,6p' "$RUNNER_TEMP/certreq.log"
+            rm -f "$KS" "$RUNNER_TEMP/check.csr"
+            exit 1
+          fi
+          rm -f "$KS" "$RUNNER_TEMP/check.csr"
+
+          # بوابة استمرارية الشهادة (N41-02): لو البصمة مثبّتة في متغيّر
+          # المستودع، لازم المفتاح ده يطابقها وإلا الفحص بيفشل. لو مش
+          # مثبّتة لسه، ده وضع الاكتشاف: بنحذّر وبنقول تثبّتها إزاي، وبناء
+          # الإصدار نفسه هيفشل لحد ما تتثبّت (build-android.yml).
+          if [ -n "${AGRI_ANDROID_CERT_SHA256:-}" ]; then
+            node android/tools/check-release-gates.mjs fingerprint "$FINGERPRINT"
+            echo "FP_PINNED=yes" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=البصمة مش مثبّتة::AGRI_ANDROID_CERT_SHA256 فاضي. قارن البصمة اللي طلعت بـcert-sha256.txt أو ببصمة APK العميل، وبعدين حطّها في Settings → Secrets and variables → Actions → Variables. بناء الإصدار هيفشل لحد ما تتثبّت."
+            echo "FP_PINNED=no" >> "$GITHUB_ENV"
+          fi
+
+          echo "FINGERPRINT=$FINGERPRINT" >> "$GITHUB_ENV"
+          echo "الفحص كامل: المخزن اتقرا، البصمة طلعت، كلمة سر المفتاح مطابقة، والمفتاح نفسه مقروء."
+
+      - name: ملخص
+        run: |
+          {
+            echo "## المفتاح مقروء والأسرار الأربعة مطابقة"
+            echo ""
+            echo "بصمة الشهادة (SHA-256): \`${FINGERPRINT}\`"
+            echo ""
+            echo "الفحص غطّى: قراءة المخزن بكلمة السر والاسم المستعار، طلوع البصمة، تطابق كلمة سر المفتاح مع كلمة سر المخزن، وقراءة المفتاح نفسه."
+            echo ""
+            echo "قارن البصمة دي بـ \`cert-sha256.txt\` اللي حفظته ساعة التوليد. لو مختلفة، يبقى فيه سر غلط."
+            if [ "$FP_PINNED" = "yes" ]; then
+              echo "البصمة مطابقة لمتغيّر المستودع \`AGRI_ANDROID_CERT_SHA256\` — استمرارية الشهادة مثبّتة."
+            else
+              echo "⚠️ البصمة لسه مش مثبّتة: حطّها في Settings → Secrets and variables → Actions → **Variables** باسم \`AGRI_ANDROID_CERT_SHA256\` (متغيّر عادي مش سر). بناء الإصدار بيفشل لحد ما تتثبّت."
+            fi
+            echo "الملف اتفك جوه السيرفر بس، واتمسح في نفس الخطوة، ومااترفعش في أي artifact."
+          } >> "$GITHUB_STEP_SUMMARY"

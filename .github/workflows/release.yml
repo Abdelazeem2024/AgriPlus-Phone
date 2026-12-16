@@ -1,0 +1,69 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write # إنشاء Release عند الوسم فقط
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # مصدر واحد لرقم Node: .nvmrc (22.24.0) — كان 20 برّه engines
+          # (>=22.24.0 <23) فحارس e377 بيقف أحمر في CI سطح المكتب.
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # postinstall بنى better-sqlite3 على ABI Electron؛ الحراس تحت Node
+      # محتاجة ABI Node (عيب ٣). بعد الحراس بنرجّع ABI Electron قبل التغليف.
+      - name: بناء better-sqlite3 على ABI Node للحراس
+        shell: bash
+        run: |
+          npm rebuild better-sqlite3
+          node -e "const D=require('better-sqlite3'); const db=new D(':memory:'); db.exec('CREATE TABLE t(x)'); console.log('better-sqlite3 Node ABI ok, modules=' + process.versions.modules)"
+
+      - name: فحص الأنواع
+        run: npm run typecheck
+
+      - name: الاختبارات والحراس
+        env:
+          TZ: Africa/Cairo
+        run: npm test
+
+      # رجوع ABI Electron قبل electron-builder عشان الحزمة المشحونة تحمل
+      # binding متوافق مع Electron مش مع Node الحراس.
+      - name: إعادة بناء better-sqlite3 على ABI Electron للتغليف
+        run: npx electron-builder install-app-deps
+
+      - name: Build
+        run: npm run electron:build:win
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgriPlus-Windows
+          path: release/*.exe
+
+      - name: Create Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

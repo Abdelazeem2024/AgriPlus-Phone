@@ -1,0 +1,105 @@
+apply plugin: 'com.android.application'
+
+// ---------------------------------------------------------------------------
+// E35: إعداد الإصدار والتوقيع — الملف المرجعي اللي التقرير بيشير له.
+// التوقيع بياخد الـkeystore من متغيرات بيئة على السيرفر (مفيش keystore ولا
+// كلمة سر في المستودع). الاستثناء الوحيد تحت: R8 مقفول في أول إصدار.
+// ---------------------------------------------------------------------------
+// ⚠️ ترتيب السطور هنا محمول: `apply from: version.gradle` لازم يفضل **قبل** بلوك
+// `android { ... }` اللي تحت. الملف ده بيعلن release بـminifyEnabled true (R8 شغّال)،
+// والبلوك اللي تحت بيقفله. لو حد نقل الـapply بعد البلوك، إعلان R8 بيبقى هو الأخير
+// فيتنفّذ، وR8 بيشيل كود مش متنادى صريح — وأول اللي بيقع جسر SQLite.
+// الحارس e135-version-code بيفشل لو الترتيب ده اتغيّر.
+apply from: "../../build/android/version.gradle"
+
+// رقم الإصدار بيتحسب من package.json بصيغة مفيش فيها تصادم:
+//   versionCode = major×1000000 + minor×10000 + patch×10
+// الصيغة القديمة (major×10000 + minor×100 + patch) كانت بتتصادم:
+// 1.7.100 = 10800 = 1.8.0 ⇒ إصدارين برقم واحد وأندرويد يرفض التحديث.
+// الصيغة الجديدة بتسمح بـ999 تعديل لكل إصدار فرعي و99 إصدار فرعي:
+// 1.7.6 = 1070060، 1.7.100 = 1071000، 1.8.0 = 1080000 — تصاعدي ومفيش تصادم.
+// (1070060 أكبر من 10706 اللي اتسلّم قبل كده، فالتحديث فوقه مقبول.)
+def agriPkg = new groovy.json.JsonSlurper().parse(file('../../package.json'))
+def agriParts = agriPkg.version.tokenize('.').collect { it.toInteger() }
+if (agriParts.size() < 3) throw new GradleException("رقم الإصدار لازم يكون major.minor.patch: ${agriPkg.version}")
+if (agriParts[0] > 999 || agriParts[1] > 99 || agriParts[2] > 999) {
+    throw new GradleException("رقم الإصدار ${agriPkg.version} بره حدود الصيغة (major≤999، minor≤99، patch≤999) — وسّع الصيغة قبل الإصدار ده")
+}
+def agriVersionCode = (agriParts[0] * 1000000) + (agriParts[1] * 10000) + (agriParts[2] * 10)
+def agriVersionName = agriPkg.version
+
+android {
+    namespace "com.agriplus.app"
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.agriplus.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        // بعد version.gradle، عشان الرقم المحسوب هو اللي يمشي
+        versionCode agriVersionCode
+        versionName agriVersionName
+        // N41-03: الدعم المعلن للأجهزة — Android 6+ (minSdk 23 في variables.gradle)
+        // على معماريتين ARM: ‏armeabi-v7a (أجهزة 32-بت، وهي كتير من أجهزة المحلات
+        // القديمة اللي minSdk 23 بيستهدفها) وarm64-v8a. قبل كده ماكانش فيه
+        // abiFilters أصلاً، فالمعماريات اللي في الحزمة كانت رهن إعدادات بره
+        // الشجرة، وطلعت نسخة 1.7.41 بـarm64 بس: جهاز 32-بت يرفض التثبيت رغم
+        // إن minSdk بيقول إنه مدعوم. المكتبة الـnative الوحيدة هي SQLCipher
+        // (من @capacitor-community/sqlite: ‏net.zetetic:android-database-sqlcipher:4.5.3)
+        // وبتشحن المعماريتين فعلاً (اتأكد من الـAAR نفسه)، فالدعم ده حقيقي مش
+        // إعلان فاضي. x86/x86_64 بره عن قصد: محاكيات بس، وحجم زيادة على كل
+        // عميل — يعني محاكي x86_64 مش هيتثبت عليه الـAPK ده، والتجربة على جهاز
+        // ARM حقيقي. بوابة ما بعد البناء في build-android.yml بتفشل لو الحزمة
+        // ناقصها معمارية أو فيها معمارية بره الاتنين دول أو المكتبات مش متماثلة.
+        ndk {
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
+        }
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+
+    buildTypes {
+        release {
+            // R8 مقفول في أول إصدار موقَّع. السبب: مفيش جهاز حقيقي اتقاس عليه
+            // لسه، وR8 بيشيل كود مش متنادى صريح — لو شال حاجة في جسر
+            // الإضافات، التطبيق بيفتح ويقع عند أول استخدام للقاعدة.
+            // يتفتح بعد أول تجربة على جهاز، ومعاه proguard-rules للـplugins.
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

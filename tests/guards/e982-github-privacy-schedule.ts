@@ -1,0 +1,69 @@
+/** E982 (U-081): خصوصية GitHub — force ما بيتخطاش backoff/فاصل أدنى،
+ *  طلبات بلا معرّفات، بيان خصوصية صريح، وإيقاف فحص تلقائي بقرار مالك. */
+import assert from 'node:assert';
+import fs from 'node:fs';
+import { setupDom } from './lib/harness';
+
+setupDom({});
+const read = (p: string) => fs.readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
+const au: any = await import('../../src/lib/appUpdate');
+const ls: any = (globalThis as any).localStorage;
+const H = 3600 * 1000;
+const t0 = new Date('2026-12-16T10:00:00Z');
+let calls = 0;
+const offlineCheck = async () => { calls++; return { state: 'none', offline: true, reason: 'شبكة' }; };
+const okCheck = async () => { calls++; return { state: 'none' }; };
+
+// فشل شبكة ⇒ backoff، وforce (رجوع اتصال متكرر) ما بيخترقوش
+ls.clear(); calls = 0;
+await au.runUpdateCheckWithSchedule({ currentVersionCode: 1, now: t0, check: offlineCheck });
+assert.strictEqual(calls, 1, 'محاولة أولى');
+for (const minutes of [1, 5, 30, 59]) {
+  const res = await au.runUpdateCheckWithSchedule({
+    currentVersionCode: 1, now: new Date(t0.getTime() + minutes * 60 * 1000), force: true, check: offlineCheck
+  });
+  assert.strictEqual(res.outcome, null, `force بعد ${minutes} دقيقة محجوب بالـbackoff`);
+}
+assert.strictEqual(calls, 1, 'رجوع الاتصال المتكرر ما عملش طلبات إضافية');
+await au.runUpdateCheckWithSchedule({
+  currentVersionCode: 1, now: new Date(t0.getTime() + 61 * 60 * 1000), force: true, check: offlineCheck
+});
+assert.strictEqual(calls, 2, 'بعد انتهاء backoff المحاولة بتمشي');
+const sched = JSON.parse(ls.getItem('agri-update-schedule-v1'));
+assert.ok(sched.nextAttemptAt - (t0.getTime() + 61 * 60 * 1000) >= 4 * H - 1000, 'backoff بيتصاعد (ساعة ثم ٤)');
+
+// نجاح ⇒ فاصل أدنى ٦ ساعات حتى مع force، ويومي في العادي
+ls.clear(); calls = 0;
+await au.runUpdateCheckWithSchedule({ currentVersionCode: 1, now: t0, check: okCheck });
+assert.strictEqual(calls, 1);
+await au.runUpdateCheckWithSchedule({ currentVersionCode: 1, now: new Date(t0.getTime() + 2 * H), force: true, check: okCheck });
+assert.strictEqual(calls, 1, 'force داخل الفاصل الأدنى محجوب');
+await au.runUpdateCheckWithSchedule({ currentVersionCode: 1, now: new Date(t0.getTime() + 7 * H), force: true, check: okCheck });
+assert.strictEqual(calls, 2, 'force بعد الفاصل الأدنى بيختصر انتظار اليوم');
+await au.runUpdateCheckWithSchedule({ currentVersionCode: 1, now: new Date(t0.getTime() + 8 * H), check: okCheck });
+assert.strictEqual(calls, 2, 'الفحص العادي يومي');
+
+// إيقاف تلقائي بقرار مالك
+au.setAutoUpdateCheckEnabled(false);
+assert.strictEqual(au.autoUpdateCheckEnabled(), false);
+assert.strictEqual(await au.runDailyUpdateCheck(1, new Date(t0.getTime() + 48 * H), { force: true }), null,
+  'فحص تلقائي موقوف = صفر اتصال');
+au.setAutoUpdateCheckEnabled(true);
+assert.strictEqual(au.autoUpdateCheckEnabled(), true);
+
+// بيان خصوصية صريح + صفر معرّفات في الطلبات
+assert.ok(au.UPDATE_PRIVACY_NOTICE.includes('IP') && au.UPDATE_PRIVACY_NOTICE.includes('User-Agent'),
+  'البيان بيسمّي IP وUser-Agent صراحة');
+assert.ok(au.UPDATE_PRIVACY_NOTICE.includes('ما فيهوش أي معرّف'), 'البيان بيقول صفر معرّفات');
+const src = read('src/lib/appUpdate.ts');
+const fetches = src.match(/fetch\([^)]*\)/g) || [];
+assert.ok(fetches.length >= 3 && fetches.every((f: string) => f.includes("credentials: 'omit'") && f.includes("referrerPolicy: 'no-referrer'")),
+  'كل طلبات التحديث بلا cookies ولا referrer');
+assert.ok(!/fetch\([^)]*\b(machineId|deviceId|licenseCode|shopName)\b/i.test(src), 'مفيش معرّف محل/جهاز في أي طلب');
+const settings = read('src/pages/Settings.tsx');
+assert.ok(settings.includes('update-privacy-notice') && settings.includes('auto-update-check-toggle'),
+  'البيان والمفتاح في الإعدادات قدام المالك');
+const app = read('src/App.tsx');
+assert.ok(!app.includes('run(true)') && app.includes('run(false)'), 'حدث online ما بيفرضش فحصًا فوريًا');
+
+console.log('PASS E982: force محجوب بالـbackoff والفاصل الأدنى + طلبات صفر معرّفات + بيان خصوصية IP/UA + إيقاف تلقائي بقرار مالك');

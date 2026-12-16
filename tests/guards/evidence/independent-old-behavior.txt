@@ -1,0 +1,47 @@
+# الحراس المستقلة على r59d — «السلوك القديم كان غلط ولا لأ؟» (16 ديسمبر 2026)
+# الملفات: independent-old-behavior-z940.ts (كشف المندوب بفلتر تاريخ) · -z954b.ts (المتاح للإرجاع في شاشة مرتجع العميل) · -z957.ts (فلتر فترة كشف العميل)
+# كلهم بيستوردوا كود r59d نفسه (مفيش استيراد لأي دالة جديدة) وبيرندروا الشاشة الحقيقية في jsdom.
+# الأمر: TSX_TSCONFIG_PATH=<tree>/tsconfig.app.json npx tsx tests/guards/oldprobe/<file>
+
+## على r59d (السلوك القديم)
+date inputs: 2
+BALANCE CELL: "—"
+HAS_NOT_COMPUTED: true
+HAS_600: true
+EXIT=0
+selects after customer: 2 [ 2, 2 ]
+leaf options: 1 [ 'DIV.' ]
+search value now: يوريا
+FORM LINE QTY (raw): 5١٠٠ => 5100
+STORE addReturn (5 على سطر متبقي منه 1) => false
+saved returns count: 1 | saved qty on inv1 line0: 4
+Not implemented: Window's focus() method
+Not implemented: Window's focus() method
+EXIT=0
+date inputs on customer statement: 0
+all inputs: 0 selects: 1
+mentions opening balance row: true
+balance-ish text: الرصيد الحالي٤٠٠٫٠٠ ج.مالتاريخالبيانمديندائنال
+EXIT=0
+
+## على 0068 (بعد الإصلاح)
+date inputs: 2
+BALANCE CELL: "٦٠٠٫٠٠ ج.م"
+HAS_NOT_COMPUTED: true
+HAS_600: false
+EXIT=0
+selects after customer: 2 [ 2, 2 ]
+leaf options: 1 [ 'DIV.' ]
+search value now: يوريا
+Not implemented: Window's focus() method
+FORM LINE QTY (raw): 1١٠٠ => 1100
+STORE addReturn (5 على سطر متبقي منه 1) => false
+saved returns count: 1 | saved qty on inv1 line0: 4
+Not implemented: Window's focus() method
+Not implemented: Window's focus() method
+EXIT=0
+date inputs on customer statement: 2
+all inputs: 2 selects: 1
+mentions opening balance row: true
+balance-ish text: الرصيد الحالي٤٠٠٫٠٠ ج.مالتاريخالبيانمديندائنال
+EXIT=0

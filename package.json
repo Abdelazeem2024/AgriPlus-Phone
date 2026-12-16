@@ -1,0 +1,165 @@
+{
+  "name": "agri-plus",
+  "private": true,
+  "version": "1.7.41",
+  "packageManager": "npm@10.9.9",
+  "description": "Agri Plus - Professional Accounting for Agricultural Pesticide Stores (SQLite)",
+  "author": "Agri Plus",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build && node scripts/build-stamp.cjs dist",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "electron:dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
+    "electron:build": "npm run build && node scripts/build-integrity-manifest.cjs && electron-builder",
+    "electron:build:win": "npm run build && node scripts/build-integrity-manifest.cjs && electron-builder --win",
+    "integrity:source": "node scripts/build-integrity-manifest.cjs --source-only",
+    "obfuscate:security": "node scripts/obfuscate-license.cjs",
+    "restore:security-src": "node scripts/restore-license-source.cjs",
+    "electron:build:secure": "npm run build && npm run obfuscate:security && node scripts/build-integrity-manifest.cjs && electron-builder --win && npm run restore:security-src",
+    "postinstall": "electron-builder install-app-deps",
+    "typecheck": "tsc -b --pretty false",
+    "cap:add:android": "cap add android",
+    "cap:sync": "npm run build && npx cap sync android",
+    "cap:open:android": "npx cap open android",
+    "test:guards": "tsx tests/guards/run-all.mjs",
+    "test:accounting": "tsx tests/accounting-test.ts",
+    "test": "npm run test:guards && npm run test:accounting && npm run test:b1",
+    "test:b1": "node --import ./tests/b1-storage/register.mjs tests/b1-storage/run.mjs && tsx tests/guards/b1-import-gaps-and-false-success.ts && tsx tests/guards/b9-signing-abi-gates.ts",
+    "test:b2": "tsx tests/guards/e970-b2-returns-cash-reprice-matrix.ts",
+    "test:b3": "tsx tests/guards/b3-collections-opening-paid.ts && tsx tests/guards/b3-matrix-operations-pages.ts",
+    "test:b4": "tsx tests/guards/e970-b4-inventory-cost-fifo.ts",
+    "test:export": "tsx tests/guards/e971-export-import-complete-owner.ts",
+    "test:b5": "tsx tests/guards/e972-b5-batch3-group-a.ts && tsx tests/guards/e972-b5-consistency-group-b.ts",
+    "test:b10": "tsx tests/guards/e972-b10-download-pdf-share.ts",
+    "test:batch4": "tsx tests/guards/e973-b4-platform-security.ts",
+    "test:final": "tsx tests/guards/e974-final-update.ts && tsx tests/guards/e974-final-license-security.ts && tsx tests/guards/e974-final-storage-accounting.ts && tsx tests/guards/e974-final-ui-build.ts && tsx tests/guards/e975-independent-review-license-rescue.ts && tsx tests/guards/e976-final-validation.ts && tsx tests/guards/e977-independent-open-items.ts && tsx tests/guards/e978-unknown-cost-owner-correction.ts && tsx tests/guards/e979-license-transfer-token.ts && tsx tests/guards/e980-trial-anchors-trusted-time.ts && tsx tests/guards/e981-lock-documents-rescue.ts && tsx tests/guards/e982-github-privacy-schedule.ts && tsx tests/guards/e983-export-device-state-merge.ts",
+    "test:fix33": "tsx tests/guards/e978-unknown-cost-owner-correction.ts && tsx tests/guards/e979-license-transfer-token.ts && tsx tests/guards/e980-trial-anchors-trusted-time.ts && tsx tests/guards/e981-lock-documents-rescue.ts && tsx tests/guards/e982-github-privacy-schedule.ts && tsx tests/guards/e983-export-device-state-merge.ts"
+  },
+  "dependencies": {
+    "@capacitor-community/speech-recognition": "^6.0.0",
+    "@capacitor-community/sqlite": "^6.0.0",
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/camera": "^6.0.0",
+    "@capacitor/core": "^6.1.2",
+    "@capacitor/device": "^6.0.0",
+    "@capacitor/filesystem": "^6.0.0",
+    "@capacitor/share": "^6.0.0",
+    "@capawesome/capacitor-file-picker": "^6.0.0",
+    "@capgo/capacitor-native-biometric": "^6.0.0",
+    "@noble/ed25519": "^2.1.0",
+    "better-sqlite3": "^11.7.0",
+    "clsx": "^2.1.1",
+    "jspdf": "^4.2.1",
+    "jspdf-autotable": "^5.0.9",
+    "lucide-react": "^0.469.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-router-dom": "^7.1.1",
+    "tailwind-merge": "^2.6.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^6.1.2",
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.10.5",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "jsdom": "^31.2.0",
+    "tailwindcss": "^4.0.0",
+    "tsx": "4.23.15",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.6",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.agriplus.app",
+    "productName": "Agri Plus",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "public/**/*",
+      "electron/**/*",
+      "dist/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": true,
+      "signingHashAlgorithms": [
+        "sha256"
+      ],
+      "rfc3161TimeStampServer": "http://timestamp.digicert.com",
+      "certificateSubjectName": "${env.AGRI_SIGN_SUBJECT}",
+      "signtoolOptions": {
+        "signingHashAlgorithms": [
+          "sha256"
+        ]
+      }
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Agri Plus",
+      "installerLanguages": [
+        "ar",
+        "en_US"
+      ],
+      "language": "1033"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "public/logo.png"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "public/logo.png"
+    },
+    "asarUnpack": [
+      "**/*.{node,dll}",
+      "**/better-sqlite3/**",
+      "**/node_modules/better-sqlite3/**"
+    ],
+    "extraResources": [
+      {
+        "from": "public/fonts",
+        "to": "fonts",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "npmRebuild": true,
+    "android": {
+      "versionCode": 1070410,
+      "versionName": "1.7.41"
+    }
+  },
+  "engines": {
+    "node": ">=22.24.0 <23",
+    "npm": ">=10.9.9 <11"
+  }
+}

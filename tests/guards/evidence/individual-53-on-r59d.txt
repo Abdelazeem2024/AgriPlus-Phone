@@ -1,0 +1,1228 @@
+# قياس فرادى (حارس لكل عملية، متسلسل) على r59d — 53 ملف، 16 ديسمبر 2026
+# كل سطر: الشجرة + الأمر بالحرف + كود الخروج + المخرَج الكامل زي ما طلع
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e141-cancel-return.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: deleteReturn على مرتجع ساري بيرجع false (رفض صريح)
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e141-cancel-return.ts:106:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e153-paid-now-edit-invoice.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: الحقل paid مش مرآة — بيفضل ٠، طلع 150
+
+150 !== 0
+
+    at <anonymous> (<r59d>/tests/guards/e153-paid-now-edit-invoice.ts:43:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 150,
+  expected: 0,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e156-paid-now-real-collections.ts
+EXIT: 1
+--- OUTPUT ---
+Not implemented: Window's focus() method
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: حقل paid بيفضل ٠ (مش مرآة)، طلع 150
+
+150 !== 0
+
+    at <anonymous> (<r59d>/tests/guards/e156-paid-now-real-collections.ts:75:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 150,
+  expected: 0,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e238-r19-pin-statement-backup.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: الرصيد الختامي جاي من الدالة المشتركة لما مفيش حدّ أخير للفترة (وبدونه يبقى لحد التاريخ)
+    at <anonymous> (<r59d>/tests/guards/e238-r19-pin-statement-backup.ts:73:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e299-r38-paid-mirror-full.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: الحقل paid بيفضل ٠ — طلع 500
+
+500 !== 0
+
+    at <anonymous> (<r59d>/tests/guards/e299-r38-paid-mirror-full.ts:54:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 500,
+  expected: 0,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e400-r52-delete-cancel-audit-money.ts
+EXIT: 1
+--- OUTPUT ---
+E400 · AGP-234 · سجل التدقيق: الفلوس في التعديل والحذف والإلغاء
+Not implemented: Window's focus() method
+Not implemented: Window's focus() method
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: تعديل فاتورة لإجمالي ١٠٠ لازم يسجّل المبلغ ١٠٠ — طلع null
+
+0 !== 100
+
+    at <anonymous> (<r59d>/tests/guards/e400-r52-delete-cancel-audit-money.ts:64:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 0,
+  expected: 100,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e85-report-numbers.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: after-fixed.txt فيه 439 نتيجة والحراس 493
+
+439 !== 493
+
+    at <anonymous> (<r59d>/tests/guards/e85-report-numbers.ts:78:10)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 439,
+  expected: 493,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e916-r56-corrupt-store-rescue-warning.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: لما مفيش نسخة سليمة، التحذير لازم يقول إن البرنامج فتح بمحل فاضي: البيانات المحفوظة على الجهاز كانت تالفة (ملف غير مكتمل)، واتعملت نسخة إنقاذ باسم «agri-plus-data-corrupt-2026-12-16T02-31-30-071Z» — البرنامج فتح بآخر نسخة سليمة. راجع بياناتك من آخر نسخة احتياطية؛ النسخة التالفة محفوظة على الجهاز ومش هتتمسح.
+    at <anonymous> (<r59d>/tests/guards/e916-r56-corrupt-store-rescue-warning.ts:47:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e918-r59d-corrupt-warning-text-matches-reality.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: الرسالة بتقول «آخر نسخة سليمة» ومفيش نسخة سليمة سابقة — التحذير: البيانات المحفوظة على الجهاز كانت تالفة (ملف غير مكتمل)، واتعملت نسخة إنقاذ باسم «agri-plus-data-corrupt-2026-12-16T02-31-31-219Z» — البرنامج فتح بآخر نسخة سليمة. راجع بياناتك من آخر نسخة احتياطية؛ النسخة التالفة محفوظة على الجهاز ومش هتتمسح.
+    at <anonymous> (<r59d>/tests/guards/e918-r59d-corrupt-warning-text-matches-reality.ts:35:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e919-agp121-payment-receipt-guess.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: تعديل دفعة مستقلة مايلمسش استلامًا عنده دفعته المربوطة — الاستلام بقى 200 ودفعته المربوطة لسه ٣٠٠
+
+200 !== 300
+
+    at <anonymous> (<r59d>/tests/guards/e919-agp121-payment-receipt-guess.ts:50:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 200,
+  expected: 300,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e920-r59-adoption-marker-keystore.ts
+EXIT: 1
+--- OUTPUT ---
+GUARD e920 · AGP-249 · ملف: e920-r59-adoption-marker-keystore.ts · بيقيس: تزوير علامة التبنّي على جهاز تاني
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: علامة HMAC مزوّرة (downgrade) ما بتفتحش بصمت: ترخيص دائم صالح
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e920-r59-adoption-marker-keystore.ts:97:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e921-agp123-cancel-return-remnants.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: إلغاء بكمية كلية ٨ على مخزون ٦ لازم يترفض (الفحص لكل سطر كان بيعدّيه)
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e921-agp123-cancel-return-remnants.ts:41:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e922-agp125-payment-sync-remnants.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: نقل دفعة مربوطة لمندوب تاني لازم يترفض
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e922-agp125-payment-sync-remnants.ts:47:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e923-agp126-update-receipt-remnants.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: المدفوع ٤٠٠ والإجمالي ٤٢٠ ⇒ مفيش «دفعة زيادة»، لكن الحقل لسه 100 (كاذبة)
+    at <anonymous> (<r59d>/tests/guards/e923-agp126-update-receipt-remnants.ts:54:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e924-agp089-save-atomic-baseline.ts
+EXIT: 1
+--- OUTPUT ---
+GUARD e924 · AGP-089 · ملف: e924-r59-save-atomic-baseline.ts · بيقيس: ذرّية الحفظ + جلسة جديدة بتكتب
+فشل حفظ: النسخة على القرص أحدث من النسخة اللي فتحتها — الحفظ اتوقف عشان ما ندهسش شغل حد تاني. الشغل اللي عملته لسه في الشاشة: اقفل البرنامج وافتحه تاني عشان تشتغل على الأحدث، وبعدها سجّل اللي فات.
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: عمليتين حفظ ما بيتداخلوش — الترتيب المقاس: ["start:a","start:b","end:a","end:b"]
++ actual - expected
+
+  [
+    'start:a',
++   'start:b',
+    'end:a',
+-   'start:b',
+    'end:b'
+  ]
+
+    at <anonymous> (<r59d>/tests/guards/e924-agp089-save-atomic-baseline.ts:73:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: [ 'start:a', 'start:b', 'end:a', 'end:b' ],
+  expected: [ 'start:a', 'end:a', 'start:b', 'end:b' ],
+  operator: 'deepStrictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e925-agp190-return-two-lines-discounted.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: إجمالي المرتجع لازم يساوي صافي الفاتورة 243 — بقى 270
+
+270 !== 243
+
+    at <anonymous> (<r59d>/tests/guards/e925-agp190-return-two-lines-discounted.ts:52:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 270,
+  expected: 243,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e926-agp195-delete-rep-return-phantom-layers.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: ومجموع الطبقات = الرصيد ٥ — بقى 10 (الطبقة رجعت بكامل الـ١٠ ⇒ ٥ وحدات شبحية)
+
+10 !== 5
+
+    at <anonymous> (<r59d>/tests/guards/e926-agp195-delete-rep-return-phantom-layers.ts:73:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 10,
+  expected: 5,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e928-agp197-delete-consumed-receipt.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: ورسالة بتقول إن بضاعة منه اتباعت — لا يمكن الحذف: مخزون "صنف" غير كافٍ (المتاح 6).
+    at <anonymous> (<r59d>/tests/guards/e928-agp197-delete-consumed-receipt.ts:48:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e929-agp200-unlinked-return-caps.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: مرتجع بـ١٠٠٠ على صنف ثمنه ١٠٠ لازم يترفض — 
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e929-agp200-unlinked-return-caps.ts:49:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e930-agp101-store-gateways.ts
+EXIT: 1
+--- OUTPUT ---
+E930 · AGP-101 · بوابات المتجر: مراجع وهمية وفواتير فاضية
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: تحصيل لعميل غير موجود لازم يترفض
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e930-agp101-store-gateways.ts:45:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e931-agp105-opening-and-line-total.ts
+EXIT: 1
+--- OUTPUT ---
+E931 · AGP-105 · الافتتاحي بخانتين وسقف وإجمالي السطر
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: العميل مايتضافش برصيد بكسور — العدد 2
+
+2 !== 1
+
+    at <anonymous> (<r59d>/tests/guards/e931-agp105-opening-and-line-total.ts:38:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 2,
+  expected: 1,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e932-agp101-105-invoice-edit-gates.ts
+EXIT: 1
+--- OUTPUT ---
+E932 · AGP-101 + AGP-105 · بوابات تعديل الفاتورة
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: بنود فاضية: التعديل لازم يترفض
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e932-agp101-105-invoice-edit-gates.ts:51:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e933-agp110-receipt-edit-signs.ts
+EXIT: 1
+--- OUTPUT ---
+E933 · AGP-110 · تعديل الاستلام: إشارة الكمية والتكلفة
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: تكلفة سالبة: التعديل لازم يترفض
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e933-agp110-receipt-edit-signs.ts:50:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e934-agp113-opening-qty-comma.ts
+EXIT: 1
+--- OUTPUT ---
+E934 · AGP-113 · كمية أول المدة: النص الخام والفاصلة
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: فيه حالة نص خام للكمية
+    at <anonymous> (<r59d>/tests/guards/e934-agp113-opening-qty-comma.ts:23:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e935-agp115-phantom-trim-keeps-real-unknown.ts
+EXIT: 1
+--- OUTPUT ---
+Not implemented: Window's focus() method
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: الطبقة الشبحية (مصدرها محذوف) اتشالت — باقي 5
+
+5 !== 0
+
+    at <anonymous> (<r59d>/tests/guards/e935-agp115-phantom-trim-keeps-real-unknown.ts:59:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 5,
+  expected: 0,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e936-agp116-rep-return-repriced-by-source.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: مرتجع المندوب يفضل ٦٠ (مستهلكش من A) — بقى 80
+
+80 !== 60
+
+    at <anonymous> (<r59d>/tests/guards/e936-agp116-rep-return-repriced-by-source.ts:71:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 80,
+  expected: 60,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e937-agp118-dashboard-caps-layer-surplus.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: الكارت لازم يقول نفس رقم التقرير ٢٨٠ (مش ٧٠٠ قيمة ١٠ طبقات) — طلع 700
+
+700 !== 280
+
+    at <anonymous> (<r59d>/tests/guards/e937-agp118-dashboard-caps-layer-surplus.ts:25:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 700,
+  expected: 280,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e939-agp122-orphan-rep-return-cap.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: مرتجع مندوب عنده استلام يتيم باسمه لازم يعدي — الرسائل: المندوب "مندوب" مالوش أي استلام مسجَّل — مينفعش يترجّع منه 5 وحدة. سجّل الاستلام الأول، وبعدها المرتجع.
+
+false !== true
+
+    at <anonymous> (<r59d>/tests/guards/e939-agp122-orphan-rep-return-cap.ts:48:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e940-agp124-statement-period-known.ts
+EXIT: 1
+--- OUTPUT ---
+<r59d>/tests/guards/e940-agp124-statement-period-known.ts:14
+import { statementPeriod } from '../../src/lib/repBalance';
+         ^
+SyntaxError: The requested module '../../src/lib/repBalance' does not provide an export named 'statementPeriod'
+    at ModuleJob._instantiate (node:internal/modules/esm/module_job:226:21)
+    at async ModuleJob.run (node:internal/modules/esm/module_job:335:5)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e941-agp127-return-line-cap-and-unlink-reprice.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: دمج البند بيضيف الكمية المقصوصة على المتاح (addQty) مش الكمية المطلوبة كاملة
+    at <anonymous> (<r59d>/tests/guards/e941-agp127-return-line-cap-and-unlink-reprice.ts:21:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e942-agp082-opening-summary-includes-adjustments.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: وقيمة المستند ٦٠٠ (٤٢٠ + ٣×٦٠) مش لقطة المخزون ١٤٢٠ — طلعت 1420
+
+1420 !== 600
+
+    at <anonymous> (<r59d>/tests/guards/e942-agp082-opening-summary-includes-adjustments.ts:40:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 1420,
+  expected: 600,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e943-agp083-invoice-date-vs-returns.ts
+EXIT: 1
+--- OUTPUT ---
+E943 · AGP-083 · نقل فاتورة عليها مرتجع لتاريخ بعده مرفوض
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: نقل فاتورة عليها مرتجع لتاريخ بعده لازم يترفض — الرسائل: 
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e943-agp083-invoice-date-vs-returns.ts:50:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e944-agp084-assistant-stats-add-up.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: بند «كاش مرتجع ملغي مستحق» لازم يظهر في الإحصاءات — الظاهر: رصيد افتتاحي | فواتير البيع | مرتجعات | مسترد نقدي | المدفوع (تحصيلات) | الرصيد الحالي
+    at <anonymous> (<r59d>/tests/guards/e944-agp084-assistant-stats-add-up.ts:75:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e945-agp085-movements-running-per-product.ts
+EXIT: 1
+--- OUTPUT ---
+E945 · AGP-085 · الرصيد الجاري لكل صنف
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: رصيد A بعد −3 لازم 7 — طلع 12
+
+12 !== 7
+
+    at <anonymous> (<r59d>/tests/guards/e945-agp085-movements-running-per-product.ts:32:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 12,
+  expected: 7,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e946-agp090-delete-blockers-and-persist.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: صنف عليه طبقة تكلفة مايتحذفش — الرسائل: 
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e946-agp090-delete-blockers-and-persist.ts:45:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e947-cancelled-return-deletable.ts
+EXIT: 1
+--- OUTPUT ---
+E947 · قرار المالك · المرتجع الملغي مايتحذفش ويفضل في السجل
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: deleteReturn على مرتجع ملغي بيرجع false — مش true
++ actual - expected
+
++ undefined
+- false
+
+    at <anonymous> (<r59d>/tests/guards/e947-cancelled-return-deletable.ts:44:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: undefined,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e948-agp102-no-injected-paid.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: حقن مدفوع وهمي لازم يترفض — الرسائل: 
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e948-agp102-no-injected-paid.ts:40:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e949-agp102-paid-never-mirror.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: ١) paid لازم ٠ — طلع 300
+
+300 !== 0
+
+    at <anonymous> (<r59d>/tests/guards/e949-agp102-paid-never-mirror.ts:44:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 300,
+  expected: 0,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e950-agp091-phone-schema-version.ts
+EXIT: 1
+--- OUTPUT ---
+E950 · AGP-091 · رقم إصدار مخطط الهاتف
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: فيه رقم إصدار مخطط للهاتف
++ actual - expected
+
++ 'undefined'
+- 'number'
+
+    at <anonymous> (<r59d>/tests/guards/e950-agp091-phone-schema-version.ts:15:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 'undefined',
+  expected: 'number',
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e951-agp177-share-file-recursive.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: الكتابة في shared/ بتمرّر recursive: true — وإلا أول مشاركة على تثبيت جديد تفشل بـENOENT
+    at <anonymous> (<r59d>/tests/guards/e951-agp177-share-file-recursive.ts:22:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e952-agp116-receipt-edit-keeps-layer-lines.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: لازم يفضل سطرين طبقة (مش متوسط واحد) — طلع 1
+
+1 !== 2
+
+    at <anonymous> (<r59d>/tests/guards/e952-agp116-receipt-edit-keeps-layer-lines.ts:55:10) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 1,
+  expected: 2,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e953-agp122-rename-keeps-orphan-match.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: اسم السجل اليتيم اتحدّث مع المندوب — طلع «مندوب»
+
+'مندوب' !== 'مندوب أ'
+
+    at <anonymous> (<r59d>/tests/guards/e953-agp122-rename-keeps-orphan-match.ts:46:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 'مندوب',
+  expected: 'مندوب أ',
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e954-agp127-room-subtracts-saved-returns.ts
+EXIT: 1
+--- OUTPUT ---
+<r59d>/tests/guards/e954-agp127-room-subtracts-saved-returns.ts:10
+import { availableRoomForLine } from '../../src/lib/returnPricing';
+         ^
+SyntaxError: The requested module '../../src/lib/returnPricing' does not provide an export named 'availableRoomForLine'
+    at ModuleJob._instantiate (node:internal/modules/esm/module_job:226:21)
+    at async ModuleJob.run (node:internal/modules/esm/module_job:335:5)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e955-agp127-draft-room-behavioural.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: لازم يطلع تنبيه بالمتاح الحقيقي (٢) — التنبيهات: []
+    at <anonymous> (<r59d>/tests/guards/e955-agp127-draft-room-behavioural.ts:100:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: undefined,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e956-agp083-customer-statement-period.ts
+EXIT: 1
+--- OUTPUT ---
+E956 · AGP-083 · كشف العميل بفلتر فترة
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: خانة «من» موجودة في كشف العميل
+    at <anonymous> (<r59d>/tests/guards/e956-agp083-customer-statement-period.ts:55:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: null,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e957-agp083-customer-period-math.ts
+EXIT: 1
+--- OUTPUT ---
+<r59d>/tests/guards/e957-agp083-customer-period-math.ts:10
+import { buildCustomerStatement, customerPeriodStatement } from '../../src/lib/statement';
+                                 ^
+SyntaxError: The requested module '../../src/lib/statement' does not provide an export named 'customerPeriodStatement'
+    at ModuleJob._instantiate (node:internal/modules/esm/module_job:226:21)
+    at async ModuleJob.run (node:internal/modules/esm/module_job:335:5)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e958-agp085-receipt-edit-pair-same-day.ts
+EXIT: 1
+--- OUTPUT ---
+E958 · AGP-085 · زوج حركات تعديل الاستلام في يومه
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: كل حركات الزوج بتاريخ الاستلام (2026-11-10)، طلعت: ["2026-12-16","2026-11-10"]
+    at <anonymous> (<r59d>/tests/guards/e958-agp085-receipt-edit-pair-same-day.ts:49:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e962-owner-decision-active-return-not-deleted.ts
+EXIT: 1
+--- OUTPUT ---
+E962 · قرار المالك · «حذف» على مرتجع ساري مرفوض وما بيتحوّلش إلغاء
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: deleteReturn على مرتجع ساري بيرجع false (رفض صريح)
+
+true !== false
+
+    at <anonymous> (<r59d>/tests/guards/e962-owner-decision-active-return-not-deleted.ts:46:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: true,
+  expected: false,
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e965-r59-update-download-bounds.ts
+EXIT: 1
+--- OUTPUT ---
+GUARD e965 · AGP-183 · ملف: e965-r59-update-download-bounds.ts · بيقيس: حدود التنزيل والتنضيف والترتيب
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: والبايتات لازم تكون الملف الصح بالحرف (مش مدى مركّب فوق نفسه)
++ actual - expected
+
++ 'ABCDEABCDE'
+- 'ABCDEFGHIJ'
+        ^
+
+    at <anonymous> (<r59d>/tests/guards/e965-r59-update-download-bounds.ts:63:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: 'ABCDEABCDE',
+  expected: 'ABCDEFGHIJ',
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e966-r59-install-legacy-android.ts
+EXIT: 1
+--- OUTPUT ---
+GUARD e966 · AGP-185 · ملف: e966-r59-install-legacy-android.ts · بيقيس: مسار التثبيت على 23–25
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: canInstall لازم يسأل فحص موحّد بدل ما يرجّع true من دمّه
+    at <anonymous> (<r59d>/tests/guards/e966-r59-install-legacy-android.ts:26:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e967-r59-fileprovider-scope.ts
+EXIT: 1
+--- OUTPUT ---
+GUARD e967 · AGP-177 · ملف: e967-r59-fileprovider-scope.ts · بيقيس: نطاق مشاركة الملفات على الهاتف
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: مفيش جذر بيفتح مجلد عام كامل (ولا مسار بيلفّ على نفسه) — المفتوح: ["external-path:Documents/"]
++ actual - expected
+
++ [
++   'external-path:Documents/'
++ ]
+- []
+
+    at <anonymous> (<r59d>/tests/guards/e967-r59-fileprovider-scope.ts:73:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: [ 'external-path:Documents/' ],
+  expected: [],
+  operator: 'deepStrictEqual',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e968-r59-screen-capture-guard.ts
+EXIT: 1
+--- OUTPUT ---
+GUARD e968 · AGP-100 · ملف: e968-r59-screen-capture-guard.ts · بيقيس: منع تصوير الشاشة وهو مقفول
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: لازم يكون فيه FLAG_SECURE في كود أندرويد (منع تصوير الشاشة) — الموجود: ["MainActivity.java","UpdateInstallerPlugin.java"]
+    at <anonymous> (<r59d>/tests/guards/e968-r59-screen-capture-guard.ts:25:8)
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+
+TREE: <r59d>
+CMD: TSX_TSCONFIG_PATH=<r59d>/tsconfig.app.json npx tsx tests/guards/e98-audit-amounts.ts
+EXIT: 1
+--- OUTPUT ---
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: والمدفوع القديم (100): INV-261201-0001: الإجمالي 200 ← 290 · المدفوع 150 ← 150 · الخصم 0 ← 10 · البنود 1 ← 1
+    at <anonymous> (<r59d>/tests/guards/e98-audit-amounts.ts:45:8) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v22.24.0
+

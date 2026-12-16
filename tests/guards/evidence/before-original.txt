@@ -1,0 +1,491 @@
+# قياس قبل - نفس الـ489 حارس على r59d الاصلي (488 من القياس الأول + e969 لوحده)
+# النتيجة: 432 PASS · 54 FAIL · 3 SKIP
+PASS  e01-activation-persists.ts  PASS E01: licenseCode محفوظ = AGRI2.cGF5bG9hZA.c2lnbmF0dXJl
+PASS  e02-mobile-license-key.ts  PASS E02: ثابت المنتج PROD-002 ومفتاح مرجعي 94e95cf3ac0f… — والهاتف بيقبل PROD-002 بمفتاحه المعتمد بس
+PASS  e02b-license-roundtrip.ts  PASS E02: كود موقَّع مقبول، معدَّل ومفتاح غريب مرفوضان، ولا نداء بالمفتاح البديل
+PASS  e02c-override-production.ts  PASS E02: المفتاح البديل مقفول في الإنتاج ( التوقيع غير صالح — كود مزوّر أو تالف )
+PASS  e03-license-import-and-boot.ts  PASS E03: الترخيص لا يأتي من ملف، والبوت يتحقق من الكود
+PASS  e04-device-id.ts  PASS E04: معرّف الجهاز يبقى بعد إعادة التثبيت
+PASS  e05-newer-local-wins.ts  PASS E05: الأحدث فاز، والخاسر محفوظ للاسترجاع
+PASS  e06-load-failure.ts  SQLite load failed, using localStorage Error: db unavailable
+PASS  e06b-resolved-failure.ts  PASS E06: رد بالفشل = فشل مغلق وإعادة محاولة
+PASS  e06c-local-choice.ts  PASS E06: اختيار النسخة المحلية يثبت ويوقف إعادة المحاولة
+PASS  e07-db-empty-overwrite.ts  PASS E07: الحالة الفارغة مرفوضة بلا استثناء، ومقبولة مع استثناء مسح الكل
+PASS  e07b-client-empty-save.ts  PASS E07: الواجهة ترفض الحفظ الفارغ
+PASS  e07c-wipe-exemption.ts  PASS E07: مسح الكل يوصل للجسر باستثناء صريح
+PASS  e07d-wipe-failure.ts  PASS E07: فشل مسح الكل بيترجع false ورسالة صادقة
+PASS  e08-single-instance.ts  PASS E08: قفل نسخة واحدة وتركيز النافذة الموجودة
+PASS  e10-listener-cleanup.ts  PASS E10: مستمع حالة الصفحة اتشال عند الخروج
+PASS  e100-entrypoint-loads.ts  PASS E100: نقطة الدخول اتحمّلت ووصلت app.whenReady وفتحت نافذة (27 معالج IPC) — whenReady · ipc:db-load · BrowserWindow
+PASS  e101-voice-section-hidden.ts  PASS E101: قسم الصوت بيختفي في بناء مفيهوش الميزة، وبيظهر لما تكون موجودة
+PASS  e102-gate-does-not-hide-recovery.ts  SQLite load failed, using localStorage Error: db unavailable
+PASS  e103-trial-state.ts  PASS E103: التجربة بتظهر بعدّادها الحقيقي على الشاشة، وقاعدة العرض بتفرّق مفعّل/تجربة/منتهي
+PASS  e104-deleted-invoice-movements.ts  PASS E104: تقرير الحركات بيشيل زوج الفاتورة المحذوف من العدّ (والدفتر محفوظ) — العدد مطابق ل�
+PASS  e105-product-delete-guard.ts  PASS E105: حذف صنف عليه مخزون/مستندات مرفوض برسالة فيها الأرقام، والإيقاف بديل شغّال، والنض�
+PASS  e106-customer-delete-guard.ts  PASS E106: حذف عميل عليه رصيد مرفوض برسالة فيها الرقم والمستند، والإيقاف بديل، والنضيف بيتح�
+PASS  e107-representative-delete-guard.ts  PASS E107: حذف مندوب عليه مستندات مرفوض برسالة بتسمّيها، والإيقاف بديل، والنضيف بيتحذف بتأك
+PASS  e108-status-controls.ts  PASS E108: مفتاح حالة العميل موجود، والموقوف ظاهر على صفه وفي القوائم، والصنف/المندوب الموق�
+PASS  e109-import-missing-sections.ts  PASS E109: التأكيد بيسمّي كل قسم ناقص بعدده وبحكمه الصحيح (هيفضل مش هيتمسح)، والاستيراد مايت�
+PASS  e11-db-history.ts  PASS E11: 2100 حركة و600 سجل تدقيق محفوظة كاملة
+PASS  e110-products-sale-price.ts  PASS E110: سعر البيع موجود ومطلوب في الإضافة والتعديل، وبيتحفظ وبيتعرض
+PASS  e111-activation-always-visible.ts  PASS E111: خانة كود التفعيل وزر إلغاء التفعيل ظاهرين في التجربة وبعد انتهائها
+PASS  e112-stock-message-remedy.ts  PASS E112: البيع أكتر من المخزون بيحذّر ويسمّي المتاح/المطلوب/الفرق والحل، والسطر بيتضاف بع�
+PASS  e113-license-read-failure.ts  PASS E113: فشل قراءة الترخيص بيحافظ على الكود والحالة، والكود غير الصالح بيسقط زي الأول
+PASS  e114-biometric-gate-e53.ts  SQLite load failed, using localStorage Error: db down
+PASS  e115-approved-mobile-key.ts  PASS E115: مفتاح واحد معتمد مربوط بـPROD-002؛ كود المفتاح القديم وكود سطح المكتب مرفوضين حتى مع �
+PASS  e116-key-injection-same-key.ts  PASS E116: حقن المفتاح المعتمد نفسه اتجاهل — الزوج المقبول فضل PROD-002 بالمفتاح المعتمد، وكود P
+PASS  e117-key-injection-different-key.ts  PASS E117: مفتاح مختلف بلا معرّف منتج (أو بصيغة غلط) بيوقف التحميل بصوت عالي؛ وبمعرّف صريح بي�
+PASS  e118-opening-layers-match-purchase.ts  PASS E118: طبقات بضاعة أول المدة بتدخل محرك التكلفة زي الاستلام بالظبط (30 = 30، وFIFO واحد)
+PASS  e119-opening-unknown-cost.ts  PASS E119: التكلفة غير المعروفة فضلت غير معروفة في المستند والحركة والسجل والملخص والربح — �
+PASS  e11b-audit-log.ts  PASS E11: سجل التدقيق يتجاوز 500
+PASS  e12-movements-export.ts  PASS E12: تصدير كل الحركات مع العدد
+PASS  e120-opening-validation.ts  PASS E120: كل قواعد التحقق بترفض برسالتها — التاريخ والصنف والكمية والتكلفة والوسم والاعتم�
+PASS  e121-opening-not-a-purchase.ts  PASS E121: بضاعة أول المدة بتدخل الكمية والمخزون من غير ما تعمل مديونية مورد أو حركة في رصيد �
+PASS  e122-opening-adjustments.ts  PASS E122: بعد الاعتماد مفيش تعديل — دفعة إضافية بطبقة جديدة وتسوية جرد بالقديم والجديد، وا�
+PASS  e123-opening-pages-impact.ts  PASS E123: بضاعة أول المدة بتحرّك المخزون وقيمته وحركته، وما بتلمسش إجماليات البيع ولا كشف ا
+PASS  e124-opening-cancel-state.ts  PASS E124: «ملغي» حالة حقيقية — المسودة تتلغي وتحتفظ برقمها وسطورها وما بتدخلش أي حساب، وال�
+PASS  e125-opening-context-warning.ts  PASS E125: الشاشة بتفرّق بين أول استخدام ومحل شغّال ونشاط قائم، والتحذير بيطلع من الاعتماد ن
+PASS  e126-opening-csv.ts  PASS E126: استيراد CSV بيتقبل بعناوين عربي وإنجليزي وTSV، بيرفض اللي مش مسجّل والغلط، بيسأل عن �
+PASS  e127-opening-persistence.ts  PASS E127: المستند والتسويات بيرجعوا بعد الحفظ والتحميل على الحاسوب والموبايل، وبنفس القوا�
+PASS  e128-opening-screen.ts  PASS E128: الشاشة بتعرض كشف السياق، والقائمة بحالاتها (مسودة/معتمد/ملغي)، ورسالة المستند الف
+PASS  e129-opening-stock-value-card.ts  PASS E129: كارت قيمة المخزون = 84 بالحساب (7×12) بعد بيع 3، و4 وحدات مجهولة ظاهرة ومستبعدة — مقاس �
+PASS  e13-import-safety.ts  PASS E13: رفض الفارغ، معاينة بالأرقام، نسخة قبل الاستبدال
+PASS  e130-local-document-date.ts  PASS E130: تاريخ المستند محلي (2026-12-12 عند 01:30 القاهرة)، ومفيش موقع UTC في src
+PASS  e131-receipt-edit-layers.ts  PASS E131: تعديل الاستلام بيظبط الطبقات (١٠٠٠←٧٢٠←٤٨٠) والدفعة المالية، والرصيد السالب بيس
+PASS  e132-money-gates.ts  PASS E132: المتجر بيرفض الدفعة والتحصيل السالبين (والتعديل السالب)، وبيسقّف المرتجع بكمية ا�
+PASS  e133-stocktake-shortfall-cost.ts  PASS E133: تسوية النقص بتسجّل تكلفة الطبقات (٤×١٠٠ = ٤٠٠)، والمجهول بيتوسم «غير معروفة» مش صف�
+PASS  e134-save-integrity.ts  PASS E134: تحصيلان في نفس اللحظة اتحفظوا الاتنين (١٠٠+٢٠٠)، ورفض القرص للحفظ بيوصل للمستخدم ب
+PASS  e135-version-code.ts  PASS E135: versionCode بلا تصادم (1.7.6=1070060، 1.7.100=1071000، 1.8.0=1080000) والحالي 1070400، وترتيب R8 محمي (apply قبل andro
+PASS  e136-update-gate.ts  PASS E136: بوابة التحديث رفضت ١٤ حالة (توقيع غلط/ناقص، بيان منتهي، رابط من دومين تاني، http، بص�
+PASS  e137-update-schedule.ts  PASS E137: الفحص بيتسجّل بعد محاولة وصلت للسيرفر بس (المحاولة من غير نت بتعيد فوراً)، و٢٤ ساع�
+PASS  e138-bundle-no-test-key.ts  PASS E138: الباندل المشحون (13 ملف JS) مالوش process.env ولا NODE_ENV، وقفل المفتاح التجريبي واحد ومربوط
+PASS  e139-license-adopt.ts  PASS E139: التبنّي بيعدّي بموافقة (هوية A على جهاز B)، ومرفوض بلا موافقة، ومرفوض بمفتاح تاني، �
+PASS  e14-mobile-backup.ts  PASS E14: النسخة اليومية اتنفذت فعلاً مرة واحدة وسُجّل تاريخها
+PASS  e140-double-submit-all-paths.ts  PASS E140: كل مسارات الكتابة (استلام، تحصيل، دفعة، عميل، صنف، مندوب، مرتجع مندوب) بتسجّل سجل
+FAIL  e141-cancel-return.ts  AssertionError [ERR_ASSERTION]: deleteReturn على مرتجع ساري بيرجع false (رفض صريح)
+PASS  e142-opening-press-token.ts  PASS E142: نفس التوكن على «إنشاء مستند» و«دفعة إضافية» و«تسوية» بيعمل عملية واحدة (مستند ١، �
+PASS  e143-license-gate-settings.ts  PASS E143: الترخيص المنتهي بيقفل الشاشات العادية ويسيب /settings مفتوحة بخانة كود التفعيل وزرار�
+PASS  e144-clock-rollback.ts  PASS E144: ترجيع الساعة مايزوّدش أيام التجربة ومايرجّعش الترخيص المنتهي (يوم٢=28، ترجيع⇒28، م
+PASS  e145-update-download-large.ts  PASS E145: تنزيل ٨ ميجا عدّى (base64 على دفعات) — الصيغة القديمة RangeError، والبصمة/الحجم الغلط بيتر
+PASS  e146-trial-period-days.ts  PASS E146: جديد=30 · قديم ٤ أيام=26 · قديم ٣٥ يوم=0 ومقفول · منتهي+ترجيع=0 · قديم أول يوم=30
+PASS  e147-opening-double-press-screen.ts  PASS E147: دوسة مزدوجة على «مستند جديد» = مستند واحد (1)، ودوسة بعد تعديل حقيقي = مستند تاني (2)
+PASS  e148-oversell-aggregate.ts  PASS E148: سطرين لنفس الصنف (٦+٦) ومخزون ١٠ ⇒ التحذير يقول «المتاح 10، المطلوب 12»؛ رفض ⇒ مخزون
+PASS  e149-save-failure-honest.ts  PASS E149: حفظ ناجح=true · كتابة فاشلة=false (كانت true) والفشل متسجَّل · رجوع الحفظ=true · والمتجر بين�
+PASS  e15-wipe-backup.ts  PASS E15: نسخة قبل المسح وكلمة تأكيد مكتوبة
+PASS  e150-return-without-invoice-cost.ts  PASS E150: مرتجع بلا فاتورة وتكلفته مجهولة ⇒ البند null والطبقة صفر والأرباح «غير معروف» — مف�
+PASS  e151-stock-adjust-layers.ts  PASS E151: تسوية ٥→٠ شالت الطبقات (قيمة ٠ بدل ٥٠ وهمية) · تسوية ٠→٣ عملت طبقة ٣@٠ (تكلفة غير مع
+PASS  e152-duplicate-write-message.ts  PASS E152: ضغطتان متطابقتان ⇒ تحصيل واحد + تنبيه «اتسجلت مرة واحدة» · وبعد ١.٣ ثانية نفس التح�
+FAIL  e153-paid-now-edit-invoice.ts  AssertionError [ERR_ASSERTION]: الحقل paid مش مرآة — بيفضل ٠، طلع 150
+PASS  e154-android-restore-license.ts  PASS E154: هوية لوحدها ⇒ ما تتبنّاش + إشارة · كود مزوّر ⇒ ما تتبنّاش + إشارة · سجل لوحده ⇒ هوي�
+PASS  e155-integrity-light.ts  PASS E155: مفيش بيان=مفيش تحذير · بيان أحدث=تحديث متاح · بيان أقدم=إشارة · ساعات=info وشهور=warn ·
+FAIL  e156-paid-now-real-collections.ts  AssertionError [ERR_ASSERTION]: حقل paid بيفضل ٠ (مش مرآة)، طلع 150
+PASS  e157-opening-stocktake-phantom.ts  PASS E157: رصيد ٥ + طبقات ١٠×١٠ + تسوية لصفر ⇒ الرصيد ٠ والطبقات ٠ والقيمة ٠ (كانت ٥٠ وهمية) · ز�
+PASS  e158-extra-lot-reopen.ts  PASS E158: دوسة مزدوجة ⇒ دفعة واحدة ورصيد ١٤ · حفظة شرعية بتوكن جديد ⇒ سجلين ورصيد ١٨ · والشا
+PASS  e159-import-keeps-trial-period.ts  PASS E159: استيراد ملف قديم بلا الحقل ⇒ المتبقي فضل ٣٠ (كان ١٠) · واستيراد ملف فيه ١٠ ⇒ فضل ٣٠
+PASS  e16-password-hash.ts  PASS E16: كلمة المرور hash مع salt، والتصدير والنسخ بلا أسرار
+PASS  e160-android-manifest-tool.ts  PASS E160: مولّد البيان طلع latest.json موقّع وبوابة التطبيق قبلته · وبصمة متغيّرة/رابط دومين تان�
+PASS  e161-update-final-origin.ts  PASS E161: عنوان البيان GitHub Pages بمجلد android/ · نفس الأصل بيمشي · تحويلة لدومين تاني مرفوضة · نفس
+PASS  e162-legacy-paid-migration.ts  PASS E162: قديمة ٣٠٠/paid=100 ⇒ +٥٠ = ١٥٠/١٥٠ · إعادة فتح = ١٥٠ متبقي · +٥٠ تاني = ٢٠٠/١٠٠ بثلاث تحصيل
+PASS  e163-stocktake-audit-and-pubkey-order.ts  PASS E163: نقص ٥ وطبقات غطّت ٢ ⇒ السجل «تكلفة النقص 20» + «3 وحدات بتكلفة غير معروفة» والسطر مو�
+PASS  e164-shortfall-unknown-always.ts  PASS E164: صفر طبقات ⇒ «تكلفة النقص 0 + 5 وحدات مجهولة» · ٢×١٠ ⇒ 20+3 · ١٠ و٣٠ ⇒ 40+3 — التلاتة بنف�
+PASS  e165-assistant-context-followup.ts  PASS E165: السياق بيمسك آخر عميل وفترة (٣٠ رسالة بالكتير، 30 في النافذة)، والمتابعة «وطب الشهر
+PASS  e166-assistant-ambiguous-and-missing.ts  PASS E166: اللبس ⇒ سؤال توضيح واحد (2 خيارات، صفر تخمين) · اختيار المستخدم كمّل على صاحبه · «م�
+PASS  e167-assistant-window-two-customers.ts  PASS E167: ١٤ دور بين عميلين (28 رسالة في النافذة من 30) — الإشارة الضميرية أخدت آخر عميل «سيد ح�
+PASS  e168-assistant-matches-screen.ts  PASS E168: رقم المساعد = رقم الشاشة المرسومة (300) — اتقرا من سطر المصالحة على شاشة الأرباح نفس�
+PASS  e169-assistant-window-eviction-at-31.ts  PASS E169: عند ٣١ رسالة الأقدم بيتشال بالحرف — النافذة فضلت 30، أول رسالة فيها هي اللي كانت ال
+PASS  e170-assistant-pronoun-ho.ts  PASS E170: «هو» رجعت لنفس الكيان من السياق — هو
+PASS  e171-assistant-pronoun-da.ts  PASS E171: «ده» رجعت لنفس الكيان من السياق — ده
+PASS  e172-assistant-pronoun-nafsuh.ts  PASS E172: «نفسه» رجعت لنفس الكيان من السياق — نفسه
+PASS  e173-assistant-pronoun-nafs-elsenf.ts  PASS E173: «نفس الصنف» رجعت لنفس الكيان من السياق — نفس الصنف
+PASS  e174-assistant-period-week.ts  PASS E174: «وطب الأسبوع ده؟» غيّر الفترة بس — صافي الربح — آخر أسبوع
+PASS  e175-assistant-on-demand.ts  PASS E175: المساعد lazy فعلاً — 83 ملف مصدر اتفكّوا بالـAST، 0 استيراد ثابت (1 حافة ثابتة مسموحة: ا�
+PASS  e176-assistant-ui-context.ts  PASS E176: الواجهة بتحفظ السياق — بعد «وكمان؟» ظهر رد تاني لنفس العميل «سيد حسن» (3→5 ذكر على
+PASS  e177-number-input-arabic-digits.ts  PASS E177: «١٠٠»=100 و«۱۰۰»=100 و«١٠٠٫٥٠»=100.5 و«١٬٥٠٠»=1500، و«abc» مرفوضة برسالة بتسمّيها (4 نداء onC
+PASS  e178-return-cancel-layer-identity.ts  PASS E178: إلغاء المرتجع شال طبقة المرتجع نفسها — المخزون 5 وقيمته 350 (5×70)، والطريقة الغلط كا�
+PASS  e179-return-uses-discounted-price.ts  PASS E179: فاتورة 2×100 بخصم 30 ⇒ وحدة المرتجع 85 (مش 100)، الرصيد 85، وأثر الربح 25 مش 40
+PASS  e18-unknown-cost.ts  PASS E18: التكلفة المجهولة null والربح «غير معروف»
+PASS  e180-cancel-return-cash-question.ts  PASS E180: من غير إجابة ⇒ مرفوض · «لأ» ⇒ الرصيد 0+100=100 (كاش مديونية) · «أيوه» ⇒ الرصيد 0 زي قبل �
+PASS  e181-return-repriced-after-discount-edit.ts  PASS E181: تعديل الخصم لـ700 أعاد تسعير المرتجع 200 ⇒ 140، والرصيد 560 والربح 80 (كان 200 / 500 / 20)
+PASS  e182-edit-below-returned-qty.ts  PASS E182: تعديل الفاتورة لـ5 مع 8 مرتجعة اترفض (الكمية فضلت 10 والمخزون 8)، والتعديل لـ8 عدّى
+PASS  e183-receipt-trims-phantom-layers.ts  PASS E183: الاستلام خصم العجز السالب — الرصيد 0 وقيمة المخزون 0 بعد استلام 5 على رصيد -5، وفي حا
+PASS  e184-money-fields-use-numberinput.ts  PASS E184: 20 شاشة اتفحصت — 0 خانة type="number"، و9 شاشة فلوس بتستخدم NumberInput
+PASS  e185-store-guards-money-gaps.ts  PASS E185: مرتجع 2+2 مرفوض · مرتجع عميل تاني مرفوض · تحصيل 5000 على فاتورة 200 مرفوض · خصم «٥٠» = 50 (�
+PASS  e186-full-return-equals-invoice-net.ts  PASS E186: فاتورة 7×14.29 بخصم 0.03 (صافي 100.00) ⇒ المرتجع الكامل 100.00 مش 100.03
+PASS  e187-receipt-cost-edit-reprices-sold.ts  PASS E187: تعديل تكلفة الاستلام 70→80 بعد بيع وحدة ⇒ المخزون 320 والتكلفة 80 (إجمالي 400)، وصنف ب م�
+PASS  e188-edit-check-covers-all-lines.ts  PASS E188: تبديل بند فيه 8 مرتجعات بصنف تاني اترفض — الفاتورة والرصيد زي ما هما
+PASS  e189-refund-amount-not-retro-edited.ts  PASS E189: الخصم غيّر قيمة المرتجع لـ140 بس — الكاش 200 زي ما هو والرصيد 560 (بعد تحصيل 200)
+PASS  e19-profit-one-source.ts  PASS E19: مصدر ربح واحد وحالة مجهولة معلنة
+PASS  e190-invoice-text-discount.ts  PASS E190: خصم «٥٠» في فاتورة جديدة = 50 (مش صفر)، و«abc» مرفوض
+PASS  e191-collection-ceiling-with-returns.ts  PASS E191: تحصيل 1000 على فاتورة فيها مرتجع 800 اترفض، وتحصيل 200 عدّى
+PASS  e192-opening-stock-trims-phantom.ts  PASS E192: اعتماد أول المدة والدفعة الإضافية على رصيد سالب — الرصيد 0 والطبقات 0 والتقييم 0
+PASS  e193-split-returns-sum-to-line-net.ts  PASS E193: مرتجع على دفعات بيقفل على صافي البند — 42.87+57.13=100.00 و33.17+33.17+33.16=99.50
+PASS  e194-invalid-money-blocks-save.ts  PASS E194: invalidMoneyText بيرجّع «abc» وبيرجع null بعد رقم صحيح، و8 صفحة بترفض الحفظ على نص غلط
+PASS  e195-legacy-paid-in-statement.ts  PASS E195: الكشف 950 (مش 1200) والتحصيل 900 اترفض و800 عدّى والرصيد بقى 150
+PASS  e196-paidnow-after-return.ts  PASS E196: «مسدد الآن» 1000 بعد مرتجع 200 اترفض، و800 عدّى
+PASS  e197-receipt-cost-edit-follows-payment.ts  PASS E197: تعديل التكلفة 70→50 ⇒ الاستلام 250، الدفعة 350 الكاش الفعلي، الزيادة 100 بيان، والرصيد
+PASS  e198-representative-return-cost.ts  PASS E198: مرتجع مندوب 6 وحدات = 370 (مش 420) والمخزون نزل 370، والحذف رجّع التقييم 650
+PASS  e199-stock-report-uses-layers.ts  PASS E199: تقرير المخزون = 530 من الطبقات (مش 560 من آخر سعر)، والكمية بلا تكلفة ظاهرة
+PASS  e19b-rows-reconcile.ts  PASS E19: سطر المصالحة على الشاشة يجمع مع الكارت
+PASS  e19c-unknown-cost-line.ts  PASS E19: المجهول بيقول حجمه على الشاشة
+PASS  e20-ai-same-profit.ts  PASS E20: المساعد وصفحة الأرباح رقم واحد أو «غير معروف»
+PASS  e200-collection-delete-recomputes-paid.ts  PASS E200: حذف التحصيل رجّع paid=0 والمتبقي 1000، والترحيل حوّل الـpaid القديم لصف تحصيل مرة واحدة (
+PASS  e201-return-trims-phantom-layers.ts  PASS E201: مرتجع 3 على رصيد -3 خلّى الرصيد 0 والطبقات 0 والتقييم 0
+PASS  e202-return-cap-per-invoice-line.ts  PASS E202: مرتجع سطرين لنفس الصنف 150 + 120 = 270 (مش 30)
+PASS  e203-receipt-cost-reprices-return-layer.ts  PASS E203: تصحيح الاستلام لـ90 عدّل طبقة المرتجع كمان (540 مش 520)
+PASS  e204-customer-returns-invalid-blocks-save.ts  PASS E204: نص مش رقم في «المبلغ المسترد» أو الكمية بيمنع الحفظ في مرتجعات العملاء
+PASS  e205-sidebar-version-from-build.ts  PASS E205: الشريط بيعرض الإصدار 1.7.40 من package.json
+PASS  e206-invoice-edit-trims-after-quantity.ts  PASS E206: تعديل كمية الفاتورة 3←1 خلّى الرصيد 1 والطبقات 1 (تكلفتها مجهولة ⇒ تقييم 0 بصراحة، م
+PASS  e207-rep-return-screen-matches-store.ts  PASS E207: شاشة مرتجع المندوب 370 = المحفوظ 370 (مش 420)، وسعر الوحدة 61.67
+PASS  e208-paid-single-source.ts  PASS E208: الأربع ترتيبات 500/500، وحقل أكبر (300+200=500) وأصغر (50+200=250) — مصدر واحد
+PASS  e209-invoice-save-failure-returns-false.ts  PASS E209: addInvoice رجّع false لما الحفظ فشل (بدل true)
+PASS  e21-previous-month.ts  PASS E21: الشهر اللي فات شهر كامل، والسنة اللي فاتت سنة كاملة
+PASS  e210-debts-list-uses-customer-balance.ts  PASS E210: قايمة المديونيات بتقرا customerBalance (900) ومفيش معادلة مكررة
+PASS  e211-representative-direction.ts  PASS E211: موجب ⇒ المستحق للمندوب على المحل · سالب ⇒ المستحق للمحل على المندوب · صفر ⇒ مسدَّ
+PASS  e211b-representative-direction-reviewer.ts  PASS E211: الرصيد = مستلم − مرتجع − مدفوع، وموجب ⇒ المستحق للمندوب على المحل، متطابق بين الك
+PASS  e212-import-preview-counts-layers.ts  PASS E212: المعاينة بتعدّ الطبقات (1) والنص بيحذّر إنها هتتمسح
+PASS  e213-import-keeps-local-profit-password.ts  PASS E213: الاستيراد بيحتفظ بكلمة سر الأرباح المحلية
+PASS  e214-stock-adjust-writes-movement.ts  PASS E214: تسوية 50→45 كتبت حركة adjust بفرق 5 وسبب واضح
+PASS  e215-rep-return-cost-shortfall.ts  PASS E215: مرتجع 3 بطبقة 1@60 ⇒ القيمة 60 والنقص 2 متسجّل على البند وفي سجل التدقيق
+PASS  e216-license-current-device-id.ts  PASS E216: هوية الجهاز الحالية (mobileDeviceId) هي اللي بتتحقق، والمحفوظ fallback أخير
+PASS  e217-daily-backup-strips-secrets.ts  PASS E217: النسخة اليومية بتشيل كلمة السر وكود الترخيص ومعرّف الجهاز
+PASS  e218-delete-last-customer-persists.ts  PASS E218: حذف آخر عميل اتحفظ على القرص (0 عملاء)
+PASS  e219-readme-trial-days.ts  PASS E219: README والكود الاتنين 30 يوماً
+PASS  e220-mobile-save-checks-newer-disk.ts  PASS E220: الحفظ بيفحص النسخة الأحدث على القرص قبل ما يكتب
+PASS  e221-receipt-delete-reversing-entries.ts  PASS E221: حذف الاستلام ساب حركة الدخول وكتب قيد عكسي -REV
+PASS  e222-import-checks-save.ts  PASS E222: الاستيراد بيفحص نتيجة الحفظ قبل ما يقول نجح
+PASS  e223-receipt-paid-not-above-total.ts  PASS E223: مدفوع 400 على استلام 300 اترفض، و300 عدّى
+PASS  e224-reports-save-via-device.ts  PASS E224: تصدير JSON وExcel بيمرّوا على saveFileOnDevice (Filesystem+Share على الهاتف)
+PASS  e225-receipt-cost-default-same.ts  PASS E225: التكلفة الفاضية 0 في الإنشاء والتعديل — القيمة ثابتة 0
+PASS  e226-data-integrity-tamper-warning.ts  PASS E226: بصمة على البيانات + تحذير «اتعدّلت من بره» على الشاشة مع مسار استرجاع
+PASS  e227-write-rollback-matrix.ts  PASS E227: خمسة مسارات كتابة رجعت بالكامل عند فشل الحفظ — القرص صفر فرق
+PASS  e228-integrity-on-all-load-paths.ts  PASS E228: البصمة بتتحقق على المسار المحلي وSQLite والهاتف، والتعديل بيرفع تحذير
+PASS  e229-integrity-unverified-stays.ts  PASS E229: التعديل بيفضل unverified بعد الحفظ، والتحذير لافتة قابلة للتجاهل
+PASS  e23-period-required.ts  PASS E23: بدون فترة بيسأل، و«كل الفترات» صريحة بتتجاوب
+PASS  e230-receipt-mixed-cost-payment.ts  PASS E230: استلام مختلط بدفعة 400 عدّى ومعلَّم (مجهول 5)، والمعروف كله لسه بيرفض
+PASS  e231-receipt-edit-no-silent-cut.ts  PASS E231: تعديل الاستلام 300←120 ساب الدفعة 300 الكاش الفعلي وعلّم فرق 180 بيان (مش صامت)، والرصيد
+PASS  e232-receipt-edit-matches-stock.ts  PASS E232: بعد تعديل الفاتورة وتعديل الاستلام الطبقات = الرصيد 30 والتقييم 1800 (مش 3600)
+PASS  e233-integrity-unverified-survives-restart.ts  PASS E233: العلامة unverified بتترصد بعد إعادة التشغيل، والحماية ما بتتمسحش
+PASS  e234-overpaid-gap-visible.ts  PASS E234: فرق الدفع والتكلفة المجهولة ظاهرين في الكشف وشاشة الاستلام
+PASS  e235-import-updates-store.ts  PASS E235: الاستيراد حدّث المتجر فورًا (3 عملاء) والحفظة العادية ما رجّعتش القديم
+PASS  e236-bundle-signature-manifest.ts  PASS E236: توقيع الحزمة بيغطي 36 ملف حزمة + 4 ملف تفعيل، والفحص بيطابق
+PASS  e237-one-rep-balance.ts  PASS E237: رصيد المندوب −140 من دالة واحدة، والقايمة ما بتحسبش لوحدها
+FAIL  e238-r19-pin-statement-backup.ts  AssertionError [ERR_ASSERTION]: الرصيد الختامي جاي من الدالة المشتركة لما مفيش حدّ أخير للفترة (وبدونه
+PASS  e239-r20-unknown-cost-statement.ts  PASS E239: تكلفة مجهولة ⇒ «الرصيد مش محسوب» ومفيش حكم «المندوب مدين»، ونص الملخص بيذكر المر�
+PASS  e24-refund.ts  PASS E24: الاسترداد النقدي مسجَّل وظاهر، ورصيد الكشف = رصيد المساعد
+PASS  e240-r20-lock-hardening.ts  PASS E240: تجزئة القفل مش في التصدير، والاستيراد ما بيغيّرش قفل الجهاز، وتعيين رقم سري بيفعّ
+PASS  e241-r21-fields-and-remaining.ts  PASS E241: الحقول معلَنة ومفحوصة، والمتبقي من التحصيلات (100 مش 400)، والـPDF بيحذّر + التحميل بيز
+PASS  e242-r24-negative-balance-voice.ts  PASS E242: رصيد سالب −٥٠ وجملة «المندوب مدين للمحل» في نفس الاتجاه، ومفيش whisper-cli.exe مزيف
+PASS  e243-r26-deterministic-layers.ts  PASS E243: ٥ تشغيلات ⇒ نفس التكلفة (360) ونفس الباقي (2@55+4@50+4@60)، والترتيب على الإدخال مش id عشوائ�
+PASS  e244-r27-collection-allocates.ts  PASS E244: ٤٠٠ ⇒ المتبقي ٦٠٠ · ١٢٠٠ على مديونية ٦٠٠ مرفوض · ٦٠٠ يقفل الفاتورة · عميل بلا فوات�
+PASS  e245-r27-phantom-layers-delete.ts  PASS E245: بعد حذف الفاتورة الطبقات ٥ = الرصيد ٥ (مفيش وحدات شبحية)
+PASS  e246-r27-import-missing-sections.ts  PASS E246: ملف ناقص القسمين ⇒ مرفوض بإقرار يسمّيهم، والبيانات القديمة ما اتلمستش
+PASS  e247-r27-invoice-overpaid-gap.ts  PASS E247: تعديل لتحت المسدد ⇒ overpaidGap = ٥٠٠، ولما يرجع فوق ⇒ بيتشال + فرع الخصم لوحده بيسجّل
+PASS  e248-r30-allocation-dedupe.ts  PASS E248: ضغطتان على التوزيع = صف واحد/صفين بالظبط، ورسالة الرصيد الافتتاحي دقيقة
+PASS  e249-r30-unknown-cost-stays-unknown.ts  PASS E249: تعديل فاتورة بسطر مختلط ⇒ الجزء المعروف (٣٠٠) رجع بسعره مش صفر
+PASS  e24b-refund-survives-restart.ts  PASS E24: الاسترداد بيعيش دورة حفظ كاملة والرصيد 40 بعد إعادة التشغيل
+PASS  e24c-double-press.ts  PASS E24: الدوسة المزدوجة ما بتعملش مرتجع مكرر ولا مخزون مكرر
+PASS  e25-ambiguous-name.ts  PASS E25: الاسم الغامض بيسأل، والدقيق بيجاوب على صاحبه
+PASS  e250-r31-invoice-two-lines.ts  PASS E250: سطرين لنفس الصنف بسعرين — التعديل والحذف بمعرّف السطر، والفاتورة بتتحفظ بسطرين
+PASS  e251-r31-invalid-date.ts  PASS E251: التاريخ الفاسد مرفوض من المتجر في خمس دوال، والقديم بيتطبَّع (تحميل + حفظ)، والاست�
+PASS  e252-r31-rep-return-cap.ts  PASS E252: مرتجع مندوب أكبر من المستلم مرفوض، والمقبول بيسجل، والمتبقي محسوب (٥ − ٣ = ٢)
+PASS  e253-r31-unlinked-return-confirm.ts  PASS E253: مرتجع بلا فاتورة ⇒ رسالة قصيرة بالكمية والقيمة والأثر، إلغاء ما بيحفظش، موافق بي�
+PASS  e254-r31-edit-reject-stays.ts  PASS E254: رفض حفظ التعديل ⇒ false والفاتورة ما اتغيّرتش والشاشة ما بتنقلش؛ والنجاح ⇒ true وتنقل
+PASS  e255-r31-unknown-cost-keeps-price.ts  PASS E255: استلام مجهول ⇒ سعر الشراء زي ما هو (٦٠) والوحدات متعلّمة مجهولة؛ ومعروف ⇒ يتحدّث ل
+PASS  e256-r31-mixed-cost-restore.ts  PASS E256: السطر المختلط ٥@٦٠+٣ مجهول ⇒ الاستعادة ٥@٦٠ و٣@٠ (المعروف ما ضاعش والمجهول ما اتخمّ
+PASS  e257-r31-adjust-no-invented-cost.ts  PASS E257: زيادة الجرد ٥ ⇒ طبقة ٥@٠ (غير معروفة) مش ٥@٩٠ مخترعة
+PASS  e258-r31-unknown-cost-delete-full.ts  PASS E258: حذف فاتورة تكلفتها مجهولة بالكامل ⇒ الطبقة ٤@٠ والربح «غير معروف» (مفيش سعر شراء م
+PASS  e259-r31-profit-known-part.ts  PASS E259: الربح ٧٠٠ بالجزء المعروف، والمجهول «ناقص 5 وحدة» في المساعد والتقارير والأرباح، و
+PASS  e260-r33-date-migration-report.ts  PASS E260: الترحيل بيعرض الصفوف المطبَّعة (قبل ← بعد) والمستحيلة بالاسم، والتقرير بيوصل لصا�
+PASS  e261-r33-collection-date-is-payment-day.ts  PASS E261: التحصيل بتاريخ الدفع الفعلي، وحركة المخزون بتاريخ الفاتورة
+PASS  e262-r34-profit-password.ts  PASS E262: مفيش 1234 · تعيين إجباري أول فتح · القديمة الافتراضية تطلب تعيين · الصح يفتح والغلط �
+PASS  e263-r34-fractional-quantity.ts  PASS E263: ٠٫٥ بتفضل ٠٫٥ في الخمس شاشات (بيع جديد · تعديل · استلام · مرتجع عميل · مرتجع مندوب)
+PASS  e264-r34-update-returns-truth.ts  PASS E264: تعديل الخصم بيرجّع true وبيتسجل في التدقيق، والرفض الحقيقي false
+PASS  e265-r35-legacy-paid-migrates.ts  PASS E265: الـpaid القديم اترحّل لصف تحصيل (٣٠٠) والحقل اتصفّر، ورصيد العميل ٥٠٠ بعد تحصيل حر ٢�
+PASS  e266-r35-linked-collection-and-line-total.ts  PASS E266: تحصيل على فاتورة عميل تاني مرفوض بالاسم، وسطر إجماليه غلط مرفوض، والصحيح بيعدي
+PASS  e267-r35-money-two-decimals.ts  PASS E267: الفلوس بخانتين عشريتين — ٩٩٫٩٩٣ مرفوض في الفاتورة والتحصيل، و٩٩٫٩٩ بيعدي
+PASS  e268-r35-zero-quantity-rejected.ts  PASS E268: صفر والسالب في خانة الكمية ⇒ رسالة «أكبر من صفر» والنص بيفضل زي ما هو والحفظ مرفوض
+PASS  e269-r36-money-fields-and-wipe.ts  PASS E269: الخصم/المسترد/تكلفة الاستلام بخانتين عشريتين، والمسح بيفضّي كل مفاتيح الـstate (مفي
+PASS  e27-invoice-number.ts  PASS E27: أرقام فريدة INV-261212-0001, INV-261212-0002, INV-261212-0003 وحذف لا يمسح حركات غيرها
+PASS  e270-r36-cancelled-return-and-loss-warning.ts  PASS E270: الفاتورة بتتحذف مع مرتجع ملغي، والبيع بأقل من التكلفة بيتحذّر بالمبلغ ويحفظ بعد «
+PASS  e271-r37-note-edit-no-stock-work.ts  PASS E271: تعديل ملاحظة فقط ⇒ نفس معرّفات الطبقات ونفس عدد الحركات، وتعديل الكمية لسه بيحرّ�
+PASS  e272-r37-zero-fields-gate.ts  PASS E272: سعر صفر وكمية صفر مرفوضين في البيع، وكمية صفر في المرتجع مرفوضة، والاستلام بصفر ل�
+PASS  e273-r37-loss-warning-from-screen.ts  PASS E273: تحذير «أقل من التكلفة» بيظهر من شاشة الفاتورة (تكلفة معروفة ومجهولة)، وإلغاؤه بيم�
+PASS  e274-r37-audit-carries-money.ts  PASS E274: سطور التدقيق بتحمل المبلغ والطرف والاتجاه (فاتورة ٢٠٠ · تحصيل ٥٠ · مرتجع ١٠٠ خارج)
+PASS  e275-r37-legacy-cancelled-return.ts  PASS E275: المرتجع القديم «[ملغي …]» اتحوّل لعلم حقيقي، الرصيد ١٠٠٠، وحذف الفاتورة اشتغل
+PASS  e276-r37-screens-check-store-result.ts  PASS E276: الثلاث شاشات بتتحقق من نتيجة المتجر قبل القفل (if (!saved) return) والاستلام بيرجّع boolean
+PASS  e277-r37-payment-and-opening-money.ts  PASS E277: دفعة ٥٠٫٠٠٥ وتكلفة أول مدة ٦٠٫٠٠٥ مرفوضتين، والحراسة بتقرا الحالة الحية (التحصيل
+PASS  e278-r38-collection-modal-keeps-amount.ts  PASS E278: نافذة التحصيل ما تقفلش ولا تفضّي المبلغ لما المتجر يرفض، وبتقفل بعد الحفظ بس
+PASS  e279-r38-opening-draft-money-gate.ts  PASS E279: تكلفة بثلاث خانات بتترفض على «حفظ المسودة» من المتجر ومن الشاشة، و٦٠٫٥ بتتحفظ
+PASS  e28-double-submit.ts  PASS E28: دوسة مزدوجة = فاتورة واحدة
+PASS  e280-r38-migration-logs-dev-only.ts  PASS E280: الترحيل بيشتغل بصمت (صفر سطور على الكونسول) والعدّاد الصامت شغال
+PASS  e281-r38-cost-warning-both-doors.ts  PASS E281: تحذير الخسارة شغال من باب الإضافة وباب التعديل، والتكلفة المجهولة متوسّمة costUnknown
+PASS  e282-r38-retry-after-cancel.ts  PASS E282: الرفض مش بيمنع إعادة المحاولة، والتعديل المتطابق بعد تغيّر الحالة بيتنفّذ، والدو
+PASS  e283-r38-built-assets-match-source.ts  PASS E283: الأصول من نفس السورس — index-CSjFfYAT.js · نسخة 1.7.40 · بصمة decd79e3e525
+PASS  e284-r38-two-instance-save.ts  PASS E284: الحفظ من نسختين مرفوض لما القرص يبقى أحدث من النسخة المفتوحة، ورسالة الرفض بتقول �
+PASS  e285-r38-no-dead-buttons.ts  PASS E285: 5 زرار في هيكل التطبيق كلهم بيفعلوا حاجة، ومفيش جرس ميّت
+PASS  e286-r38-rep-balance-no-double-count.ts  PASS E286: الفرعين بقوا ٦٠−٨٠=−٢٠ و٦٠−١٠٠=−٤٠، والدفعة بقت الكاش الفعلي والزيادة بيان
+PASS  e287-r38-rep-balance-parity.ts  PASS E287: رصيد المندوب في الهاتف = معادلة الكمبيوتر (مستلم − مرتجع − مدفوع) في كل الحالات، و�
+PASS  e288-r38-statement-direction.ts  PASS E288: الكشف بيقول مين ليه عند مين صح في الحالتين (موجب وسالب)، والرقم بيتطبع بإشارته
+PASS  e289-r38-migration-banner-once.ts  PASS E289: الترحيل بيتكتب على القرص مرة واحدة، والبانر بيطلع في أول تشغيل بس
+PASS  e29-receipt-payments.ts  PASS E29: حذف الاستلام يمسح دفعته فقط
+PASS  e290-r38-stock-adjust-negative.ts  PASS E290: التسوية من −٥ لـ٣ بتسيب طبقات ٣ مش ٨، والزيادة العادية والنقصان لسه شغالين
+PASS  e291-r38-rep-balance-unknown-cost.ts  PASS E291: أي وحدات بتكلفة غير معروفة في الاستلام بتخلي balanceKnown=false وبتتعدّ بالوحدات (١٠ مش ٠)
+PASS  e292-r38-empty-receipt-date.ts  PASS E292: الاستلام بتاريخ فاضي مرفوض (إضافة وتعديل)، وطبقة التاريخ الفاضي مايتقدّمش على تار
+PASS  e293-r38-csv-quantity-comma.ts  PASS E293: كمية CSV بتتقرا زي التكلفة — «2,5»=٢٫٥، والملتبس يترفض برسالة بدل ما يتخمّن
+PASS  e294-r38-return-layer-sale-date.ts  PASS E294: طبقة المرتجع بتاريخ الفاتورة (وتاريخ المرتجع لو مفيش فاتورة)، وترتيب FIFO بيتظبط مع�
+PASS  e295-r38-number-and-date-limits.ts  PASS E295: سقف المليار للفلوس ومليون للكمية ومدى 2000→السنة الجاية بيتطبقوا على الفاتورة وال�
+PASS  e296-r38-future-date-confirm.ts  PASS E296: التاريخ المستقبلي بيحذّر ويستأذن، و٢٠٣٠ مرفوض في الفواتير ومستندات أول المدة
+PASS  e297-r38-audit-effect-date.ts  PASS E297: كل سطر تدقيق مالي فيه تاريخ الأثر والمبلغ، ووقت التسجيل منفصل عنه
+PASS  e298-r38-stock-adjust-consumes-unknown-first.ts  PASS E298: التسوية لتحت بتخصم المجهولة الأول، ومفيش وحدة معروفة التكلفة بتتحوّل لصفر
+FAIL  e299-r38-paid-mirror-full.ts  AssertionError [ERR_ASSERTION]: الحقل paid بيفضل ٠ — طلع 500
+PASS  e29b-legacy-payments-link.ts  PASS E29: الربط القديم بالنص المطبَّع، والحذف بيمسح الدفعات
+PASS  e29c-migration-backfill.ts  PASS E29: ترقية 4 تعبّي الدفعات القديمة وتطبع الأعداد
+PASS  e29d-diagnostics-link.ts  PASS E29: نتيجة الربط ظاهرة في التشخيص وعلى الشاشة
+PASS  e30-rep-opening.ts  PASS E30: الكشف المفلتر بيبدأ برصيد مُرحَّل والرصيد المتبقي 60
+PASS  e300-r38-rep-payment-modal-keeps-amount.ts  PASS E300: نافذة دفعات المندوب ما تقفلش ولا تضيّع المبلغ لما المتجر يرفض (إضافة وتعديل)
+PASS  e301-r38-opening-balance-audit-amount.ts  PASS E301: تعديل الرصيد الافتتاحي بيكتب مبلغ وتاريخ أثر في سطر التدقيق
+PASS  e302-r38-save-baseline-all-paths.ts  PASS E302: حماية الحفظ فوق نسخة أحدث شغالة على localStorage وإلكترون والهاتف
+PASS  e303-r38-cancel-tag-anywhere.ts  PASS E303: وسم «[ملغي]» بيترحّل من أي مكان في الملاحظة، مش من أولها بس
+PASS  e305-r38-edit-after-later-receipt.ts  PASS E298: تعديل كمية فاتورة بعد استلام لاحق بيسعّر من تكلفة الاستلام (٤٠) — الربح ١٢٠ و٦٠ مش
+PASS  e306-r38-desktop-db-keeps-cancelled-and-overpaid.ts  PASS E306: قاعدة سطح المكتب بتحفظ إلغاء المرتجع والكاش غير المسترد والدفعة الزيادة بعد إعاد�
+PASS  e307-r38-invite-code-unique.ts  PASS E307: كود الدعوة فريد على 20000 بصمة (كان ٦٦٪ تكرار في الصيغة القديمة)، وبيفحص التصادم فعلً
+PASS  e308-r38-lock-pin-pbkdf2-and-attempts.ts  PASS E308: الرقم السري بـPBKDF2 (120000 دورة، ملح عشوائي) وحد 5 محاولات بقفل مؤقت
+PASS  e309-r38-unlinked-return-cap.ts  PASS E309: المرتجع غير المربوط بفاتورة محدود بالكمية والقيمة والكاش — واللي يعدّي السقف يتر
+PASS  e31-pdf-real.ts  PASS E31/E64: تصدير PDF حقيقي على الحاسوب، واسم الملف والشعار ما بيكسروش الورقة
+PASS  e310-r38-import-restores-trust.ts  PASS E310: استيراد نسخة سليمة بيصفّر علم «غير موثوق» ويختم البيانات من جديد — والثقة بتفضل ب
+PASS  e311-r38-import-rejects-orphans-and-negatives.ts  PASS E311: الاستيراد بيرفض المعرّفات المكررة والروابط اليتيمة والمبالغ السالبة — والملف ال
+PASS  e312-r38-rep-return-requires-receipt.ts  PASS E312: مرتجع المندوب محدود باللي استلمه فعلاً — مندوب بلا استلام مرفوض
+PASS  e313-r38-cancelled-refund-date.ts  PASS E313: كاش المرتجع الملغي بيظهر بتاريخ الإلغاء (٢٠٢٦-١٢-٠٩) مش تاريخ المرتجع
+PASS  e315-r38-receipt-payment-sync.ts  PASS E315: تعديل/حذف دفعة مربوطة باستلام بيزامن المسدد والدفعة الزيادة ورصيد المندوب
+PASS  e316-r38-daily-backup-secrets-and-atomic.ts  PASS E316: النسخة اليومية بلا أسرار (كلمة السر/هوية الجهاز) وبتتكتب ذريًا — والفشل بيسيب الن�
+PASS  e317-r38-ipc-path-symlink.ts  PASS E317: symlink جوّه مجلد مسموح مايعديش سطح IPC — والمقارنة على المسار الحقيقي
+PASS  e318-r38-invoice-number-not-reused.ts  PASS E318: رقم الفاتورة مايتعادش استخدامه بعد الحذف — لا في نفس التشغيل ولا بعد إعادة التحمي
+PASS  e319-r38-legacy-trial-days.ts  PASS E319: البيانات القديمة بلا trialPeriodDays بتاخد ٣٠ يوم من trialStart — مش صفر ولا ١٠
+PASS  e32-discount-cap.ts  PASS E32: الخصم مقصوص عند المجموع والصافي يُعاد حسابه
+PASS  e320-r38-gate-relocks.ts  PASS E320: بوابة البصمة بترجع تقفل لما التطبيق يروح للخلفية (وبعد سكون ٣ دقايق)
+PASS  e321-r38-import-negative-and-arabic-error.ts  PASS E321: الاستيراد بيرفض المبالغ السالبة، ورسالة الملف التالف عربية
+PASS  e322-r38-import-integrity-hash.ts  PASS E322: الاستيراد بيتحقق من بصمة الملف — المعدَّل مرفوض، وبلا بصمة بيعدّي بتحذير
+PASS  e323-r38-opening-csv-no-duplicate-lines.ts  PASS E323: معاينة بلا إضافة + حل الالتباس ⇒ سطرين في المسودة، مفيش تكرار
+PASS  e324-r38-license-transfer-gate.ts  PASS E324: نقل الترخيص محتاج موافقة، بيتسجل، ومحدود بـ3 نقلات
+PASS  e325-r38-install-id-fingerprint.ts  PASS E325: بصمة الجهاز فيها معرّف تثبيت — جهازين مختلفين، ونفس التثبيت ثابت
+PASS  e326-r38-return-lines-repriced-on-selection.ts  PASS E326: سطور المرتجع بتتسعّر من الاختيار الحالي، والمحفوظ = المعروض
+PASS  e327-r38-statement-shows-discount.ts  PASS E327: الكشف التفصيلي بيعرض الخصم، والأرقام بتتجمع على الإجمالي
+PASS  e328-r38-stock-report-unknown-and-negative.ts  PASS E328: تقرير المخزون بيفرّق بلا تكلفة / سالب / منخفض / طبيعي
+PASS  e329-r38-corrupt-storage-rescue.ts  PASS E329: البيانات التالفة بتتحفظ نسخة خام قبل أي مسح، والبرنامج بيفتح
+PASS  e33-paid-cap.ts  PASS E33: المسدد لا يتجاوز الصافي
+PASS  e330-r38-two-sessions-localstorage.ts  PASS E330: جلستين على نفس التخزين — الحفظ فوق نسخة أحدث بيترفض برسالة
+PASS  e331-r40-integrity-fail-closed.ts  PASS E331: بيان سلامة غايب ⇒ رفض صريح، والتطوير المعلَن بس هو المسموح
+PASS  e332-r40-backup-verify-rejects-junk.ts  PASS E332: التحقق بيرفض صفوف null والمبالغ النصية ويقبل النسخة السليمة
+PASS  e333-r40-sqlite-integrity-hash.ts  PASS E333: مسار SQLite بقى له بصمة — الحفظ سليم، والتعديل الخارجي مكشوف
+PASS  e334-r40-daily-backup-strips-secrets.ts  PASS E334: النسخة اليومية بلا أسرار (كلمة الأرباح · قفل الجهاز · كود الترخيص · معرّف الجهاز)
+PASS  e335-r40-zero-cost-is-unknown.ts  PASS E335: تكلفة صفر = غير معروفة، والتكلفة المسجَّلة الموجبة تفضل معروفة
+PASS  e336-r40-sqlite-keeps-trial-period.ts  PASS E336: مدة التجربة بتتحفظ وترجع من قاعدة سطح المكتب
+PASS  e337-r40-import-keeps-missing-sections.ts  PASS E337: استيراد ملف ناقص مايمسحش الأقسام الغايبة، والرسالة بتعدّدها
+PASS  e338-r40-payment-edit-syncs-receipt.ts  PASS E338: تعديل الدفعة بيزامن paidAmount و overpaidGap في الحالتين
+PASS  e339-r40-invoice-edit-no-false-success.ts  PASS E339: تعديل فاتورة مرفوض بيرجّع false برسالة، والتعديل المشروع بيمشي
+PASS  e34-invoice-customer.ts  PASS E34: نقل الفاتورة مرفوض مع وجود تحصيل، مسموح بدونه
+PASS  e340-r40-backup-retention-cap.ts  PASS E340: النسخ اليومية بتتقلم على ١٠ كحد أقصى بعد ١٥ عملية (1 نسخة)
+PASS  e341-r40-voice-bridge-wired.ts  PASS E341: وحدة الصوت موصولة — مفتاحين في preload وhandlerين في main
+PASS  e342-r40-two-sessions-revision-lock.ts  PASS E342: جلستين — الكتابة على أساس قديم بتترفض برقم الإصدار
+PASS  e343-r40-import-rejects-negative-product-cost.ts  PASS E343: الاستيراد بيرفض تكلفة/سعر صنف سالب وبيسمّي الصنف
+PASS  e344-r40-rep-list-unknown-balance.ts  PASS E344: قايمة المندوبين بتقول «مش محسوب» مش «٠٫٠٠» لما التكلفة مجهولة
+PASS  e345-r41-desktop-save-refusal-real-db.ts  PASS E345: حفظ سطح المكتب بيرفض النسخة القديمة فعلاً على SQLite حقيقي — success:false، رسالة، والقرص �
+PASS  e346-r41-import-rejects-orphan-refs.ts  PASS E346: الاستيراد بيرفض بند استلام بصنف مش موجود ومرتجع باستلام/مندوب مش موجود
+PASS  e347-r41-voice-availability-bridge.ts  PASS E347: aiVoiceAvailable موصول من الواجهة للجسر للعملية الرئيسية، وحالة الصوت بتتقرا
+PASS  e348-r42-import-orphan-ref-catalog.ts  PASS E348: كتالوج الروابط اليتيمة (7 نوع) كلهم مرفوضين بمرجع مسمّى، والملف السليم بيعدّي
+PASS  e349-r42-safety-backup-cap.ts  PASS E349: النسخ الأمان ليها سقف 10 لكل نوع — ١٥ عملية ما كترتش المفاتيح
+PASS  e350-r42-statement-unknown-balance.ts  PASS E350: كشف المندوب بيقول «—» للرصيد المجهول، والقايمة والكشف متطابقين
+PASS  e351-r42-inactive-rows-in-pickers.ts  PASS E351: الموقوف مش في أي قائمة اختيار — 5 شاشة كلها على activeProducts/activeRepresentatives
+PASS  e352-r43-receipt-edit-keeps-rep-balance.ts  PASS E352: تعديل الاستلام مايصفّرش رصيد المندوب — ٤٨٠ من الباب الناقص ومن باب الشاشة
+PASS  e353-r44-legacy-receipt-cost-known.ts  PASS E353: الاستلام القديم رصيده معروف (unitPrice/totalValue)، والمجهول الحقيقي بس هو اللي «مش محسوب»
+PASS  e354-r45-receipt-edit-keeps-payment.ts  PASS E354: تعديل بحمولة بلا paidAmount مايمسحش الدفعة (٢٨٠)، والحقل الموجود بيتطبّق
+PASS  e355-r45-corrupt-rescue-warning.ts  PASS E355: نسخة الإنقاذ بتيجي مع لافتة بتسمّيها وتقول للمحل يراجع بياناته
+PASS  e356-r46-desktop-verify-same-rules.ts  PASS E356: فحص سطح المكتب = فحص الهاتف بالحرف، والملف المولَّد مطابق للمصدر
+PASS  e357-r46-tampered-data-blocks-save.ts  PASS E357: تعديل من بره بيوقف الحفظ لحد استرجاع نسخة سليمة من داخل البرنامج — وبلا إيجابيات �
+PASS  e358-r46-rep-return-unknown-cost-text.ts  PASS E358: مرتجع المندوب المجهول بقى مكتوب عليه «قيمة غير معروفة» — في الفورم والكشف، مش ٠ ب�
+PASS  e359-r46-receipt-cost-edit-reprices-returns.ts  PASS E359: تصحيح التكلفة بيسعّر الفاتورة والمرتجع والطبقات — الربح 0 والتقييم 600
+PASS  e360-r47-cost-fix-five-cases.ts  PASS E360: خمس حالات تصحيح التكلفة + النمط الموسّع — الربح والتقييم والطبقات مطابقة
+PASS  e361-r46b-sqlite-tamper-blocks-save.ts  PASS E361: قاعدة معدَّلة من برّه ⇒ الحفظ مرفوض والقرص ما اتغيّرش، والاسترجاع بيرجّع الحفظ
+PASS  e362-r46-corrupt-rescue-restore.ts  PASS E362: تالف ⇒ لافتة بتسمّي النسخة + زرار واحد يودّي على الاستيراد، سليم ⇒ صفر لافتة، ومف�
+PASS  e363-r46-android-backup-and-provider.ts  PASS E363: النسخة النظامية ممنوعة ومقيّدة، والـFileProvider ضيّق النطاق
+PASS  e364-r46-mobile-csp.ts  PASS E364: سياسة محتوى مقفولة — نفس الأصل، بلا eval، بلا تأطير
+PASS  e365-r48-recovery-after-lock.ts  PASS E365: تعديل خارجي ⇒ رفض والقرص ما اتغيّرش ⇒ الاستيراد بيفك القفل ⇒ الحفظ رجع ⇒ البصمة o
+PASS  e366-r48-partial-returns-rounding.ts  PASS E366: كل تقسيم للمرتجع الجزئي بيجمع صافي الفاتورة بالقرش (١+١+١ · ٢+١ · ١+٢ · كامل/جزئي · خ�
+PASS  e367-r48-cost-fix-all-invoice-counts.ts  PASS E367: تصحيح التكلفة بيوصل لنفس التكلفة في فاتورة/فاتورتين/تلاتة + المرتجعات، والطبقة وا
+PASS  e368-r49-orphan-ids.ts  PASS E368: معرّف شارد ⇒ يتحسب وموسوم (مش صفر ولا إشارة معكوسة) · اسم مكرر ⇒ ممنوع التخمين · ال
+PASS  e369-r49-unknown-cost-layer.ts  PASS E369: استلام بلا تكلفة ⇒ طبقة موسومة مجهولة · البيع مجهول مش صفر · والتقييم بيسمّي ٣ وحد
+PASS  e370-r49-invite-code-space.ts  PASS E370: 200000 كود ⇒ صفر تصادم · مفيش لاحقة ثابتة (أكتر لاحقة 243/200000) · الكود ثابت ومتخزَّن · ا�
+PASS  e371-r49-stale-writer-refused.ts  PASS E371: كاتب بنسخة أقدم ⇒ رفض صريح (false) والقرص ما فقدش شغل حد · الكتابة من البرنامج بأحدث إ
+PASS  e372-r49-migration-failure-not-applied.ts  PASS E372: هجرة بتفشل ⇒ الإصدار مايتقدّمش ومش مسجّلة مطبقة · وفيه سجل فشل بالسبب للمحل · وال�
+PASS  e373-r49-future-opening-doc.ts  PASS E373: مستند بتاريخ مستقبلي ⇒ تحذير + تأكيد + وسم على المستند · والتقييم ما بيقراش طبقة قب
+PASS  e374-r49-pdf-orientation-desktop.ts  PASS E374: اتجاه PDF بيوصل من الواجهة للـpreload لـmain لـprintToPDF في المسارين، ومفيش landscape مكتوبة بال�
+PASS  e375-r49-desktop-save-atomic.ts  PASS E375: قاعدة ترفض ⇒ false + رسالة مسمّاة + مفيش كتابة محلية · قاعدة تقبل ⇒ true والطرفين متطاب�
+PASS  e376-r50-ambiguous-orphan-visible.ts  PASS E376: اسمين متطابقين ⇒ مفيش تخمين (الرصيد صفر للاتنين) + وسم في قايمة الفواتير وقايمة ال�
+PASS  e377-r51-build-reproducible.ts  PASS E377: نسخة Node مثبتة (22.24.0 · engines >=22.24.0 <23 · npm@10.9.9) ومسار البناء تحت strict وبيمرّ tsc نضيف
+PASS  e378-r52-silent-cap-refused.ts  PASS E378: قيمة/مسترد فوق المتاح ⇒ رسالة بتسمّي الرقمين (مش قص صامت) · والحالة السليمة بتتحفظ
+PASS  e379-r52-export-import-roundtrip.ts  PASS E379: تصدير ⇒ استيراد ينجح بلا تحذير · الأسرار مجرَّدة · وملف متلاعب فيه يترفض
+PASS  e380-r52-restore-older-backup.ts  PASS E380: نسخة أقدم (1) اتستعادت بعد حفظ (2) بلا رسالة مضللة · والملف المعدَّل بالإيد يترفض
+PASS  e381-r52-opening-balance-confirm.ts  PASS E381: تعديل الرصيد الافتتاحي بيسأل ويسمّي ١٠٠⇒٥٠٠ · الرفض ما بيغيّرش · الموافقة بتغيّر
+PASS  e382-r52-rename-updates-documents.ts  PASS E382: إعادة تسمية العميل والمندوب والصنف بتنعكس على الفاتورة والاستلام والكشف — مفيش ن
+PASS  e383-r52-opening-summary-includes-adjustments.ts  PASS E383: ملخص أول المدة بيتبع التسويات (٧ وحدة و٤٢٠ بعد جرد ١٠⇒٧ · ١٣ وحدة بعد دفعة ٣) وبيسم�
+PASS  e384-r52-date-rules.ts  PASS E384: مرتجع قبل فاتورته مرفوض برسالة · ونفس اليوم مقبول · وحركات تعديل البنود بتاريخ أث�
+PASS  e385-r52-assistant-stats-reconcile.ts  PASS E385: المساعد بيعرض افتتاحي/فواتير/مرتجعات/مسترد/مدفوع، ومجموعهم = الرصيد ١٢٠٠
+PASS  e386-r52-movements-reconcile.ts  PASS e386: مجموع الحركات = الرصيد ٥، والتسوية اتجاهها out بكمية ٢، والعنوان بيقول الرصيد
+PASS  e387-r52-receipt-negative-values.ts  PASS e387: تكلفة سالبة وكمية سالبة وNaN مرفوضة من المتجر، والاستلام السليم بيمشي
+PASS  e388-r52-rep-return-negative-qty.ts  PASS e388: كمية سالبة في مرتجع المندوب مرفوضة، والسليم بيمشي
+PASS  e389-r52-rep-return-aggregate-stock.ts  PASS e389: تجميع كمية المرتجع لكل صنف قبل فحص الرصيد
+PASS  e39-gitignore.ts  PASS E39: كل ملفات الأسرار متجاهَلة في git
+PASS  e390-r52-paid-decimals.ts  PASS e390: المسدد ٥٠٫٠٠٥ مرفوض و٥٠٫٢٥ بيمشي
+PASS  e391-r52-empty-invoice.ts  PASS e391: مفيش فاتورة بلا بنود، والفاتورة ببند بتمشي
+PASS  e392-r52-collection-unknown-invoice.ts  PASS e392: تحصيل بفاتورة مش موجودة مرفوض، والدفعة المقدمة بتمشي
+PASS  e393-r52-refund-cumulative-cap.ts  PASS e393: الكاش المسترد مايتعدّاش المحصَّل فعلاً على الفاتورة
+PASS  e394-r52-product-in-opening-docs.ts  PASS e394: الصنف المذكور في مستند أول مدة مايتحذفش، والمش مستخدم بيتحذف
+PASS  e395-r52-stock-report-matches-valuation.ts  PASS e395: التقرير والكارت رقم واحد، والطبقة الزيادة والمستقبلية بيتسمّوا
+PASS  e396-r52-return-rounding-remainder.ts  PASS e396: ثلاث مرتجعات على سطر بخصم = ١٠٠٫٠٠ بالظبط، والمتبقي صفر
+PASS  e397-r52-migration-reseals-integrity.ts  PASS e397: الترحيل بيعيد ختم البصمة، والحفظ بيفضل شغال
+PASS  e398-r52-decimal-comma-quantity.ts  PASS e398: «1,5» = ١٫٥ مش ١٥، وفاصلة الآلاف لسه بتتشال
+PASS  e399-r52-known-profit-not-cost.ts  PASS e399: نص الربح بيعرض الجزء المعروف من الربح مش التكلفة — غير معروف (المعروف 180.00 — ناقص 1
+FAIL  e400-r52-delete-cancel-audit-money.ts  AssertionError [ERR_ASSERTION]: تعديل فاتورة لإجمالي ١٠٠ لازم يسجّل المبلغ ١٠٠ — طلع null
+PASS  e401-r52-customer-change-clears-refund.ts  PASS e401: تغيير العميل بيصفّر المسترد من الشاشة نفسها
+PASS  e402-r52-delete-rep-return-original-date-cost.ts  PASS e402: الطبقة الراجعة بتاريخ المرتجع وبتكلفة الخروج
+PASS  e403-r52-rep-statement-same-filter-as-balance.ts  PASS e403: الكشف والرصيد بيفلتروا بنفس الدالة — مفيش «مفيش حركات» ورصيد ٢٠٠
+PASS  e404-r52-rep-statement-closing-as-of-date.ts  PASS e404: الرصيد المتبقي بيتحسب لحد آخر التاريخ المفلتر — ١٠٠ مش ٦٠
+PASS  e405-r52-phantom-trim-says-unknown.ts  PASS e405: ظبط الطبقات بيقول الوحدات المجهولة اللي اتشالت
+PASS  e406-r52-invoice-delete-restores-exact-cost.ts  PASS e406: حذف الفاتورة بيرجّع التكلفة الأصلية بالقرش — ١٠٠٫٠٠
+PASS  e407-r52-return-line-keeps-invoice-line.ts  PASS e407: شاشة المرتجع بتحفظ سطر الفاتورة — سطرين بسعرين مختلفين
+PASS  e408-r52-import-message-and-settings.ts  PASS e408: نص الاستيراد بيقول الحقيقة، وملف بلا إعدادات ما بيمسحش بيانات المحل
+PASS  e409-r52-receipt-cost-edit-keeps-other-receipts-returns.ts  PASS e409: تعديل تكلفة استلام ما بيعيد تسعير مرتجع استهلك استلاماً تانياً
+PASS  e41-bridge-scope.ts  PASS E41: الجسر محصور في مسارات وروابط ونوافذ معروفة
+PASS  e411-r52-opening-suggestions-active-only.ts  PASS e411: اقتراحات أول المدة من الأصناف والمناديب النشطين بس
+PASS  e412-r52-invite-code-survives-storage-clear.ts  PASS e412: كود الدعوة بيفضل بعد مسح التخزين المحلي
+PASS  e413-r56-share-paths-covered.ts  PASS e413: كل جذر بيستخدمه الكود معلَن في file_paths.xml — المشاركة بتلاقي جذرها
+PASS  e414-r56-import-awaits-phone-write.ts  PASS e414: الاستيراد بيستنّى تأكيد كتابة القاعدة — فشلها = فشل الاستيراد
+PASS  e415-r56-opening-warnings-before-approve.ts  PASS e415: تحذيرات أول المدة بتتعرض قبل الاعتماد، والمعاينة ما بتكتبش حاجة
+PASS  e416-r56-opening-approve-warns-before-commit.ts  PASS e416: شاشة أول المدة بتحذّر قبل الاعتماد، والرفض بيمنع الكتابة
+PASS  e417-r56-sha256-non-bmp-standard.ts  PASS e417: بصمة SHA-256 قياسية للحروف خارج BMP، والبصمات القديمة بتتقبل ومابتضيعش عميل
+PASS  e418-r56-safety-backup-restore-and-budget.ts  PASS e418: نسخ الأمان ليها طريق استرجاع من البرنامج، وسقف عدد وحجم
+PASS  e419-r57-restore-older-backup-and-own-export.ts  PASS e419: تصدير البرنامج بيتستورد، والاستعادة المتعمَّدة لنسخة أقدم بتنجح، والكاتب القديم
+PASS  e42-csp-sandbox.ts  PASS E42: CSP صارمة، وimg-src مساواة تامة مع المصادر المعلَنة، والمستهلك (pdf.ts) بيستخدم نفس التنفي
+PASS  e420-r57-migration-write-is-sealed.ts  PASS e420: كتابة الترحيل مختومة، والفتح اللي بعدها مابيطلعش لافتة كاذبة والحفظ شغال
+PASS  e421-r57-old-shape-and-non-object-mirror.ts  PASS e421: التحميل بيطبّع الشكل القديم، والشكل الغلط بيتحفظ في نسخة إنقاذ قبل أي كتابة
+PASS  e422-r57-import-negative-and-orphan-layers.ts  PASS e422: دفعة سالبة وطبقة سالبة/يتيمة ورصيد صنف سالب مرفوضين قبل الكتابة، والسليم بيعدّي
+PASS  e423-r57-overpaid-sign-with-returns.ts  PASS e423: الزايد بيتحسب بالإشارة الصح مع المرتجعات، ومسجَّل ومتنبَّه عليه
+PASS  e424-r57-export-scrubs-secrets-everywhere.ts  PASS e424: الملف المصدَّر مافيهوش ولا سر واحد، والبيانات التجارية والبصمة سليمة
+PASS  e425-r57-failed-save-not-success.ts  PASS e425: فشل الحفظ بيتقال للشاشة (false)، والنجاح true — مفيش «تم» كاذبة
+PASS  e426-r57-import-warning-matches-behaviour.ts  PASS e426: تحذير الاستيراد بيوصف السلوك الحقيقي — الأقسام الغايبة بتفضل، والسجل فضل فعلاً
+PASS  e427-r57-collection-cap-message-and-no-lost-money.ts  PASS e427: سقف التحصيل بيقول المديونية الحقيقية، ومفيش مليم بيضيع في التوزيع
+PASS  e428-r57-opening-suggestions-screen-active-only.ts  PASS e428: اقتراحات الشاشة (أصناف ومناديب) نشطين بس — مقاس بالدوس على الشاشة
+PASS  e429-r57-return-line-cap-no-free-stock.ts  PASS e429: سطر مستنفد مايقبلش كمية زيادة، ومفيش مرتجع بقيمة صفر على كمية موجبة
+PASS  e430-r57-paid-now-not-before-invoice.ts  PASS e430: مفيش دفعة بتاريخ قبل الفاتورة، والدفعة العادية بتاريخ النهارده
+PASS  e47-typecheck.ts  PASS E47: فحص الأنواع ناجح وموصول بالبناء والسيرفرين
+PASS  e48-real-tests.ts  PASS E48: الاختبارات على كود البرنامج الحقيقي
+PASS  e49-test-runner.ts  PASS E49: سكربت اختبار وخطوة اختبار في السيرفرين
+PASS  e56-migrations.ts  PASS E56: هجرات مرقّمة (1، 2، 3، 4) تعمل مرة واحدة
+PASS  e56b-wal-backup.ts  PASS E56: نسخة الهجرة تحتوي بيانات WAL
+PASS  e57-backup-verify.ts  PASS E57: النسخة تُقرأ بعد كتابتها والتالفة تُرفض
+PASS  e57b-desktop-backup.ts  PASS E57: نسخة سطح المكتب تُتحقق بعد الكتابة
+PASS  e58-error-log.ts  PASS E58: سجل أخطاء وملف تشخيص وزر تصدير
+PASS  e60-numeric-input.ts  PASS E60: المدخلات غير الرقمية مرفوضة
+PASS  e61-cost-shortfall.ts  PASS E61: نقص الطبقات مُعلَن ومُسجَّل
+PASS  e65-cost-layers.ts  PASS E65: الطبقات ترجع بتكلفتها الأصلية بعد الحذف والمرتجع
+PASS  e66-reversal-movements.ts  PASS E66: البيع الأصلي باقٍ + قيد عكسي
+PASS  e67-delete-children.ts  PASS E67: الحذف مرفوض ما دام فيه مرتجع أو تحصيل مرتبط
+PASS  e67b-free-note-collection.ts  PASS E67: الربط بمعرّف الفاتورة الأقدم، مش بنص الملاحظة — والفاتورة اللي رقمها في الملاحظة
+PASS  e67c-db-backfill.ts  PASS E67: ترقية التحصيلات القديمة بالمعرّف، والحذف مرفوض
+PASS  e68-edit-invoice-layers.ts  PASS E68: تعديل الفاتورة يسعّر من الطبقات ويحفظها
+PASS  e70-roundtrip-fields.ts  PASS E70: كل حقل جديد بيعدّي دورة حفظ كاملة على قاعدة حقيقية
+PASS  e71-license-survives-update.ts  PASS E71: الهوية ثابتة عبر التحديث وإعادة التثبيت، والعميل القديم بيفضل مفعَّلاً، والنسخ ل�
+PASS  e72-phone-accepts-both.ts  PASS E72: الهاتف بيقبل كود الهاتف، ويرفض جهازاً آخر أو كوداً منتهياً؛ والقايمة الافتراضية ف
+PASS  e73-generator-keydir.ts  PASS E73: أداة التوليد بتاخد مجلد مفاتيح ومنتجاً، ومابتخترعش مفتاحاً، وبتتحقق بمفتاح البرن
+PASS  e74-phone-id-hardening.ts  PASS E74: معرّف الهاتف لازم يكون مسجَّلاً، والقيمة المكتوبة بيد مابتُقبلش
+SKIP  e75-phone-key-pairs.ts  اتخطى (شرط البيئة مش متحقق)
+PASS  e76-keys-not-packaged.ts  PASS E76: المفاتيح لمالك البرنامج فقط، ومش في حزمة العميل — والشجرة كلها اتفحصت (764 ملف، مسم�
+PASS  e77-pdf-after-upgrade.ts  PASS E77: مسار PDF العربي بيطلّع ملف PDF حقيقي بعد الترقية (6750 بايت)
+PASS  e78-excel-vendored.ts  PASS E78: Excel بيطلع من نسخة SheetJS المضمَّنة والبيانات بترجع سليمة
+PASS  e79-readme-truth.ts  PASS E50/E51: الوثيقة تطابق الكود في الإصدار والتوقيع والمنصات
+PASS  e80-local-font.ts  PASS E52: الخط محلي والسياسة ضيقت والحزم غير المستخدمة اتشالت
+SKIP  e81-phone-key-direction.ts  اتخطى (شرط البيئة مش متحقق)
+PASS  e82-build-lockfile.ts  PASS E37: البناء بيثبّت من ملف القفل (npm ci)
+PASS  e83-return-total-matches.ts  PASS E26: مجموع المرتجع المعروض = المحفوظ (سعر الفاتورة في الاتنين)
+PASS  e84-release-config.ts  PASS E35/E38: إعداد الإصدار لأندرويد وويندوز جاهز، والشهادة/keystore عند المالك
+FAIL  e85-report-numbers.ts  AssertionError [ERR_ASSERTION]: after-fixed.txt فيه 439 نتيجة والحراس 493
+PASS  e86-desktop-device-binding.ts  PASS E86: كود سطح المكتب مربوط ببصمة الجهاز (A على B مرفوض)
+PASS  e87-license-survives-update.ts  PASS E87: الترخيص بيعيش بعد التحديث وإعادة التثبيت، ومكانه على مستوى الجهاز مع ترحيل متحقَّ
+PASS  e88-profit-unknown-note.ts  PASS E88: شرح «غير معروفة» بيظهر مع التكلفة المجهولة وبس
+SKIP  e89-mobile-licence-restore.ts  اتخطى (شرط البيئة مش متحقق)
+PASS  e90-deactivate-path.ts  PASS E90: إلغاء التفعيل مسار صريح شغّال، والحفظ العادي مايمسحش الترخيص
+PASS  e900-r52-csp-no-inline-closed-connect.ts  PASS E900: مفيش سكربت مضمَّن في index.html (والوضع الليلي بقى ملف بيتحمّل)، وconnect-src قائمة مغلقة في�
+PASS  e901-r52-license-validate-device-identity.ts  PASS E901: license-validate بيقرا هوية الجهاز بنفسه من مجلد البيانات، ومفيش أي معرّف بيتقبل من الواج
+PASS  e902-r52-pin-strength-upgrade-durable-lockout.ts  PASS E902: الرقم ٦ خانات بلا متسلسل/مكرر، والتجزئة القديمة بتترقّى أول فتح، والقفل بيفضل بعد
+PASS  e903-r52-biometric-relock-reprompts.ts  PASS E903: relock بيقفل البوابة برسالة صح، وبيطلب بصمة جديدة لما التطبيق يرجع للواجهة
+PASS  e904-r52-update-single-flight.ts  PASS E904: فحص تحديث واحد في اللحظة — النداء التاني بينضم مش بيفتح فحص متوازي، والقفل بيتحرر
+PASS  e905-r52-update-permission-before-download.ts  PASS E905: إذن التثبيت بيتسأل قبل أي تنزيل، والزرار اللي بيفتح إعدادات التثبيت بقى موصول بال
+PASS  e906-r52-update-notification-action-dismiss.ts  PASS E906: الإشعار بيفتح البرنامج وله زر إجراء، والحمولة فيها رقم الإصدار، وdismissVersion موصولة �
+PASS  e907-r52-update-preinstall-backup.ts  PASS E907: التثبيت بيتوقف لو نسخة البيانات مأخدتش، والنسخة بتتاخد قبل التثبيت ومجرَّدة من ا�
+PASS  e908-r52-update-download-timeout-size-resume.ts  PASS E908: التنزيل بيتقطع بمهلة سكون (مش بيعلّق)، ويرفض الحجم الزيادة قبل/في النص، ويستأنف بـ
+PASS  e909-r52-android-signature-flags-legacy.ts  PASS E909: علم الشهادات بيتختار حسب إصدار النظام (minSdk 23) — التثبيت مش بيرفض نفسه على أندرويد �
+PASS  e91-old-db-migration.ts  PASS E91: قاعدة 1.6 اترقّت والأرقام محفوظة (فواتير 300/24030 · سدادات 60/1200 · تحصيلات 80/2000)، وإجمالي
+PASS  e910-r56-manifest-validation-replay.ts  PASS E910: البيان بيرفض تاريخ نشر ناقص/مستقبلي، ونافذة صلاحية مفتوحة، ونسخة مش مطابقة لرقمه�
+PASS  e911-r56-license-transfer-limit-real.ts  PASS E911: حد النقلات فعلي — 3 نقلات بس، والعداد بيفضل بعد مسح بيانات التطبيق وبعد مسح التخزي
+PASS  e912-r56-device-identity-signed.ts  PASS E912: السجل موقّع بمفتاح الجهاز ⇒ حقن ملف+سجل بإيد مرفوض بإشارة · وإعادة التثبيت الحقيق
+PASS  e913-r56-trial-anchor-survives-clear.ts  PASS E913: أنكور التجربة في Documents — البقاء بعد مسح البيانات مقاس (٢٠ يوم مش ٣٠)، والبداية ما ب�
+PASS  e914-r56-license-adopt-same-device-no-transfer.ts  PASS E914: التبنّي على نفس عتاد الجهاز ما بيحرقش نقلات — والنقلة بتتحسب وبتتحاكم بس لهوية غر
+PASS  e915-r56-full-backup-not-silent-licence.ts  PASS E915: نسخة احتياطية كاملة على جهاز تاني ما بتفتحش الترخيص بصمت · والتبنّي بكود بيتحسب ن�
+FAIL  e916-r56-corrupt-store-rescue-warning.ts  AssertionError [ERR_ASSERTION]: لما مفيش نسخة سليمة، التحذير لازم يقول إن البرنامج فتح بمحل فاضي: البي�
+PASS  e917-r59c-impossible-date-rejected.ts  PASS E917: التاريخ المستحيل مرفوض (2026-13-45 · 02-30 · 04-31 · 06-31) والحقيقي مقبول، ومسار الحفظ بيرفضه �
+FAIL  e918-r59d-corrupt-warning-text-matches-reality.ts  AssertionError [ERR_ASSERTION]: الرسالة بتقول «آخر نسخة سليمة» ومفيش نسخة سليمة سابقة — التحذير: البي�
+FAIL  e919-agp121-payment-receipt-guess.ts  AssertionError [ERR_ASSERTION]: تعديل دفعة مستقلة مايلمسش استلامًا عنده دفعته المربوطة — الاستلام بق�
+PASS  e92-zero-cost-purchase.ts  PASS E92: الاستلام بسعر صفر بيدي تكلفة غير معروفة على البيع، والسعر المسجَّل مايتغيّرش
+FAIL  e920-r59-adoption-marker-keystore.ts  AssertionError [ERR_ASSERTION]: علامة HMAC مزوّرة (downgrade) ما بتفتحش بصمت: ترخيص دائم صالح
+FAIL  e921-agp123-cancel-return-remnants.ts  AssertionError [ERR_ASSERTION]: إلغاء بكمية كلية ٨ على مخزون ٦ لازم يترفض (الفحص لكل سطر كان بيعدّيه)
+FAIL  e922-agp125-payment-sync-remnants.ts  AssertionError [ERR_ASSERTION]: نقل دفعة مربوطة لمندوب تاني لازم يترفض
+FAIL  e923-agp126-update-receipt-remnants.ts  AssertionError [ERR_ASSERTION]: المدفوع ٤٠٠ والإجمالي ٤٢٠ ⇒ مفيش «دفعة زيادة»، لكن الحقل لسه 100 (كاذبة)
+FAIL  e924-agp089-save-atomic-baseline.ts  AssertionError [ERR_ASSERTION]: عمليتين حفظ ما بيتداخلوش — الترتيب المقاس: ["start:a","start:b","end:a","end:b"]
+FAIL  e925-agp190-return-two-lines-discounted.ts  AssertionError [ERR_ASSERTION]: إجمالي المرتجع لازم يساوي صافي الفاتورة 243 — بقى 270
+FAIL  e926-agp195-delete-rep-return-phantom-layers.ts  AssertionError [ERR_ASSERTION]: ومجموع الطبقات = الرصيد ٥ — بقى 10 (الطبقة رجعت بكامل الـ١٠ ⇒ ٥ وحدات شب�
+FAIL  e928-agp197-delete-consumed-receipt.ts  AssertionError [ERR_ASSERTION]: ورسالة بتقول إن بضاعة منه اتباعت — لا يمكن الحذف: مخزون "صنف" غير كافٍ (�
+FAIL  e929-agp200-unlinked-return-caps.ts  AssertionError [ERR_ASSERTION]: مرتجع بـ١٠٠٠ على صنف ثمنه ١٠٠ لازم يترفض —
+PASS  e93-import-validation.ts  PASS E93: الملف السيئ بيترفض برسالة بتسمّي المشكلة (في المعاينة وفي القاعدة) ومايتكتبش، وال�
+FAIL  e930-agp101-store-gateways.ts  AssertionError [ERR_ASSERTION]: تحصيل لعميل غير موجود لازم يترفض
+FAIL  e931-agp105-opening-and-line-total.ts  AssertionError [ERR_ASSERTION]: العميل مايتضافش برصيد بكسور — العدد 2
+FAIL  e932-agp101-105-invoice-edit-gates.ts  AssertionError [ERR_ASSERTION]: بنود فاضية: التعديل لازم يترفض
+FAIL  e933-agp110-receipt-edit-signs.ts  AssertionError [ERR_ASSERTION]: تكلفة سالبة: التعديل لازم يترفض
+FAIL  e934-agp113-opening-qty-comma.ts  AssertionError [ERR_ASSERTION]: فيه حالة نص خام للكمية
+FAIL  e935-agp115-phantom-trim-keeps-real-unknown.ts  AssertionError [ERR_ASSERTION]: الطبقة الشبحية (مصدرها محذوف) اتشالت — باقي 5
+FAIL  e936-agp116-rep-return-repriced-by-source.ts  AssertionError [ERR_ASSERTION]: مرتجع المندوب يفضل ٦٠ (مستهلكش من A) — بقى 80
+FAIL  e937-agp118-dashboard-caps-layer-surplus.ts  AssertionError [ERR_ASSERTION]: الكارت لازم يقول نفس رقم التقرير ٢٨٠ (مش ٧٠٠ قيمة ١٠ طبقات) — طلع 700
+PASS  e938-agp119-rep-return-duplicate-lines.ts  PASS E938: مرتجع المندوب بيتجمّع لكل صنف قبل فحص المخزون (سطور مكررة مرفوضة، والمجموع السليم
+FAIL  e939-agp122-orphan-rep-return-cap.ts  AssertionError [ERR_ASSERTION]: مرتجع مندوب عنده استلام يتيم باسمه لازم يعدي — الرسائل: المندوب "مندوب
+PASS  e94-import-atomic.ts  PASS E94: الاستيراد مايقولش نجاح لو القاعدة رفضت أو وقعت، ونص التأكيد بيسمّي كل قسم وأرقامه
+FAIL  e940-agp124-statement-period-known.ts  SyntaxError: The requested module '../../src/lib/repBalance' does not provide an export named 'statementPeriod'
+FAIL  e941-agp127-return-line-cap-and-unlink-reprice.ts  AssertionError [ERR_ASSERTION]: دمج البند بيضيف الكمية المقصوصة على المتاح (addQty) مش الكمية المطلوبة كا�
+FAIL  e942-agp082-opening-summary-includes-adjustments.ts  AssertionError [ERR_ASSERTION]: وقيمة المستند ٦٠٠ (٤٢٠ + ٣×٦٠) مش لقطة المخزون ١٤٢٠ — طلعت 1420
+FAIL  e943-agp083-invoice-date-vs-returns.ts  AssertionError [ERR_ASSERTION]: نقل فاتورة عليها مرتجع لتاريخ بعده لازم يترفض — الرسائل:
+FAIL  e944-agp084-assistant-stats-add-up.ts  AssertionError [ERR_ASSERTION]: بند «كاش مرتجع ملغي مستحق» لازم يظهر في الإحصاءات — الظاهر: رصيد افتتا
+FAIL  e945-agp085-movements-running-per-product.ts  AssertionError [ERR_ASSERTION]: رصيد A بعد −3 لازم 7 — طلع 12
+FAIL  e946-agp090-delete-blockers-and-persist.ts  AssertionError [ERR_ASSERTION]: صنف عليه طبقة تكلفة مايتحذفش — الرسائل:
+FAIL  e947-cancelled-return-deletable.ts  AssertionError [ERR_ASSERTION]: deleteReturn على مرتجع ملغي بيرجع false — مش true
+FAIL  e948-agp102-no-injected-paid.ts  AssertionError [ERR_ASSERTION]: حقن مدفوع وهمي لازم يترفض — الرسائل:
+FAIL  e949-agp102-paid-never-mirror.ts  AssertionError [ERR_ASSERTION]: ١) paid لازم ٠ — طلع 300
+PASS  e95-invoice-number-date.ts  PASS E95: رقم الفاتورة بتاريخ الفاتورة نفسها (INV-261120-0001)، مش تاريخ النهاردة
+FAIL  e950-agp091-phone-schema-version.ts  AssertionError [ERR_ASSERTION]: فيه رقم إصدار مخطط للهاتف
+FAIL  e951-agp177-share-file-recursive.ts  AssertionError [ERR_ASSERTION]: الكتابة في shared/ بتمرّر recursive: true — وإلا أول مشاركة على تثبيت جديد تفشل ب
+FAIL  e952-agp116-receipt-edit-keeps-layer-lines.ts  AssertionError [ERR_ASSERTION]: لازم يفضل سطرين طبقة (مش متوسط واحد) — طلع 1
+FAIL  e953-agp122-rename-keeps-orphan-match.ts  AssertionError [ERR_ASSERTION]: اسم السجل اليتيم اتحدّث مع المندوب — طلع «مندوب»
+FAIL  e954-agp127-room-subtracts-saved-returns.ts  SyntaxError: The requested module '../../src/lib/returnPricing' does not provide an export named 'availableRoomForLine'
+FAIL  e955-agp127-draft-room-behavioural.ts  AssertionError [ERR_ASSERTION]: لازم يطلع تنبيه بالمتاح الحقيقي (٢) — التنبيهات: []
+FAIL  e956-agp083-customer-statement-period.ts  AssertionError [ERR_ASSERTION]: خانة «من» موجودة في كشف العميل
+FAIL  e957-agp083-customer-period-math.ts  SyntaxError: The requested module '../../src/lib/statement' does not provide an export named 'customerPeriodStatement'
+FAIL  e958-agp085-receipt-edit-pair-same-day.ts  AssertionError [ERR_ASSERTION]: كل حركات الزوج بتاريخ الاستلام (2026-11-10)، طلعت: ["2026-12-16","2026-11-10"]
+PASS  e959-agp232-descriptive-edit-keeps-profit-fifo.ts  PASS E959: تعديل وصفي ما غيّرش الربح (١٥٠) ولا الطبقات ولا المتبقي، وتغيير البنود بنى ٩ وحدات
+PASS  e960-agp233-dedupe-does-not-block-cancel.ts  PASS E960: فشل الحفظ ما استهلكش المفتاح، والإعادة حفظت مرتجع واحد، والإلغاء مرّ، والمكرر ما
+PASS  e961-agp237-statement-order-and-import-discount.ts  PASS E961: صفوف نفس اليوم بترتيب وقت الإنشاء والخصم بعد فاتورته، والخصم المستورد الأكبر من ا
+FAIL  e962-owner-decision-active-return-not-deleted.ts  AssertionError [ERR_ASSERTION]: deleteReturn على مرتجع ساري بيرجع false (رفض صريح)
+PASS  e964-customer-returns-refund-text-blocks-save.ts  PASS E964: «abc» في المبلغ المسترد منع الحفظ وطلع رسالة بتسمّيه، والخانة الفاضية مابتطلعش نفس
+FAIL  e965-r59-update-download-bounds.ts  AssertionError [ERR_ASSERTION]: والبايتات لازم تكون الملف الصح بالحرف (مش مدى مركّب فوق نفسه)
+FAIL  e966-r59-install-legacy-android.ts  AssertionError [ERR_ASSERTION]: canInstall لازم يسأل فحص موحّد بدل ما يرجّع true من دمّه
+FAIL  e967-r59-fileprovider-scope.ts  AssertionError [ERR_ASSERTION]: مفيش جذر بيفتح مجلد عام كامل (ولا مسار بيلفّ على نفسه) — المفتوح: ["external-
+FAIL  e968-r59-screen-capture-guard.ts  AssertionError [ERR_ASSERTION]: لازم يكون فيه FLAG_SECURE في كود أندرويد (منع تصوير الشاشة) — الموجود: ["MainActiv
+FAIL  e969-update-notification-channel-sound.ts  AssertionError [ERR_ASSERTION]: قناة الإشعارات لازم تكون جديدة اسمها agri_updates_v2 — الكود بيقول agri_updates
+FAIL  e98-audit-amounts.ts  AssertionError [ERR_ASSERTION]: والمدفوع القديم (100): INV-261201-0001: الإجمالي 200 ← 290 · المدفوع 150 ← 150 · الخصم 0
+PASS  e99-entrypoint-parses.ts  PASS E99: كل ملفات الجافاسكربت في الشجرة بتـparse (42 ملف، فيهم نقطة الدخول electron/main.cjs)

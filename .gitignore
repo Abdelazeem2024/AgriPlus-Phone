@@ -1,0 +1,45 @@
+# Dependencies & build
+node_modules/
+dist/
+dist-ssr/
+release/
+*.local
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Electron
+*.asar
+
+# أسرار توليد التراخيص — لا تُرفع لأي مكان أبداً
+# (المفتاح الخاص وسجل الأكواد الصادرة وقواعد البيانات المحلية)
+license-generator/keys/
+license-generator/issued/
+*.pem
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+electron/.security-src/
+
+# OS
+Thumbs.db
+# مفاتيح التوقيع وسجل الإصدارات: للبائع فقط، مش في الكود ولا في التسليم
+license-generator/keys/
+license-generator/issued/

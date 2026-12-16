@@ -1,0 +1,264 @@
+import React from 'react';
+import { activeReturns } from '../lib/returns';
+import { useMemo } from 'react';
+import { useApp } from '../store/AppContext';
+import { computeProfit, profitValueLabel } from '../lib/profit';
+import { movementsForExport } from '../lib/movements';
+import { formatCurrency, formatDate, localDateString } from '../lib/utils';
+import { Download, FileSpreadsheet, FileText } from 'lucide-react';
+import { exportToJSONAsync } from '../db/storage';
+import { stockReportRows } from '../lib/stockValue';
+import { saveFileOnDevice } from '../lib/saveFile';
+import { appAlert } from '../lib/dialogs';
+
+// E40: نسخة SheetJS الرسمية (0.20.3) مضمَّنة في src/vendor — نسخة npm 0.18.5
+// وقفت عند ثغرات معروفة ومفيش لها إصلاح على npm.
+function exportExcel(rows: (string | number)[][], sheetName: string, fileName: string) {
+  // PH-24/S2: نفس مسار الحفظ الموحّد — على الهاتف Filesystem + Share
+  // (التنزيل بالـanchor مش موثوق في WebView أندرويد)
+  // E974: إلغاء قائمة المشاركة مش فشل، وفشل تحميل مكتبة Excel الديناميكي
+  // (أو إنشاء الملف) لازم يطلع تنبيه — الزر مايصمتش.
+  import('../vendor/xlsx.mjs').then(async XLSX => {
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+    const b64 = (XLSX as any).write(wb, { type: 'base64', bookType: 'xlsx' });
+    const res = await saveFileOnDevice(fileName, String(b64), { base64: true });
+    if (!res.success && !res.canceled) appAlert('تعذّر تصدير Excel: ' + (res.message || 'خطأ غير معروف'));
+  }).catch((e: any) => {
+    appAlert('تعذّر تصدير Excel: ' + (e?.message || 'تعذّر تحميل مكتبة Excel'));
+  });
+}
+
+async function exportPdf(
+  title: string,
+  headers: string[],
+  rows: (string | number)[][],
+  fileName: string,
+  companyName?: string,
+  companyPhone?: string,
+  companyLogo?: string
+) {
+  try {
+    const { exportArabicTablePdf } = await import('../lib/pdf');
+    await exportArabicTablePdf({
+      title,
+      headers,
+      rows,
+      fileName,
+      companyName,
+      companyPhone,
+      companyLogo
+    });
+  } catch (e: any) {
+    appAlert('تعذّر تصدير التقرير: ' + (e?.message || 'خطأ غير معروف'));
+  }
+}
+
+export default function Reports() {
+  const { data } = useApp();
+  const companyName = data.settings?.name;
+  const companyPhone = data.settings?.phone;
+  const companyLogo = data.settings?.logo;
+
+  // useMemo مهم هنا فعلياً: totalCost تحديداً تحتوي reduce متداخلاً داخل
+  // reduce آخر (فواتير × بنود كل فاتورة) — عملية مكلفة تكبر مع تراكم سنوات
+  // من البيانات، ولا داعي لإعادة حسابها إلا عند تغيّر البيانات فعلياً
+  const { totalSales, totalCollections, totalReturns, netProfit, unknownCostItems, profitLabel } = useMemo(() => {
+    const totalSales = data.invoices.reduce((s, i) => s + i.total, 0);
+    const totalCollections = data.collections.reduce((s, c) => s + c.amount, 0);
+    const totalReturns = activeReturns(data.returns).reduce((s, r) => s + r.total, 0);
+    const profit = computeProfit(data.invoices, activeReturns(data.returns), data.products);
+    return {
+      totalSales,
+      totalCollections,
+      totalReturns,
+      netProfit: profit.netProfit,
+      unknownCostItems: profit.unknownItems,
+      // R31: نفس دالة العرض بتاعة صفحة الأرباح — شاشة تانية، نفس الكلام
+      profitLabel: profitValueLabel(profit, formatCurrency)
+    };
+  }, [data.invoices, data.collections, data.returns, data.products]);
+
+  const handleExportJSON = async () => {
+    // PH-24/S2: مسار واحد للهاتف والكمبيوتر. E974: إلغاء المشاركة مش فشل،
+    // وفشل إنشاء النسخة نفسها بيطلع تنبيه بدل ما الزر يصمت.
+    try {
+      const res = await saveFileOnDevice(`agri-plus-backup-${localDateString()}.json`, await exportToJSONAsync());
+      if (!res.success && !res.canceled) appAlert('تعذّر تصدير النسخة: ' + (res.message || 'خطأ غير معروف'));
+    } catch (e: any) {
+      appAlert('تعذّر تصدير النسخة: ' + (e?.message || 'خطأ غير معروف'));
+    }
+  };
+
+  const salesRows = useMemo(() => data.invoices.map(inv => [
+    inv.number, inv.customerName, inv.date, inv.subtotal, inv.discount, inv.total
+  ]), [data.invoices]);
+
+  const exportSalesExcel = () => {
+    exportExcel(
+      [['رقم الفاتورة', 'العميل', 'التاريخ', 'المجموع', 'الخصم', 'الصافي'], ...salesRows],
+      'المبيعات',
+      `sales-${localDateString()}.xlsx`
+    );
+  };
+
+  const exportSalesPdf = () => {
+    exportPdf(
+      'تقرير المبيعات',
+      ['رقم الفاتورة', 'العميل', 'التاريخ', 'المجموع', 'الخصم', 'الصافي'],
+      salesRows,
+      `sales-${localDateString()}.pdf`,
+      companyName,
+      companyPhone,
+      companyLogo
+    );
+  };
+
+  // E199: القيمة من طبقات التكلفة (نفس رقم الكارت)، مش الكمية × آخر سعر شراء
+  const stockReport = useMemo(() => stockReportRows(data.products, data.inventoryLayers), [data.products, data.inventoryLayers]);
+  const stockRows = useMemo(() => stockReport.map(r => [
+    r.name, r.tradeName, r.stock, r.minStock, r.purchasePrice, r.salePrice,
+    r.value,
+    [(r.unknownQty > 0 || r.noLayerQty > 0) ? `${(Number(r.unknownQty) || 0) + (Number(r.noLayerQty) || 0)} وحدة بلا تكلفة` : '',
+     r.futureQty > 0 ? `${r.futureQty} وحدة مستقبلية مش على الرف` : '',
+     r.surplusQty > 0 ? `${r.surplusQty} وحدة طبقات فائضة` : ''].filter(Boolean).join(' · '),
+    r.status
+  ]), [stockReport]);
+  const stockTotal = useMemo(
+    () => Math.round(stockReport.reduce((t, r) => t + r.value, 0) * 100) / 100,
+    [stockReport]
+  );
+
+  const exportStockExcel = () => {
+    exportExcel(
+      [['الصنف', 'التجاري', 'المخزون', 'الحد الأدنى', 'شراء', 'بيع', 'قيمة المخزون (طبقات)', 'بلا تكلفة', 'الحالة'],
+       ...stockRows,
+       ['الإجمالي', '', '', '', '', '', stockTotal, '', '']],
+      'المخزون',
+      `stock-${localDateString()}.xlsx`
+    );
+  };
+
+  const movementExport = useMemo(() => movementsForExport(data.stockMovements), [data.stockMovements]);
+  const movementsRows = movementExport.rows;
+
+  const exportMovementsExcel = () => {
+    exportExcel(
+      [['التاريخ', 'الصنف', 'النوع', 'الكمية', 'الرصيد بعد الحركة', 'المرجع', 'ملاحظات'], ...movementsRows],
+      'حركة المخزون',
+      `movements-${localDateString()}.xlsx`
+    );
+  };
+
+  const exportMovementsPdf = () => {
+    exportPdf(
+      `كشف حركة المخزون — ${movementExport.summary}`,
+      // AGP-085: العناوين كانت ٦ والقيم ٧ (عمود «الرصيد بعد الحركة» مضاف
+      // للصفوف بس) فكل عمود كان بيتزح.
+      ['التاريخ', 'الصنف', 'النوع', 'الكمية', 'الرصيد بعد الحركة', 'المرجع', 'ملاحظات'],
+      movementsRows,
+      `movements-${localDateString()}.pdf`,
+      companyName,
+      companyPhone,
+      companyLogo
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <h2 className="text-2xl font-bold">التقارير</h2>
+          <p className="text-sm text-slate-500">ملخصات محاسبية + تصدير PDF / Excel</p>
+        </div>
+        <button onClick={handleExportJSON} className="flex items-center gap-2 bg-slate-800 text-white px-4 py-2.5 rounded-xl text-sm hover:bg-slate-700">
+          <Download className="w-4 h-4" /> نسخ احتياطي JSON
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {[
+          { label: 'إجمالي المبيعات', value: formatCurrency(totalSales) },
+          { label: 'إجمالي التحصيلات', value: formatCurrency(totalCollections) },
+          { label: 'قيمة المرتجعات', value: formatCurrency(totalReturns) },
+          { label: 'صافي الربح', value: profitLabel }
+        ].map((c, i) => (
+          <div key={i} className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700">
+            <p className="text-sm text-slate-500">{c.label}</p>
+            <p className="text-xl font-bold mt-1">{c.value}</p>
+          </div>
+        ))}
+      </div>
+
+      {unknownCostItems > 0 && (
+        <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 text-sm text-amber-800 dark:text-amber-200">
+          يوجد {unknownCostItems} بند بيع بدون تكلفة مسجَّلة، لذلك صافي الربح غير معروف.
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700 space-y-3">
+          <h3 className="font-bold flex items-center gap-2"><FileText className="w-5 h-5 text-secondary" /> تقرير المبيعات</h3>
+          <p className="text-xs text-slate-500">{data.invoices.length} فاتورة</p>
+          <div className="flex gap-2">
+            <button onClick={exportSalesExcel} className="flex-1 flex items-center justify-center gap-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 py-2 rounded-xl text-sm">
+              <FileSpreadsheet className="w-4 h-4" /> Excel
+            </button>
+            <button onClick={exportSalesPdf} className="flex-1 flex items-center justify-center gap-1 bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300 py-2 rounded-xl text-sm">
+              PDF
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700 space-y-3">
+          <h3 className="font-bold flex items-center gap-2"><FileSpreadsheet className="w-5 h-5 text-secondary" /> تقرير المخزون</h3>
+          <p className="text-xs text-slate-500">{data.products.length} صنف</p>
+          <button onClick={exportStockExcel} className="w-full flex items-center justify-center gap-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 py-2 rounded-xl text-sm">
+            <FileSpreadsheet className="w-4 h-4" /> Excel
+          </button>
+        </div>
+
+        <div className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700 space-y-3">
+          <h3 className="font-bold flex items-center gap-2"><FileText className="w-5 h-5 text-secondary" /> حركة المخزون</h3>
+          <p className="text-xs text-slate-500">{movementExport.summary}</p>
+          <div className="flex gap-2">
+            <button onClick={exportMovementsExcel} className="flex-1 flex items-center justify-center gap-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 py-2 rounded-xl text-sm">
+              Excel
+            </button>
+            <button onClick={exportMovementsPdf} className="flex-1 flex items-center justify-center gap-1 bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300 py-2 rounded-xl text-sm">
+              PDF
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-surface rounded-2xl p-6 shadow-soft border border-slate-100 dark:border-slate-700">
+        <h3 className="font-bold mb-4">آخر الفواتير</h3>
+        <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 dark:bg-slate-800">
+            <tr>
+              <th className="text-right p-3">الرقم</th>
+              <th className="text-right p-3">العميل</th>
+              <th className="text-right p-3">التاريخ</th>
+              <th className="text-right p-3">المبلغ</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.invoices.slice(-10).reverse().map(inv => (
+              <tr key={inv.id} className="border-t border-slate-100 dark:border-slate-700">
+                <td className="p-3">{inv.number}</td>
+                <td className="p-3">{inv.customerName}</td>
+                <td className="p-3">{formatDate(inv.date)}</td>
+                <td className="p-3 font-medium">{formatCurrency(inv.total)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        </div>
+        {data.invoices.length === 0 && <p className="text-center text-slate-400 py-6">لا توجد بيانات</p>}
+      </div>
+    </div>
+  );
+}

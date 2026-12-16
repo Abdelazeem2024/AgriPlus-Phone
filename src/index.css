@@ -1,0 +1,119 @@
+@import "tailwindcss";
+
+@theme {
+  --color-primary: #0F172A;
+  --color-secondary: #059669;
+  --color-background: #F8FAFC;
+  --color-surface: #FFFFFF;
+  --color-success: #16A34A;
+  --color-danger: #DC2626;
+  --font-cairo: "Cairo", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-cairo);
+}
+
+body {
+  background-color: var(--color-background);
+  color: #1e293b;
+  direction: rtl;
+}
+
+/* الوضع النهاري (الافتراضي) — إصلاح نصوص باهتة جداً غير مقروءة بوضوح.
+   تحققت بالقياس الفعلي (معيار تباين WCAG) أن slate-400 كان بنسبة 2.56:1
+   فقط (يتطلب المعيار 4.5:1 كحد أدنى للنص العادي) — أي فاشل تماماً، وأن
+   slate-300 كان أسوأ (1.48:1). الألوان أدناه بديلة بنفس التدرّج البصري
+   (فاتح ثم أغمق) لكن كلها ضمن نطاق مقروء بوضوح فعلياً. لا تؤثر هذه القواعد
+   على الوضع الليلي إطلاقاً — قواعد `.dark` أدناه أكثر تحديداً (specificity)
+   فتبقى الأولوية لها هناك كما هي بدون أي تغيير. */
+.text-slate-300, .text-gray-300 { color: #64748b !important; }
+.text-slate-400, .text-gray-400 { color: #475569 !important; }
+.text-slate-500, .text-gray-500 { color: #334155 !important; }
+
+/* Dark mode — نصوص واضحة دائماً */
+.dark {
+  --color-background: #0f172a;
+  --color-surface: #1e293b;
+  color: #f1f5f9;
+}
+
+.dark body,
+.dark #root {
+  background-color: #0f172a;
+  color: #f1f5f9;
+}
+
+.dark .bg-surface {
+  background-color: #1e293b !important;
+  color: #f1f5f9 !important;
+}
+
+.dark h1, .dark h2, .dark h3, .dark h4,
+.dark p, .dark span, .dark label, .dark td, .dark th, .dark li,
+.dark .text-slate-800, .dark .text-slate-700, .dark .text-slate-900,
+.dark .text-gray-800, .dark .text-gray-900, .dark .text-black {
+  color: #f1f5f9 !important;
+}
+
+.dark .text-slate-500, .dark .text-slate-400, .dark .text-slate-600,
+.dark .text-gray-500, .dark .text-gray-400 {
+  color: #94a3b8 !important;
+}
+
+.dark input, .dark textarea, .dark select {
+  color: #f8fafc !important;
+  background-color: #0f172a !important;
+  border-color: #475569 !important;
+}
+
+.dark input::placeholder,
+.dark textarea::placeholder {
+  color: #94a3b8 !important;
+}
+
+.dark table th {
+  color: #e2e8f0 !important;
+}
+
+.dark .border-slate-100,
+.dark .border-slate-200 {
+  border-color: #334155 !important;
+}
+
+.text-danger { color: #ef4444 !important; }
+.dark .text-danger { color: #f87171 !important; }
+
+.dark .bg-slate-50 { background-color: #1e293b !important; }
+.dark .bg-slate-100 { background-color: #334155 !important; color: #f1f5f9 !important; }
+
+input, textarea, select, button { pointer-events: auto; }
+
+/* Raqnova glow */
+.raqnova-glow {
+  text-shadow: 0 0 8px rgba(34, 211, 238, 0.7), 0 0 16px rgba(34, 211, 238, 0.4);
+  animation: raqnovaPulse 2.5s ease-in-out infinite;
+}
+@keyframes raqnovaPulse {
+  0%, 100% { text-shadow: 0 0 6px rgba(34, 211, 238, 0.5); }
+  50% { text-shadow: 0 0 14px rgba(34, 211, 238, 0.95), 0 0 28px rgba(6, 182, 212, 0.6); }
+}
+.raqnova-ray::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.35), transparent);
+  animation: raqnovaSweep 2.8s ease-in-out infinite;
+}
+@keyframes raqnovaSweep {
+  0% { left: -40%; }
+  100% { left: 120%; }
+}

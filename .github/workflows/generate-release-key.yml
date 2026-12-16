@@ -1,0 +1,236 @@
+name: توليد مفتاح توقيع الإصدار (مرة واحدة في عمر التطبيق)
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ⚠️  الملف ده بيولّد هوية التطبيق. بيتشغّل **مرة واحدة بس**، وبعد كده ممنوع.
+#
+# ليه مرة واحدة: مفتاح توقيع الإصدار (release keystore) هو اللي أندرويد بيستخدمه
+# عشان يعرف إن التحديث جاي من نفس المطوّر. لو اتولّد مفتاح تاني بعد أول إصدار،
+# النسخة الجديدة مايتركبش فوق المتثبتة عند أي عميل، ولازم إلغاء تثبيت، وإلغاء
+# التثبيت بيمسح بيانات المحل (قاعدة البيانات والإعدادات والترخيص).
+#
+# المكان: على runner جوه GitHub (Java 17 موجود هناك)، عشان مايحتاجش Java على
+# جهازك. نفس الأوامر والقيم اللي في android/tools/create-signing-key.sh بالحرف:
+#   PKCS12 · alias agri-plus · RSA 4096 · صالح 10000 يوم · CN=Agri Plus, ..., C=EG
+#
+# المخرجات:
+#   1) artifact (يوم واحد) فيه: agri-plus-release.p12 + كلمة السر + base64 +
+#      بصمة الشهادة + ملف تعليمات.
+#   2) نفس الـbase64 وكلمة السر في ملخص التشغيل (Summary) عشان تلصقهم في أسرار
+#      المستودع من غير ما تحتاج Java على جهازك.
+#
+# الأمان: المفتاح الخاص بيظهر في الملخص، فالملخص ده للمستودع الخاص بس. الـworkflow
+# بيرفض يشتغل على مستودع عام. بعد ما تحفظ الملف وتحط الأسرار: امسح الـartifact،
+# وبعدها امسح التشغيل كله (Delete run) عشان مايفضلش نسخة من المفتاح على GitHub.
+# ═══════════════════════════════════════════════════════════════════════════════
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'اكتب CREATE (بحروف كبيرة): تأكيد إنك عارف إن الملف ده بيتشغّل مرة واحدة في عمر التطبيق'
+        required: true
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    # مابيعملش حاجة خالص لو خانة التأكيد فاضية أو فيها حاجة تانية.
+    if: ${{ github.event.inputs.confirm == 'CREATE' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: "بوابة الأمان: ممنوع توليد مفتاح جديد لو هوية التطبيق مثبّتة"
+        env:
+          AGRI_ANDROID_CERT_SHA256: ${{ vars.AGRI_ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          # N41-02: وجود بصمة مثبّتة معناه إن فيه شهادة عملاء أصلاً. توليد
+          # مفتاح جديد بعدها = تحديثات ماتتركبش فوق النسخ المتثبتة = إلغاء
+          # تثبيت يمسح بيانات المحل. الرفض هنا قاطع، مش تحذير.
+          if [ -n "${AGRI_ANDROID_CERT_SHA256:-}" ]; then
+            echo "::error title=هوية التطبيق مثبّتة أصلاً::متغيّر AGRI_ANDROID_CERT_SHA256 موجود، يعني فيه شهادة توقيع عملاء مثبّتة. توليد مفتاح جديد ممنوع. لو المفتاح ضاع فعلاً، دي خطة ترحيل عملاء مش زرار توليد — وقّف وراجع android/اقرأني-بناء-الهاتف.md."
+            exit 1
+          fi
+          echo "مفيش بصمة مثبّتة — التوليد الأول مسموح يكمّل لباقي البوابات."
+
+      - name: "بوابة الأمان: المستودع لازم يكون خاص"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          PRIVATE=$(curl -s -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO" | jq -r '.private')
+          if [ "$PRIVATE" != "true" ]; then
+            echo "::error title=المستودع مش خاص::المفتاح الخاص هيتطبع في ملخص التشغيل. خلّي المستودع خاص الأول: Settings → General → آخر الصفحة → Change visibility → Make private. وبعدها شغّل الـworkflow تاني."
+            exit 1
+          fi
+          echo "المستودع خاص، تمام."
+
+          # تحذير لو فيه مفتاح مسجّل بالفعل. مش حاجز مضمون: التوكن الافتراضي بتاع
+          # Actions غالباً مش مسموح له يقرا الأسرار، فلو الرد 403 بنكمّل مع تحذير.
+          CODE=$(curl -s -o /tmp/existing-secret.json -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/secrets/AGRI_ANDROID_KEYSTORE_BASE64" || true)
+          if [ "$CODE" = "200" ]; then
+            echo "::error title=فيه مفتاح مسجّل بالفعل::السر AGRI_ANDROID_KEYSTORE_BASE64 موجود بالفعل، يعني هوية التطبيق اتولدت قبل كده. توليد مفتاح تاني معناه إن التحديثات مش هتتركب فوق النسخ المتثبتة عند العملاء. لو متأكد إن المفتاح اللي عندك اتلف ومفيش حل تاني، امسح السر الأول بنفسك وبعدها شغّل الـworkflow."
+            exit 1
+          fi
+          echo "مفيش مفتاح مسجّل بالفعل (أو مش قادر أتأكد، كود الرد $CODE). بنكمّل."
+
+      - name: تجهيز Java 17 (keytool)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: توليد المفتاح وقراءته والتأكد من بصمة الشهادة
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          ALIAS="agri-plus"
+          KS="out/agri-plus-release.p12"
+          # نفس كلمة السر للمخزن والمفتاح (PKCS12 بيفرض ده عملياً).
+          PASS="$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-28)"
+
+          keytool -genkeypair \
+            -keystore "$KS" \
+            -storetype PKCS12 \
+            -alias "$ALIAS" \
+            -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" \
+            -dname "CN=Agri Plus, OU=Agri Plus, O=Agri Plus, L=Cairo, C=EG"
+
+          # قراءة المفتاح فوراً: لو الملف اتولّد ناقص أو كلمة السر مش مطابقة،
+          # البناء كله يفشل هنا بدل ما يطلع artifact مش سليم.
+          keytool -list -v -keystore "$KS" -storepass "$PASS" -alias "$ALIAS" \
+            | grep -E "Alias name|Owner|Valid from|SHA256:" | tee out/fingerprint.txt
+
+          FP="$(grep -m1 'SHA256:' out/fingerprint.txt | sed 's/.*SHA256: *//' | tr -d ' ')"
+          if [ -z "$FP" ]; then
+            echo "::error title=مش قادر أقرا بصمة الشهادة::المفتاح اتولّد بس بصمة الشهادة ماطلعتش. متسلّمهاش كده."
+            exit 1
+          fi
+
+          printf '%s' "$PASS" > out/agri-plus-release.password.txt
+          base64 -w0 "$KS" > out/agri-plus-release.base64.txt
+          printf '%s' "$FP" > out/cert-sha256.txt
+
+          echo "المفتاح اتولّد: $(stat -c%s "$KS") بايت"
+          echo "بصمة الشهادة (SHA-256): $FP"
+          echo "FP=$FP" >> "$GITHUB_ENV"
+          echo "KS_SIZE=$(stat -c%s "$KS")" >> "$GITHUB_ENV"
+
+      - name: ملف تعليمات جوه الـartifact
+        run: |
+          set -euo pipefail
+          cat > out/اقرأني.txt <<'TXT'
+          مفتاح توقيع Agri Plus: اتولّد مرة واحدة، وده هوية التطبيق للأبد
+          ==============================================================
+
+          الملفات (نفس الأسماء اللي بيطلّعها android/tools/create-signing-key.sh):
+            agri-plus-release.p12             المفتاح نفسه (سري، وده اللي بيوقّع كل إصدار)
+            agri-plus-release.password.txt    كلمة السر
+            agri-plus-release.base64.txt      نفس الملف بصيغة base64 (ده اللي بيتحفظ في السر)
+            cert-sha256.txt                   بصمة الشهادة (SHA-256). احفظه: هو المرجع
+                                              الوحيد للمقارنة مع بصمة كل بناء بعد كده
+            اقرأني.txt                        الملف ده
+
+          الخطوات بالترتيب (المرجع الكامل: دليل-بناء-الهاتف-على-GitHub.md في جذر
+          المستودع، ١٦ خطوة من إنشاء حساب GitHub لحد APK موقّع):
+
+          1) الأسرار الأربعة: Settings → Secrets and variables → Actions → Secrets →
+             New repository secret:
+               AGRI_ANDROID_KEYSTORE_BASE64  = كل محتوى agri-plus-release.base64.txt (سطر واحد طويل)
+               AGRI_ANDROID_STORE_PASSWORD   = محتوى agri-plus-release.password.txt
+               AGRI_ANDROID_KEY_ALIAS        = agri-plus
+               AGRI_ANDROID_KEY_PASSWORD     = نفس محتوى agri-plus-release.password.txt
+
+          1ب) ثبّت بصمة الشهادة: Settings → Secrets and variables → Actions →
+             Variables → New repository variable:
+               AGRI_ANDROID_CERT_SHA256 = كل محتوى cert-sha256.txt
+             (متغيّر عادي مش سر — البصمة بتطلع من أي APK. بناء الإصدار بيفشل
+             لو مش مثبّتة أو لو مفتاح البناء بصمته مختلفة عنها.)
+
+          2) اتأكد إن الأسرار مطابقة: Actions → «التحقق من أسرار مفتاح التوقيع» →
+             Run workflow → main. بيطبع بصمة الشهادة بس (مفيش أي سر).
+             قارنها بـ cert-sha256.txt. لو مختلفة، فيه سر غلط: ماتكملش، راجع الخطوة 1.
+
+          3) احفظ agri-plus-release.p12 وكلمة السر و cert-sha256.txt في مكانين منفصلين
+             وآمنين. مش في المستودع، مش في واتساب، مش في أي محادثة.
+
+          4) امسح الـartifact من صفحة التشغيل، وبعدها امسح التشغيل نفسه (Delete run).
+
+          5) شغّل «بناء نسخة الهاتف (APK)».
+
+          تحذير: طول ما الـartifact أو التشغيل موجود، أي حد عنده صلاحية قراءة على
+          المستودع يقدر ينزّل المفتاح. مفتاح التوقيع = سلطة التحديث.
+          TXT
+          ls -la out
+
+      - name: "ملخص التشغيل: القيم اللي هتلصقها في الأسرار"
+        run: |
+          set -euo pipefail
+          {
+            echo "## مفتاح توقيع الإصدار اتولّد، وده هوية التطبيق للأبد"
+            echo ""
+            echo "> ⚠️ **ممنوع تشغّل الملف ده تاني.** مفتاح تاني = التحديثات مش هتتركب فوق النسخ المتثبتة عند العملاء = إلغاء تثبيت = مسح بيانات المحل."
+            echo ""
+            echo "| إيه | القيمة |"
+            echo "|---|---|"
+            echo "| الاسم المستعار (alias) | \`agri-plus\` |"
+            echo "| نوع المخزن | PKCS12 · RSA 4096 · صالح 10000 يوم |"
+            echo "| حجم الملف | ${KS_SIZE} بايت |"
+            echo "| **بصمة الشهادة (SHA-256)** | \`${FP}\` |"
+            echo ""
+            echo "### 1) كلمة السر: السر \`AGRI_ANDROID_STORE_PASSWORD\` وكمان \`AGRI_ANDROID_KEY_PASSWORD\`"
+            echo ""
+            echo '```'
+            cat out/agri-plus-release.password.txt
+            echo
+            echo '```'
+            echo ""
+            echo "### 2) السر \`AGRI_ANDROID_KEYSTORE_BASE64\`"
+            echo ""
+            echo "<details><summary>اضغط هنا لإظهار الـbase64 (سطر طويل جداً، انسخه كله بالكامل)</summary>"
+            echo ""
+            echo '```'
+            cat out/agri-plus-release.base64.txt
+            echo
+            echo '```'
+            echo ""
+            echo "</details>"
+            echo ""
+            echo "### 3) السر \`AGRI_ANDROID_KEY_ALIAS\`"
+            echo ""
+            echo '```'
+            echo "agri-plus"
+            echo '```'
+            echo ""
+            echo "### الخطوة اللي بعدها"
+            echo ""
+            echo "1. نزّل الـartifact \`agri-signing-keystore-ONE-TIME\` من آخر الصفحة دي، وفك ضغطه (٥ ملفات)."
+            echo "2. احفظ \`agri-plus-release.p12\` وكلمة السر و\`cert-sha256.txt\` في **مكانين منفصلين**. البصمة في cert-sha256.txt هي المرجع بعد ما تمسح التشغيل."
+            echo "3. حط الأسرار الأربعة في Settings → Secrets and variables → Actions."
+            echo "4. شغّل «التحقق من أسرار مفتاح التوقيع» وقارن البصمة قبل أي بناء."
+            echo "5. **امسح الـartifact، وبعدها امسح التشغيل كله** (فوق على اليمين: Delete run)، عشان مايفضلش نسخة من المفتاح على GitHub."
+            echo "6. شغّل «بناء نسخة الهاتف (APK)»."
+            echo ""
+            echo "الدليل الكامل: \`دليل-بناء-الهاتف-على-GitHub.md\` في جذر المستودع."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: رفع الملفات كـartifact (يوم واحد بس، امسحه بعد الحفظ)
+        uses: actions/upload-artifact@v4
+        with:
+          name: agri-signing-keystore-ONE-TIME
+          path: |
+            out/agri-plus-release.p12
+            out/agri-plus-release.password.txt
+            out/agri-plus-release.base64.txt
+            out/cert-sha256.txt
+            out/اقرأني.txt
+          if-no-files-found: error
+          retention-days: 1

@@ -1,0 +1,366 @@
+/**
+ * رصيد المندوب — مصدر واحد للقايمة والكشف (R19).
+ *
+ * العيب المقاس: قايمة المندوبين بتحسب «استلام − مرتجع − مدفوع» والكشف بيحسب
+ * نفس الحاجة **زد** فرق الدفع الزيادة (`overpaidGap`) ⇒ القايمة ٠٫٠٠ والكشف −١٤٠
+ * لنفس المندوب في نفس اللحظة. أي شاشة تقدر «تنسى» بند = رقمين لعميل واحد.
+ *
+ * القاعدة (قرار المالك ١٤ ديسمبر): الرصيد = **مستلم − مرتجع − مدفوع**، وخلاص.
+ *   received − returns − payments
+ * `overpaidGap` = كاش دفعه المندوب **زيادة** بعد تعديل إجمالي الاستلام لتحت.
+ * بقى **بيان** على الاستلام وكشف المندوب، **مش بيتخصم** من الرصيد — لأن صف
+ * الدفعة بقى بيحمل الكاش الفعلي كامل، فالخصم كان بيحسب الزيادة مرتين
+ * (مقاس: استلام ١٠٠ مدفوع ٨٠ ثم تعديل الإجمالي لـ٦٠ ⇒ الرصيد −٤٠ بدل −٢٠).
+ */
+import type { AppData } from '../db/storage';
+import { formatCurrency } from './utils';
+
+
+/**
+ * X-01 (r49): نفس قاعدة العميل للمندوب — صف معرّفه مش موجود في قائمة المناديب
+ * واسمه بيطابق المندوب ⇒ يتحسب وموسوم، والاسم اللي بيطابق أكتر من مندوب ⇒
+ * ممنوع التخمين (مايتحسبش لأي حد).
+ */
+export function orphanRepRecord(record: any, data: any): boolean {
+  const id = record && record.representativeId;
+  if (!id) return true;
+  return !(data.representatives || []).some((r: any) => r.id === id);
+}
+
+function sameRepName(a: string | undefined, b: string | undefined): boolean {
+  const norm = (v: string | undefined) => String(v || '').trim().replace(/\s+/g, ' ');
+  const x = norm(a);
+  return x.length > 0 && x === norm(b);
+}
+
+export function belongsToRep(record: any, rep: { id: string; name?: string }, data: any): boolean {
+  if (record && record.representativeId === rep.id) return true;
+  if (!orphanRepRecord(record, data)) return false;
+  if (!sameRepName(record && record.representativeName, rep.name)) return false;
+  const matches = (data.representatives || []).filter((r: any) => sameRepName(r.name, record.representativeName));
+  return matches.length === 1 && matches[0].id === rep.id;
+}
+
+/** B2 (U-029): مجهول تكلفة مرتجع مندوب واحد — من البنود أو حقل المرتجع، بلا عدّ مزدوج */
+export function representativeReturnUnknownQty(ret: any): number {
+  const itemUnknown = (ret?.items || []).reduce((sum: number, it: any) =>
+    sum + Math.max(Number(it?.costUnknownQty) || 0, Number(it?.costShortfallQty) || 0), 0);
+  return Math.max(itemUnknown, Number(ret?.costUnknownQty) || 0, Number(ret?.costShortfallQty) || 0);
+}
+
+/**
+ * B2 (U-023/U-029/U-098) — مرتجع مندوب **قديم بلا وسم** سعره تحت أدنى
+ * تكلفة مصدر مسجلة للصنف حتى تاريخ المرتجع (استلامات + أول مدة).
+ *
+ * ⚠️ ده **افتراض آمن، مش كشف مؤكد** (عيب ٧ مراجعة مستقلة): السعر تحت
+ * أدنى تكلفة له تفسيران لا يمكن التمييز بينهما من البيانات وحدها —
+ * (أ) متوسط مخفف لمعروف+مجهول بصفر (قديم مختلط)، أو (ب) خصم/سعر
+ * متفاوض عليه مشروع على بضاعة معروفة كلها (مثال: مرتجع 5@50 وأدنى
+ * تكلفة 60). لا يوجد تضييق رياضي يفصل بينهما بلا اختراع تكلفة أو
+ * تجاهل مجهول حقيقي، فبنختار الاتجاه الآمن محاسبيًا: نعامل الفارق
+ * كمية مجهولة **مكافئة بافتراض** = الكمية − (القيمة ÷ أدنى تكلفة)،
+ * والرصيد يبقى «مش محسوب» بدل رقم واثق، والواجهة بتسمّيه افتراضًا
+ * صراحةً. اللي سعره بين التكاليف لا يُكتشف ولا يُخمَّن (قيد موثق).
+ * `basis: 'safe-assumption'` في النتيجة عشان أي مستدعي ما يقدّمهوش
+ * كحقيقة مؤكدة.
+ */
+export function legacyRepReturnItemUnknown(data: any, ret: any, item: any): { unknownQty: number; knownQtyBound: number; minSourceCost: number; maxSourceCost: number; basis: 'safe-assumption' } | null {
+  const qty = Number(item?.quantity) || 0;
+  const unit = Number(item?.unitPrice) || 0;
+  if (!(qty > 0) || !(unit > 0)) return null;
+  if (Array.isArray(item?.costSlices) && item.costSlices.length) return null;
+  if (Number(item?.knownQty) > 0 || Number(item?.costUnknownQty) > 0 || Number(item?.costShortfallQty) > 0) return null;
+  if (Number(ret?.costUnknownQty) > 0 || Number(ret?.costShortfallQty) > 0) return null;
+  const retDate = String(ret?.date || '');
+  const costs: number[] = [];
+  for (const rec of data?.stockReceipts || []) {
+    if (retDate && String(rec?.date || '') > retDate) continue;
+    for (const it of rec?.items || []) {
+      if (it?.productId !== item.productId) continue;
+      const c = Number(it?.unitCost) > 0 ? Number(it.unitCost) : Number(it?.unitPrice);
+      if (c > 0) costs.push(c);
+    }
+  }
+  for (const doc of data?.openingStockDocs || []) {
+    if (retDate && String(doc?.date || '') > retDate) continue;
+    for (const line of [...(doc?.lines || []), ...((doc?.adjustments || []).flatMap((a: any) => a?.lines || []))]) {
+      if (line?.productId === item.productId && Number(line?.unitCost) > 0 && line?.costKnown !== false) {
+        costs.push(Number(line.unitCost));
+      }
+    }
+  }
+  if (!costs.length) return null;
+  const minSourceCost = Math.min(...costs);
+  const maxSourceCost = Math.max(...costs);
+  if (!(unit < minSourceCost - 0.005)) return null;
+  const knownTotal = unit * qty;
+  const knownQtyBound = Math.min(qty, knownTotal / minSourceCost);
+  return { unknownQty: Math.max(0, qty - knownQtyBound), knownQtyBound, minSourceCost, maxSourceCost, basis: 'safe-assumption' };
+}
+
+/** مجهول مرتجع مندوب شاملًا افتراض القديم الآمن — مصدر واحد لكل الصفحات */
+export function repReturnUnknownQtyWithLegacy(data: any, ret: any): number {
+  const tagged = representativeReturnUnknownQty(ret);
+  if (tagged > 0) return tagged;
+  return (ret?.items || []).reduce((sum: number, it: any) =>
+    sum + (legacyRepReturnItemUnknown(data, ret, it)?.unknownQty || 0), 0);
+}
+
+/** الجزء المفترض افتراضًا آمنًا فقط (بلا وسم صريح) — للواجهة تسمّيه باسمه */
+export function legacyAssumedUnknownQty(data: any, ret: any): number {
+  if (representativeReturnUnknownQty(ret) > 0) return 0;
+  return (ret?.items || []).reduce((sum: number, it: any) =>
+    sum + (legacyRepReturnItemUnknown(data, ret, it)?.unknownQty || 0), 0);
+}
+
+export function repBalance(data: AppData, repId: string): { receivedValue: number; returnedValue: number; paid: number; cashPaid: number; bonusTotal: number; discountTotal: number; overpaid: number; balance: number; unknownCostQty: number; unknownCostDocs: number; returnsUnknownQty: number; returnsUnknownDocs: number; balanceKnown: boolean } {
+  const rep = (data.representatives || []).find((r: any) => r.id === repId);
+  const receipts = (data.stockReceipts || []).filter((s: any) => belongsToRep(s, rep || { id: repId }, data));
+  const returns = (data.representativeReturns || []).filter((r: any) => belongsToRep(r, rep || { id: repId }, data));
+  const payments = (data.payments || []).filter((p: any) => belongsToRep(p, rep || { id: repId }, data));
+  let receivedValue = 0;
+  // R20 (كسر ١): الاستلام اللي تكلفته لسه مااتحددتش كان بيتحسب صفر ⇒ الكشف
+  // كان يقول «بضاعة مستلمة 0.00» ويطلع حكم «المندوب مدين للمحل» بالعكس.
+  // التكلفة المجهولة تفضل مجهولة: بنعدّ وحداتها، والرصيد بيبقى «مش محسوب».
+  let unknownCostQty = 0;
+  let unknownCostDocs = 0;
+  for (const rec of receipts as any[]) {
+    // R20b (الاستلام المختلط): الفرع القديم كان بيعتبر «totalValue > 0 ⇒ كله معروف»
+    // وبيبصّ على البنود بس لما الإجمالي صفر ⇒ استلام ٥@٦٠ + ٥ بلا تكلفة (totalValue 300)
+    // كان بيطلع «المحل مديون 100» وهو رقم ناقص. بنفحص البنود **دايمًا**، وبنضم
+    // `costUnknownQty` المخزَّن (r15) لأن بعض الاستلامات بتتخزن بالحقل ده بس.
+    let known = 0;
+    let unknown = 0;
+    // D-20 (r44، تراجُع مقاس): الاستلامات القديمة (قبل ما `unitCost` يتولّد) عندها
+    // `unitPrice` و`total` بس. الكود كان بيعدّها «تكلفة غير معروفة» ⇒ كل مندوب في
+    // محل قديم بيشوف «الرصيد مش محسوب» بدل رقمه الصح — أسوأ من العيب الأصلي.
+    // القاعدة: التكلفة معروفة لو السطر فيه `unitCost` أو `unitPrice`، أو الاستلام
+    // نفسه له `totalValue` **ومفيش سطر فيه أي تكلفة** (مستند قديم شكله كده).
+    const anyLineCost = (rec.items || []).some((it: any) => Number(it?.unitCost) > 0 || Number(it?.unitPrice) > 0);
+    const legacyTotal = !anyLineCost && Number(rec.totalValue) > 0;
+    const legacyQty = (rec.items || []).reduce((t: number, x: any) => t + (Number(x?.quantity) || 0), 0);
+    for (const item of rec.items || []) {
+      const qty = Number(item?.quantity) || 0;
+      const unitCost = Number(item?.unitCost);
+      const unitPrice = Number(item?.unitPrice);
+      if (unitCost > 0) known += unitCost * qty;
+      else if (unitPrice > 0) known += unitPrice * qty;
+      else if (legacyTotal) known += (Number(rec.totalValue) / Math.max(1, legacyQty)) * qty;
+      else unknown += qty;
+    }
+    if (rec.totalValue != null && rec.totalValue > 0) receivedValue += rec.totalValue;
+    else receivedValue += known;
+    unknownCostQty += Math.max(unknown, Number(rec.costUnknownQty) || 0);
+    // B-05: الرسالة بتعدّ المستندات المجهولة، مش الوحدات — صاحب المتجر بيدوّر
+    // على المستند اللي محتاج يكتب تكلفته، مش على عدد الوحدات.
+    if (unknown > 0 || Number(rec.costUnknownQty) > 0) unknownCostDocs += 1;
+  }
+  const returnedValue = (returns as any[]).reduce((s, r) => s + (Number(r.totalValue) || 0), 0);
+  // B2 (U-029): مجهول المرتجعات كان بره balanceKnown — رصيد واثق رغم قيمة
+  // مرتجع مجهولة. المجهول من أي باب (استلام أو مرتجع) يمنع الحكم على الرصيد.
+  let returnsUnknownQty = 0;
+  let returnsUnknownDocs = 0;
+  for (const ret of returns as any[]) {
+    const unknown = repReturnUnknownQtyWithLegacy(data, ret);
+    if (unknown > 0.00001) { returnsUnknownQty += unknown; returnsUnknownDocs += 1; }
+  }
+  const paid = (payments as any[]).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  // B5/U-036: الكاش والمكافأة والخصم منفصلون — الرصيد ينقص بمجموعهم،
+  // لكن «المدفوع له» كاشًا لا يشمل مكافأة لم تخرج من الخزنة.
+  const cashPaid = (payments as any[]).filter(p => !p.kind || p.kind === 'cash')
+    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const bonusTotal = (payments as any[]).filter(p => p.kind === 'bonus')
+    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const discountTotal = (payments as any[]).filter(p => p.kind === 'discount')
+    .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const overpaid = (receipts as any[]).reduce((s, r) => s + (Number(r.overpaidGap) || 0), 0);
+  return {
+    receivedValue,
+    returnedValue,
+    paid,
+    cashPaid: Math.round(cashPaid * 100) / 100,
+    bonusTotal: Math.round(bonusTotal * 100) / 100,
+    discountTotal: Math.round(discountTotal * 100) / 100,
+    overpaid,
+    unknownCostQty,
+    unknownCostDocs: unknownCostDocs + returnsUnknownDocs,
+    returnsUnknownQty,
+    returnsUnknownDocs,
+    balanceKnown: unknownCostQty === 0 && returnsUnknownQty === 0,
+    balance: Math.round((receivedValue - returnedValue - paid) * 100) / 100
+  };
+}
+
+export type RepBalanceCell = { text: string; note: string; tone: 'debit' | 'credit' | 'zero' | 'unknown' };
+
+/**
+ * B-05 (مانع التسليم): قايمة المندوبين كانت بتطبع «٠٫٠٠» حتى لما الرصيد غير معروف
+ * — فيه استلام بضاعته بتكلفة غير مقروءة. الصفر هنا **رقم كذب**: بيقول للمحل
+ * «المندوب مسلّم حسابه» وهو حسابه لسه مش محسوب. الكشف كان بيقول الصح،
+ * والقايمة كانت بتقول العكس — رقمين لحالة واحدة.
+ *
+ * القاعدة (زي تكلفة الصنف): المجهول عمره ما يتكتب رقم. الخانة بتعرض «—»
+ * مع وسم بعدد المستندات المجهولة، واللون بيبقى رمادي مش أحمر/أزرق.
+ */
+export function repBalanceCell(bal: { balance: number; balanceKnown: boolean; unknownCostDocs?: number; unknownCostQty?: number }): RepBalanceCell {
+  if (!bal.balanceKnown) {
+    const docs = Number(bal.unknownCostDocs) || 0;
+    const qty = Number(bal.unknownCostQty) || 0;
+    const what = docs > 0 ? `${docs} مستند قيمته غير مقروءة` : `${qty} وحدة بتكلفة غير معروفة`;
+    return { text: '—', note: `الرصيد مش محسوب — مش شامل ${what}`, tone: 'unknown' };
+  }
+  const tone: RepBalanceCell['tone'] = bal.balance > 0 ? 'debit' : bal.balance < 0 ? 'credit' : 'zero';
+  return {
+    text: formatCurrency(bal.balance),
+    // موجب = المستحق للمندوب على المحل ⇒ سالب = المندوب مدين للمحل (قرار المالك R38b)
+    note: bal.balance < 0 ? 'المندوب مدين للمحل' : '',
+    tone
+  };
+}
+
+/**
+ * B-05b (تكملة B-05): كشف المندوب كان بيعرض «الرصيد المتبقي ٠٫٠٠ ج.م» وتحته
+ * «الرصيد مش محسوب» — الشاشة الواحدة بتقول رقم وتنفيه. نفس قاعدة القايمة:
+ * المجهول مايتكتبش رقم. الرقم الكبير «—»، والتفسير تحتيه.
+ */
+export function statementBalanceText(statement: { balance: number; balanceKnown: boolean }): string {
+  if (!statement.balanceKnown) return '—';
+  return formatCurrency(statement.balance);
+}
+
+/**
+ * AGP-124 (P-073 / B-06): كشف المندوب بفلتر تاريخ.
+ *
+ * العيب الباقي: «الرصيد مش محسوب» كان مربوطًا بحالة **كل الزمن**، فاستلام بتكلفة
+ * غير معروفة بعد نهاية الفترة كان بيخلّي ختامي فترة معروفة «—»؛ وبالمقابل
+ * «الرصيد الكلي لكل الزمن» كان بيطبع رقمًا حتى لو المجهول موجود.
+ *
+ * القاعدة: الفترة تُحكم بنفسها — المجهول اللي **جوه الفترة** (أو قبل بدايتها،
+ * لأنه داخل في المُرحَّل) هو اللي يمنع الحكم على ختاميها. المجهول اللي بعد
+ * نهاية الفترة ما يلمسش ختاميها، لكنه يمنع الحكم على رصيد كل الزمن.
+ */
+export interface StatementRowLike {
+  date: string;
+  debit: number;
+  credit: number;
+  unknownQty?: number;
+}
+
+export interface StatementPeriodOptions {
+  fromDate?: string;
+  toDate?: string;
+  allTimeBalance: number;
+  allTimeKnown: boolean;
+}
+
+export function statementPeriod<T extends StatementRowLike>(rows: T[], opts: StatementPeriodOptions) {
+  const fromDate = opts.fromDate || '';
+  const toDate = opts.toDate || '';
+  const inRange = (d: string) => (!fromDate || d >= fromDate) && (!toDate || d <= toDate);
+  const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+  const opening = fromDate
+    ? round2(rows.filter(r => r.date < fromDate).reduce((s, r) => s + r.debit - r.credit, 0))
+    : 0;
+  const periodRows = rows.filter(r => inRange(r.date));
+  const totalDebit = round2(periodRows.reduce((s, r) => s + r.debit, 0));
+  const totalCredit = round2(periodRows.reduce((s, r) => s + r.credit, 0));
+  const periodClosing = round2(opening + totalDebit - totalCredit);
+
+  // المجهول اللي بيدخل في حكم الفترة: كل اللي تاريخه ≤ نهاية الفترة (بما فيهم
+  // اللي قبل بدايتها، لأنه داخل في المُرحَّل). اللي بعد النهاية مالوش علاقة.
+  const unknownInPeriodQty = rows
+    .filter(r => (!toDate || r.date <= toDate) && (Number(r.unknownQty) || 0) > 0)
+    .reduce((s, r) => s + (Number(r.unknownQty) || 0), 0);
+
+  const balance = toDate ? periodClosing : opts.allTimeBalance;
+  const balanceKnown = toDate ? unknownInPeriodQty === 0 : opts.allTimeKnown;
+  // B5/U-074: المُرحَّل نفسه قد يكون مجهولًا (مجهول قبل «من») فلا يُطبع رقمًا،
+  // والجارئ بعد أول سطر مجهول يفضل «مش محسوب» لا يرجع رقمًا واثقًا.
+  const unknownBeforeQty = fromDate
+    ? rows.filter(r => r.date < fromDate && (Number(r.unknownQty) || 0) > 0)
+        .reduce((sum, r) => sum + (Number(r.unknownQty) || 0), 0)
+    : 0;
+  const openingKnown = unknownBeforeQty === 0;
+  let seenUnknown = !openingKnown;
+  const periodRowsKnown = periodRows.map(r => {
+    if ((Number(r.unknownQty) || 0) > 0) seenUnknown = true;
+    return !seenUnknown;
+  });
+
+  return {
+    openingKnown,
+    unknownBeforeQty,
+    periodRowsKnown,
+    opening: fromDate ? round2(balance - (totalDebit - totalCredit)) : opening,
+    periodRows,
+    totalDebit,
+    totalCredit,
+    periodClosing,
+    balance,
+    balanceKnown,
+    unknownInPeriodQty,
+    balanceAllTime: opts.allTimeBalance,
+    balanceAllTimeKnown: opts.allTimeKnown
+  };
+}
+
+/**
+ * AGP-122 (P-071 / U-072): سجلات المندوبين **غير القابلة للربط** — سجل معرّفه
+ * لمندوب اتحذف، واسمه مش مطابق لمندوب واحد بس (ولا واحد، أو أكتر من واحد).
+ * دي سجلات بتفضل بره الرصيد والكشف وسقف المرتجع، فلازم تظهر في قائمة مراجعة
+ * بدل ما تختفي بصامت.
+ */
+export interface UnlinkableRepRecord {
+  kind: 'استلام' | 'مرتجع' | 'دفعة' | 'أول مدة';
+  id: string;
+  date: string;
+  name: string;
+  amount: number;
+  reason: string;
+}
+
+export function unlinkableRepRecords(data: any): UnlinkableRepRecord[] {
+  const reps: any[] = (data && data.representatives) || [];
+  const repIds = new Set(reps.map((r: any) => r.id));
+  const norm = (v: any) => String(v || '').trim().replace(/\s+/g, ' ');
+  const out: UnlinkableRepRecord[] = [];
+  const check = (rec: any, kind: UnlinkableRepRecord['kind'], amount: number) => {
+    const rid = rec && rec.representativeId;
+    if (!rid || repIds.has(rid)) return;
+    const name = String(rec.representativeName || '').trim();
+    const matches = reps.filter((r: any) => norm(r.name) === norm(name));
+    if (matches.length === 1) return; // مطابق بالاسم — belongsToRep بيلقطه
+    out.push({
+      kind, id: String(rec.id || ''), date: String(rec.date || ''), name,
+      amount: Math.round((Number(amount) || 0) * 100) / 100,
+      reason: matches.length === 0 ? 'مفيش مندوب بالاسم ده' : `الاسم مشترك بين ${matches.length} مندوبين`
+    });
+  };
+  for (const r of (data && data.stockReceipts) || []) check(r, 'استلام', r.totalValue);
+  for (const r of (data && data.representativeReturns) || []) check(r, 'مرتجع', r.totalValue);
+  for (const p of (data && data.payments) || []) check(p, 'دفعة', p.amount);
+  for (const d of (data && data.openingStockDocs) || []) {
+    const openingLines = [...(d.lines || []),
+      ...((d.adjustments || []).flatMap((a: any) => a.lines || []))];
+    for (const line of openingLines) {
+      if (!line || (!line.representativeId && !String(line.representativeName || '').trim())) continue;
+      // B5/U-072: سطر أول مدة باسم فقط (بلا معرّف) أو في تسوية كان خارج
+      // قائمة المراجعة — يظهر لو اسمه لا يطابق مندوبًا واحدًا بالضبط.
+      const rec = { ...line, id: d.id, date: d.date, representativeName: line.representativeName };
+      if (!line.representativeId) {
+        const name = String(line.representativeName || '').trim();
+        const matches = reps.filter((r: any) => norm(r.name) === norm(name));
+        if (matches.length === 1) continue;
+        out.push({
+          kind: 'أول مدة', id: String(d.id || ''), date: String(d.date || ''), name,
+          amount: Math.round((Number(line.quantity) || 0) * (Number(line.unitCost) || 0) * 100) / 100,
+          reason: matches.length === 0 ? 'مفيش مندوب بالاسم ده' : `الاسم مشترك بين ${matches.length} مندوبين`
+        });
+        continue;
+      }
+      check(rec, 'أول مدة', (Number(line.quantity) || 0) * (Number(line.unitCost) || 0));
+    }
+  }
+  return out;
+}

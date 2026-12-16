@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- AGP-177: جذور **ضيقة**، كل واحد مجلد التطبيق نفسه.
+         الجذر القديم `external-path path="Documents/"` كان بيفتح **كل** مجلد
+         المستندات العام على الجهاز لأي URI من الـprovider بتاعنا — يعني ملفات
+         مش بتاعتنا (تصدير تطبيق تاني، صور، مستندات المستخدم) كانت قابلة للمشاركة.
+         دلوقتي: التصدير بيتكتب في Documents/AgriPlus/ والمشاركة من هناك بس. -->
+    <cache-path name="shared_cache" path="shared/" />
+    <external-path name="exports" path="Documents/AgriPlus/" />
+    <external-files-path name="external_docs" path="Documents/" />
+</paths>

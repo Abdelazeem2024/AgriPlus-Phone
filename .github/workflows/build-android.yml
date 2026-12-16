@@ -1,0 +1,342 @@
+name: بناء نسخة الهاتف (APK)
+
+# النسخة اللي بتطلع من هنا هي نسخة الهاتف: ملف APK واحد يتنزّل من صفحة البناء
+# ويتثبت على الموبايل على طول. مفيش خطوة زيادة بعد البناء.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'android/**'
+      - 'build/android/**'
+      - 'tests/**'
+      - 'capacitor.config.ts'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - 'tsconfig.app.json'
+      - 'tsconfig.node.json'
+      - 'scripts/**'
+      - 'shared/**'
+      - '.nvmrc'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: تحميل الكود
+        uses: actions/checkout@v4
+
+      - name: تجهيز Node.js
+        uses: actions/setup-node@v4
+        with:
+          # مصدر واحد لرقم Node: .nvmrc (22.24.0) — نفس حد engines في
+          # package.json (>=22.24.0 <23). كان 20، فالبناء كان بيشتغل
+          # بنسخة برّه الحد المعلن أصلًا.
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: تجهيز Java 17 (مطلوب لبناء أندرويد)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: تجهيز Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: تثبيت حزم المشروع
+        run: npm ci
+
+      # postinstall بيبني better-sqlite3 على ABI Electron (install-app-deps)،
+      # وحراس SQLite السبعة بيشتغلوا تحت Node نفسه (tsx) — بلا إعادة بناء
+      # لNode بيقعوا بـNODE_MODULE_VERSION mismatch وnpm test يقف أحمر رغم
+      # سلامة المنتج (عيب ٣). إعادة البناء هنا لبيئة الحراس بس؛ APK الهاتف
+      # ما بيستخدمش better-sqlite3 أصلًا (بلجن Capacitor الأصلي).
+      - name: بناء better-sqlite3 على ABI Node للحراس
+        run: |
+          npm rebuild better-sqlite3
+          node -e "const D=require('better-sqlite3'); const db=new D(':memory:'); db.exec('CREATE TABLE t(x)'); console.log('better-sqlite3 Node ABI ok, modules=' + process.versions.modules)"
+
+      - name: فحص الأنواع
+        run: npm run typecheck
+
+      - name: الاختبارات والحراس
+        # الحارس e130 بيقيس سلوك التاريخ المحلي صراحةً في عملية فرعية بساعة القاهرة،
+        # فمش معتمد على توقيت الـrunner. السطر ده حماية تانية: أي حارس تاني بيتأثر
+        # بساعة الجهاز يبقى على نفس الساعة اللي التطبيق بيتستخدم فيها (مصر).
+        env:
+          TZ: Africa/Cairo
+        run: npm test
+
+      - name: فك مفتاح التوقيع من أسرار المستودع
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AGRI_ANDROID_KEYSTORE_BASE64 }}
+          AGRI_ANDROID_STORE_PASSWORD: ${{ secrets.AGRI_ANDROID_STORE_PASSWORD }}
+          AGRI_ANDROID_KEY_ALIAS: ${{ secrets.AGRI_ANDROID_KEY_ALIAS }}
+          # N41-02: بصمة شهادة العملاء المتوقعة — متغيّر مستودع عادي مش سر
+          # (البصمة بتطلع من أي APK). البناء بيفشل لو فاضي أو مختلف.
+          AGRI_ANDROID_CERT_SHA256: ${{ vars.AGRI_ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error title=مفيش مفتاح توقيع::المفتاح بيتولّد مرة واحدة من Actions → «توليد مفتاح توقيع الإصدار (مرة واحدة في عمر التطبيق)» → Run workflow → اكتب CREATE. بعدها حط الأسرار الأربعة في Settings → Secrets and variables → Actions. التفاصيل في دليل-بناء-الهاتف-على-GitHub.md (الخطوتين 5 و7)"
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/agri-plus-release.p12"
+          echo "المفتاح اتفك: $(sha256sum "$RUNNER_TEMP/agri-plus-release.p12" | cut -c1-16)…"
+          # بوابة صريحة: لو كلمة السر أو الاسم المستعار مش مطابقين، البناء يقف هنا
+          # بصوت عالي بدل ما يكمّل بحزمة غلط.
+          keytool -list -keystore "$RUNNER_TEMP/agri-plus-release.p12" \
+            -storepass "$AGRI_ANDROID_STORE_PASSWORD" \
+            -alias "$AGRI_ANDROID_KEY_ALIAS" > /dev/null || {
+              echo "::error title=مفتاح التوقيع مش مطابق::الملف اتفك لكن كلمة السر أو الاسم المستعار ($AGRI_ANDROID_KEY_ALIAS) مش مطابقين. راجع الأسرار AGRI_ANDROID_STORE_PASSWORD و AGRI_ANDROID_KEY_ALIAS."
+              exit 1
+            }
+          echo "المفتاح مقروء والاسم المستعار مطابق."
+          # بوابة استمرارية الشهادة (N41-02) قبل أي بناء: بصمة المفتاح اللي
+          # هيوقّع لازم تكون هي بصمة شهادة العملاء المثبّتة في متغيّر المستودع
+          # AGRI_ANDROID_CERT_SHA256. فاضي/غلط الصيغة/مختلف = فشل هنا، مش
+          # APK يطلع ومايتركبش فوق نسخ العملاء. مفيش بصمة مضمّنة في الشجرة.
+          keytool -list -v -keystore "$RUNNER_TEMP/agri-plus-release.p12" \
+            -storepass "$AGRI_ANDROID_STORE_PASSWORD" \
+            -alias "$AGRI_ANDROID_KEY_ALIAS" > "$RUNNER_TEMP/keystore-cert.txt"
+          KEY_FP="$(grep -m1 'SHA256:' "$RUNNER_TEMP/keystore-cert.txt" | sed 's/.*SHA256: *//' | tr -d ' ' || true)"
+          if [ -z "$KEY_FP" ]; then
+            echo "::error title=مفيش بصمة شهادة::keytool قرا المفتاح بس ماطلعش بصمة SHA-256. ماتعتمدش على الفحص ده."
+            exit 1
+          fi
+          node android/tools/check-release-gates.mjs fingerprint "$KEY_FP"
+          echo "CERT_FP=$KEY_FP" >> "$GITHUB_ENV"
+
+      - name: حقن مفتاح التحديث العام قبل البناء (public/update-pubkey.txt)
+        env:
+          AGRI_UPDATE_PUBKEY: ${{ vars.AGRI_UPDATE_PUBKEY_HEX }}
+        run: |
+          set -euo pipefail
+          # لازم **قبل** npm run build: الملف بيتنسخ لـdist وقت البناء. لو اتكتب
+          # بعده، dist بيطلع من غير المفتاح والتطبيق بيتشحن بقناة تحديث مقفولة.
+          if [ -n "${AGRI_UPDATE_PUBKEY:-}" ]; then
+            printf '%s\n' "$AGRI_UPDATE_PUBKEY" | tr -d '[:space:]' > public/update-pubkey.txt
+          fi
+          if [ ! -s public/update-pubkey.txt ]; then
+            echo "::error title=مفتاح التحديث العام مش موجود::public/update-pubkey.txt مش موجود. شغّل أداة التحديث على جهازك (بتكتبه)، أو ضيف متغير المستودع العام AGRI_UPDATE_PUBKEY_HEX (٦٤ حرف hex)."
+            exit 1
+          fi
+          KEY=$(tr -d '[:space:]' < public/update-pubkey.txt)
+          if ! printf '%s' "$KEY" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+            echo "::error title=مفتاح التحديث مش ٦٤ hex::الملف فيه $(printf '%s' "$KEY" | wc -c) حرف، والمطلوب ٦٤ hex."
+            exit 1
+          fi
+          echo "مفتاح التحديث العام جاهز (٦٤ hex) — هيتنسخ لـdist وقت البناء."
+
+      - name: بوابة صيغة المفتاح العام + بناء واجهة الويب
+        env:
+          KEY_RAW: ${{ vars.AGRI_PUBLIC_KEY_HEX }}
+          PRODUCT_RAW: ${{ vars.AGRI_PRODUCT_ID }}
+        run: |
+          set -e
+          # نقطة الحقن الوحيدة: متغيّر المستودع AGRI_PUBLIC_KEY_HEX → src/lib/licenseKeys.ts
+          # التطبيق بيقبل المفتاح بصيغة واحدة بس: 64 حرف hex (32 بايت خام). أي صيغة
+          # تانية (base64، PEM/SPKI، حروف كابيتال بمسافات) كان بيسقطها بصمت ويرجع
+          # لمفاتيح الشجرة — يعني كل كود تفعيل حقيقي يترفض بـ«توقيع غير صالح».
+          # عشان كده الصيغة بتتفلتر هنا قبل أي بناء، والبناء بيقف لو مش مطابقة.
+          # تقليم المسافات من الطرفين بس — أي مسافة أو سطر جوه القيمة يخليها غير صالحة،
+          # وماينفعش نصلّحها بصمت لأنها غالباً لصق غلط.
+          KEY="$(printf '%s' "$KEY_RAW" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr 'A-F' 'a-f')"
+          # [[ =~ ]] على السلسلة كلها: grep بيمشي سطر سطر، فقيمة من سطرين hex
+          # كان كل سطر فيها بيعدّي لوحده. ده اللي بيمنع الحالة دي.
+          if [ -n "$KEY" ] && ! [[ "$KEY" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error title=صيغة المفتاح العام غلط::AGRI_PUBLIC_KEY_HEX لازم يكون 64 حرف hex (32 بايت خام، زي 94e95cf3ac0f...). اللي وصل طوله $(printf '%s' "$KEY" | wc -c) حرف. لو معاك base64 أو PEM، حوّله لـhex قبل ما تحطه."
+            exit 1
+          fi
+          PRODUCT="$(printf '%s' "$PRODUCT_RAW" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr 'a-f' 'A-F')"
+          # بوابة الحقن: بتشغّل **نفس** ملف الحقن اللي التطبيق بيستخدمه، وبتقيس
+          # الحالة الناتجة قبل البناء. القاعدة اللي بتقفل الفخ اللي لقاه عبدالعظيم:
+          # المفتاح المحقون اللي هو نفسه المضمَّن بيتجاهل بالكامل (نفس المفتاح =
+          # مفيش حاجة تتحقن)، والمفتاح المختلف بلا معرّف منتج بيوقف البناء بدل ما
+          # معرّفه يرجع لافتراضي PROD-006 ويقبل صفر كود حقيقي.
+          export VITE_AGRI_PUBLIC_KEY_HEX="$KEY"
+          if [ -n "$PRODUCT" ]; then export VITE_AGRI_PRODUCT_ID="$PRODUCT"; fi
+          GATE="$(npx tsx android/tools/check-key-injection.ts)"
+          printf '%s\n' "$GATE"
+          SRC="$(printf '%s\n' "$GATE" | sed -n 's/^KEY_SOURCE=//p' | tail -1)"
+          case "$SRC" in
+            injected)
+              echo "AGRI_KEY_SOURCE=approved-key" >> "$GITHUB_ENV"
+              echo "المفتاح العام المستخدم في البناء (محقون من متغيّر المستودع، بمعرّف منتج صريح): $KEY"
+              ;;
+            tree-same-as-injected)
+              echo "AGRI_KEY_SOURCE=approved-key-already-in-tree" >> "$GITHUB_ENV"
+              echo "المفتاح المحقون هو نفسه المفتاح المضمَّن في الشجرة — الحقن اتجاهل، والبناء شغّال بزوج الشجرة زي ما هو."
+              ;;
+            tree)
+              echo "AGRI_KEY_SOURCE=tree-keys-test-build" >> "$GITHUB_ENV"
+              echo "::warning title=بناء تجربة::مفيش مفتاح محقون. البناء ده شغّال بمفاتيح الشجرة الحالية، ومش البناء النهائي اللي بياخد المفتاح المعتمد."
+              ;;
+            *)
+              echo "::error title=بوابة الحقن فشلت::مفيش حالة ناتجة معروفة من بوابة الحقن (KEY_SOURCE='$SRC') — البناء مايتسلّمش."
+              exit 1
+              ;;
+          esac
+          if [ -n "$KEY" ]; then echo "VITE_AGRI_PUBLIC_KEY_HEX=$KEY" >> "$GITHUB_ENV"; fi
+          if [ -n "$PRODUCT" ]; then echo "VITE_AGRI_PRODUCT_ID=$PRODUCT" >> "$GITHUB_ENV"; fi
+          npm run build
+
+      - name: مزامنة مشروع أندرويد مع الواجهة والإضافات
+        run: npx cap sync android
+
+      - name: التحقق إن المفتاح المحقون هو نفسه اللي في الواجهة المبنية
+        if: env.VITE_AGRI_PUBLIC_KEY_HEX != ''
+        run: |
+          set -e
+          # مقارنة حرف بحرف مع الملف المبنى، مش بحث عن نص. لو اختلف، البناء بيقف
+          # قبل ما يضيع وقت على gradle، بدل ما يطلع حزمة بتقبل صفر كود حقيقي.
+          node android/tools/check-injected-key.mjs "$VITE_AGRI_PUBLIC_KEY_HEX" android/app/src/main/assets/public/assets
+
+      - name: التأكد إن مفتاح التحديث دخل الأصول المبنية فعلاً
+        run: |
+          set -euo pipefail
+          # الفحص على الملف المنسوخ فعلاً (مش على public/): لو dist اتبنى قبل
+          # الحقن، الملف هنا مش هيكون موجود — ودي الحالة اللي بتقتل قناة التحديث.
+          for f in dist/update-pubkey.txt android/app/src/main/assets/public/update-pubkey.txt; do
+            if [ ! -s "$f" ]; then
+              echo "::error title=المفتاح مش جوه الأصول المبنية::$f مش موجود — يعني الواجهة اتبنت قبل حقن المفتاح، والتطبيق هيطلع بقناة تحديث مقفولة."
+              exit 1
+            fi
+            echo "موجود: $f ($(wc -c < "$f") بايت)"
+          done
+
+      - name: بناء APK موقَّع (release)
+        env:
+          AGRI_ANDROID_KEYSTORE: ${{ runner.temp }}/agri-plus-release.p12
+          AGRI_ANDROID_STORE_PASSWORD: ${{ secrets.AGRI_ANDROID_STORE_PASSWORD }}
+          AGRI_ANDROID_KEY_ALIAS: ${{ secrets.AGRI_ANDROID_KEY_ALIAS }}
+          AGRI_ANDROID_KEY_PASSWORD: ${{ secrets.AGRI_ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: التحقق من الحزمة والتوقيع والمفتاح اللي جوه
+        env:
+          AGRI_ANDROID_CERT_SHA256: ${{ vars.AGRI_ANDROID_CERT_SHA256 }}
+        run: |
+          # pipefail مقصود: `apksigner ... | tee` من غيره بيخفي فشل apksigner،
+          # والخطوة اللي موجودة عشان تمنع حزمة مش موقَّعة كانت بتعدّي خضرا.
+          set -euo pipefail
+          APK_DIR="android/app/build/outputs/apk/release"
+          shopt -s nullglob
+          apks=("$APK_DIR"/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "::error title=مفيش APK::مفيش أي ملف .apk في $APK_DIR، يعني خطوة البناء اللي قبلها ماخلّصتش."
+            exit 1
+          fi
+          if [ ${#apks[@]} -ne 1 ]; then
+            echo "::error title=أكتر من APK::لقيت ${#apks[@]} ملف .apk في $APK_DIR والمطلوب واحد بالظبط (قناة التحديث بتنزّل ملف واحد). راجع splits/abiFilters."
+            exit 1
+          fi
+          APK="${apks[0]}"
+          echo "الحزمة: $APK"
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+
+          # 1) موقَّعة فعلاً؟ كود خروج apksigner هو الحكم، مش وجود سطور في السجل.
+          if ! "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/sig.txt" 2>&1; then
+            echo "::error title=الحزمة مش موقَّعة صح::apksigner رفض الحزمة (كود خروج غير صفر). مخرج apksigner تحت:"
+            sed -n '1,25p' "$RUNNER_TEMP/sig.txt"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/sig.txt"
+          if [ ! -s "$RUNNER_TEMP/sig.txt" ]; then
+            echo "::error title=مفيش مخرج توقيع::apksigner رجع صفر بس مخرجش أي حاجة. ماتعتمدش على الفحص ده."
+            exit 1
+          fi
+          if grep -q "CN=Android Debug" "$RUNNER_TEMP/sig.txt"; then
+            echo "::error title=توقيع debug::الحزمة موقَّعة بمفتاح debug، مش مفتاح الإصدار. البناء ده مينفعش يتسلّم."
+            exit 1
+          fi
+
+          # 1ب) بصمة شهادة الحزمة نفسها = بصمة العملاء المثبّتة (N41-02).
+          # فحص المفتاح قبل البناء مش كفاية لوحده: ده بيقيس اللي اتوقّع فعلاً.
+          APK_FP="$(grep -m1 -i 'certificate SHA-256 digest:' "$RUNNER_TEMP/sig.txt" | sed 's/.*digest: *//' | tr -d ' ' || true)"
+          if [ -z "$APK_FP" ]; then
+            echo "::error title=مفيش بصمة في مخرج apksigner::apksigner نجح بس ماطلعش بصمة شهادة. ماتعتمدش على الفحص ده."
+            exit 1
+          fi
+          node android/tools/check-release-gates.mjs fingerprint "$APK_FP"
+
+          # 2) رقم الإصدار وminSdk: الحزمة لازم تطابق variables.gradle
+          "$BUILD_TOOLS/aapt2" dump badging "$APK" > "$RUNNER_TEMP/badging.txt"
+          grep -E "^package:|^application-label:|^sdkVersion:|^targetSdkVersion:" "$RUNNER_TEMP/badging.txt" || true
+          EXPECTED_MIN_SDK="$(sed -n 's/.*minSdkVersion *= *\([0-9][0-9]*\).*/\1/p' android/variables.gradle | head -1)"
+          if [ -z "$EXPECTED_MIN_SDK" ]; then
+            echo "::error title=minSdk مش مقروء::مش قادر أقرا minSdkVersion من android/variables.gradle."
+            exit 1
+          fi
+
+          # 3) الواجهة جوه الحزمة. (grep -q على مخرج unzip بيقفل الأنبوبة بدري
+          #    ويكسر مع pipefail، فبنكتب الملف الأول وبعدين نفحصه.)
+          unzip -l "$APK" > "$RUNNER_TEMP/apklist.txt"
+          if ! grep -q "assets/public/index.html" "$RUNNER_TEMP/apklist.txt"; then
+            echo "::error title=الواجهة مش جوه الحزمة::مفيش assets/public/index.html جوه الـAPK."
+            exit 1
+          fi
+          echo "الواجهة موجودة جوه الحزمة"
+
+          # 3ب) المعماريات (N41-03): armeabi-v7a + arm64-v8a بمكتبات متماثلة،
+          # ومفيش معمارية بره المعلن، وminSdk الحزمة = المعلن. نسخة arm64
+          # بس كانت بترفض التثبيت على أجهزة 32-بت رغم minSdk 23.
+          node android/tools/check-release-gates.mjs apk-contents \
+            "$RUNNER_TEMP/apklist.txt" "$RUNNER_TEMP/badging.txt" "$EXPECTED_MIN_SDK"
+
+          # 4) المفتاح المحقون: مقارنة حرف بحرف مع اللي جوه الحزمة نفسها
+          #    (grep على وجود النص كان بيعدّي بقيم base64 وPEM، وده اللي سمح بالغلط)
+          if [ -n "${VITE_AGRI_PUBLIC_KEY_HEX:-}" ]; then
+            rm -rf "$RUNNER_TEMP/apkassets" && mkdir -p "$RUNNER_TEMP/apkassets"
+            unzip -o -q "$APK" 'assets/public/assets/*.js' -d "$RUNNER_TEMP/apkassets"
+            node android/tools/check-injected-key.mjs "$VITE_AGRI_PUBLIC_KEY_HEX" "$RUNNER_TEMP/apkassets/assets/public/assets"
+          else
+            echo "بناء تجربة: مفيش مفتاح محقون، ومفيش فحص مفتاح في الحزمة."
+          fi
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          echo "APK_NAME=$(basename "$APK")" >> "$GITHUB_ENV"
+          echo "APK_SHA=$(sha256sum "$APK" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: ملخص البناء
+        run: |
+          {
+            echo "## نسخة الهاتف جاهزة"
+            echo ""
+            echo "- الملف: \`$APK_NAME\`"
+            echo "- SHA-256: \`$APK_SHA\`"
+            echo "- مصدر المفتاح العام: $AGRI_KEY_SOURCE"
+            echo "- بصمة شهادة التوقيع (SHA-256): \`$CERT_FP\` (مطابقة لـAGRI_ANDROID_CERT_SHA256)"
+            echo "- الأجهزة المدعومة: Android 6 فأحدث (minSdk 23)، معماريات armeabi-v7a وarm64-v8a (x86/x86_64 مش مدعومة)"
+            echo "- إصدار التطبيق: $(node -p "require('./package.json').version")"
+            echo ""
+            echo "نزّل الملف من قسم Artifacts تحت، وانقله للموبايل وثبّته."
+            echo "لو التطبيق القديم متثبت، التحديث بيتثبت فوقه من غير ما يمسح البيانات — بشرط إن المفتاح اللي وقّع النسختين واحد."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: رفع ملف APK كنتيجة قابلة للتحميل
+        uses: actions/upload-artifact@v4
+        with:
+          name: agri-plus-${{ env.AGRI_KEY_SOURCE }}-${{ github.run_number }}
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
