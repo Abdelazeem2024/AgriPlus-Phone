@@ -118,7 +118,7 @@ function checkApkContents(listingPath, badgingPath, expectedMinSdk) {
 
   if (badgingPath && expectedMinSdk) {
     const badging = fs.readFileSync(badgingPath, 'utf8');
-    const m = badging.match(/^sdkVersion:'(\d+)'/m);
+const m = badging.match(/^(?:sdkVersion|minSdkVersion):'(\d+)'/m);
     if (!m) fail('minSdk مش مقروء من الحزمة', 'مفيش سطر sdkVersion في مخرج aapt2 dump badging — ماتعتمدش على الفحص ده.');
     if (m[1] !== String(expectedMinSdk)) {
       fail(
