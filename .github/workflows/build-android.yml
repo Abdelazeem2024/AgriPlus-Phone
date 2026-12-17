@@ -59,8 +59,7 @@ jobs:
 
       - name: تجهيز Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
+
       - name: تثبيت حزم المشروع
         run: npm ci
 
@@ -150,6 +149,8 @@ jobs:
         env:
           KEY_RAW: ${{ vars.AGRI_PUBLIC_KEY_HEX }}
           PRODUCT_RAW: ${{ vars.AGRI_PRODUCT_ID }}
+          ANNOUNCE_URL_RAW: ${{ vars.AGRI_ANNOUNCE_URL }}
+          ANNOUNCE_PUBKEY_RAW: ${{ vars.AGRI_ANNOUNCE_PUBKEY_HEX }}
         run: |
           set -e
           # نقطة الحقن الوحيدة: متغيّر المستودع AGRI_PUBLIC_KEY_HEX → src/lib/licenseKeys.ts
@@ -197,6 +198,21 @@ jobs:
           esac
           if [ -n "$KEY" ]; then echo "VITE_AGRI_PUBLIC_KEY_HEX=$KEY" >> "$GITHUB_ENV"; fi
           if [ -n "$PRODUCT" ]; then echo "VITE_AGRI_PRODUCT_ID=$PRODUCT" >> "$GITHUB_ENV"; fi
+          # إعلانات الشركة (اختيارية): رابط + مفتاح عام من مستودع الشركة المستقل.
+          # غيابهما يعطّل الإعلانات فقط؛ وجود واحد بلا الآخر خطأ ضبط يوقف البناء.
+          ANNOUNCE_URL="$(printf '%s' "$ANNOUNCE_URL_RAW" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          ANNOUNCE_PUBKEY="$(printf '%s' "$ANNOUNCE_PUBKEY_RAW" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr 'A-F' 'a-f')"
+          if [ -n "$ANNOUNCE_URL" ] || [ -n "$ANNOUNCE_PUBKEY" ]; then
+            if ! [[ "$ANNOUNCE_URL" =~ ^https://[^[:space:]]+$ ]] || ! [[ "$ANNOUNCE_PUBKEY" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error title=ضبط إعلانات الشركة غلط::AGRI_ANNOUNCE_URL لازم https وAGRI_ANNOUNCE_PUBKEY_HEX لازم 64 حرف hex، والاثنان معاً أو لا شيء."
+              exit 1
+            fi
+            export VITE_AGRI_ANNOUNCE_URL="$ANNOUNCE_URL"
+            export VITE_AGRI_ANNOUNCE_PUBKEY_HEX="$ANNOUNCE_PUBKEY"
+            echo "إعلانات الشركة مفعّلة في هذا البناء."
+          else
+            echo "إعلانات الشركة معطّلة في هذا البناء (لا رابط/مفتاح) — التحديثات تعمل عادي."
+          fi
           npm run build
 
       - name: مزامنة مشروع أندرويد مع الواجهة والإضافات
