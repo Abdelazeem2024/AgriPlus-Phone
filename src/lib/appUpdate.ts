@@ -51,11 +51,6 @@ export const UPDATE_MANIFEST_URL = 'https://abdelazeem2024.github.io/Agri-plus-u
  * WebView وتوقيت الطلب. تقليل الفحوص (يومي + فاصل أدنى + backoff) بيقلل
  * البصمة، وإيقاف الفحص التلقائي من الإعدادات بيوقفها خالص واليدوي يفضل.
  */
-export const UPDATE_PRIVACY_NOTICE =
-  'فحص التحديث بيتصل بـGitHub Pages مرة في اليوم على الأكثر (ومع إعادة محاولة متباعدة عند الفشل). '
-  + 'الطلب ما فيهوش أي معرّف محل أو جهاز أو كود تفعيل، ومفيش cookies ولا referrer. '
-  + 'لكن GitHub هيشوف بطبيعة أي اتصال إنترنت: عنوان IP بتاع الشبكة، وUser-Agent بتاع متصفح التطبيق، وتوقيت الطلب. '
-  + 'تقدر توقف الفحص التلقائي من هنا، وساعتها مفيش أي اتصال إلا لما تضغط «تنزيل وتثبيت التحديث» بنفسك.';
 export const AUTO_UPDATE_CHECK_KEY = 'agri-update-auto-check';
 export function autoUpdateCheckEnabled(): boolean {
   try { return localStorage.getItem(AUTO_UPDATE_CHECK_KEY) !== 'off'; } catch { return true; }

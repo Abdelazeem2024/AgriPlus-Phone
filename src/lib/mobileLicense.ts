@@ -117,6 +117,60 @@ export interface MobileLicenseResult {
   reason?: string;
 }
 
+
+/* ── أكواد DAYS<n>: المدة من أول تفعيل على الجهاز (مثل الكمبيوتر) ─────────
+ * المولّد يصدر type=DAYS<n> وexpiry=<n> (1..3650). أول مرة يُقبل الكود
+ * يُسجَّل تاريخ التفعيل في مرساة مستقلة (localStorage + ملف Documents يبقى
+ * بعد مسح بيانات التطبيق)، والانتهاء = أول تفعيل + n يوم. إعادة إدخال
+ * الكود لا تمدّد المدة أبداً: المرساة الأقدم هي الحكم دائماً. */
+export const DAYS_ANCHOR_KEY = 'agri-plus-days-activation';
+export const DAYS_ANCHOR_FILE = 'agri-plus-days-activation.json';
+export const daysAnchorIo = {
+  getItem: (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } },
+  setItem: (key: string, value: string): void => { try { localStorage.setItem(key, value); } catch { /* ignore */ } },
+  readFile: async (): Promise<string | null> => {
+    const res = await Filesystem.readFile({ path: DAYS_ANCHOR_FILE, directory: Directory.Documents, encoding: Encoding.UTF8 });
+    return typeof res.data === 'string' ? res.data : null;
+  },
+  writeFile: async (data: string): Promise<void> => {
+    await Filesystem.writeFile({ path: DAYS_ANCHOR_FILE, data, directory: Directory.Documents, encoding: Encoding.UTF8, recursive: true });
+  }
+};
+function parseDaysAnchors(raw: string | null | undefined): Record<string, number> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) out[k] = n;
+    }
+    return out;
+  } catch { return {}; }
+}
+/** أول تفعيل مسجل لهذا الكود، أو تسجيل الآن إن لم يوجد. الأقدم دائماً. */
+export async function daysActivationStartMs(code: string, nowMs: number = monotonicNowMs()): Promise<number> {
+  const key = transferCodeKey(code);
+  const local = parseDaysAnchors(daysAnchorIo.getItem(DAYS_ANCHOR_KEY));
+  let file: Record<string, number> = {};
+  try { file = parseDaysAnchors(await daysAnchorIo.readFile()); } catch { /* لا ملف بعد */ }
+  const existing = [local[key], file[key]].filter((n): n is number => typeof n === 'number' && n > 0);
+  const start = existing.length ? Math.min(...existing, nowMs) : nowMs;
+  const merged = { ...file, ...local, [key]: start };
+  daysAnchorIo.setItem(DAYS_ANCHOR_KEY, JSON.stringify(merged));
+  try { await daysAnchorIo.writeFile(JSON.stringify(merged)); } catch { /* localStorage يكفي مؤقتاً */ }
+  return start;
+}
+export function parseDaysType(type: string, expiry: string): number | null {
+  const m = /^DAYS(\d{1,4})$/.exec(String(type || ''));
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isInteger(n) || n < 1 || n > 3650) return null;
+  if (String(expiry || '') !== String(n)) return null;
+  return n;
+}
+
 /** يتحقق من كود تفعيل بصيغة AGRI2.<payload>.<signature> — مطابق تماماً لمنطق verifyLicenseCode في license.cjs */
 /**
  * المفتاح البديل مسموح في بيئة الاختبار فقط. في حزمة الإنتاج لا يوجد
@@ -452,6 +506,17 @@ export async function verifyMobileLicenseCode(
         return { valid: true, type: 'yearly', expiresAt: expDate.toISOString(),
           message: 'تم استرجاع الترخيص على الجهاز ده', payload, adoptedMachineId: payload.machineId };
       }
+      const adoptDays = parseDaysType(payload.type, payload.expiry);
+      if (adoptDays !== null) {
+        const startMs = await daysActivationStartMs(trimmed);
+        const expDate = new Date(startMs + adoptDays * 24 * 60 * 60 * 1000);
+        if (expDate.getTime() < monotonicNowMs()) {
+          return { valid: false, reason: 'expired', message: 'الترخيص ده انتهت صلاحيته — إعادة التثبيت مش بتجدده.' };
+        }
+        if (countsAsTransfer) { try { await recordLicenseTransfer(trimmed); } catch { /* العداد مش حرج للفتح */ } }
+        return { valid: true, type: 'yearly', expiresAt: expDate.toISOString(),
+          message: 'تم استرجاع الترخيص على الجهاز ده', payload, adoptedMachineId: payload.machineId };
+      }
       return { valid: false, message: 'نوع ترخيص غير معروف' };
     }
     return { valid: false, message: 'هذا الكود مخصص لجهاز آخر. تأكد من إرسال معرّف الجهاز الصحيح.' };
@@ -478,6 +543,22 @@ export async function verifyMobileLicenseCode(
       type: 'yearly',
       expiresAt: expDate.toISOString(),
       message: 'ترخيص سنوي صالح حتى ' + expStr,
+      payload
+    };
+  }
+
+  const days = parseDaysType(payload.type, payload.expiry);
+  if (days !== null) {
+    const startMs = await daysActivationStartMs(trimmed);
+    const expDate = new Date(startMs + days * 24 * 60 * 60 * 1000);
+    if (expDate.getTime() < monotonicNowMs()) {
+      return { valid: false, reason: 'expired', message: 'انتهت صلاحية هذا الترخيص بتاريخ ' + expDate.toISOString().slice(0, 10) };
+    }
+    return {
+      valid: true,
+      type: 'yearly',
+      expiresAt: expDate.toISOString(),
+      message: `ترخيص لمدة ${days} يوم صالح حتى ` + expDate.toISOString().slice(0, 10),
       payload
     };
   }

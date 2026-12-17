@@ -12,10 +12,11 @@ import { autoBackupMobileIfNeeded, shouldRunMobileBackup } from '../lib/mobileEx
 import type {
   Customer, Representative, Product, Invoice, Collection, Return,
   StockReceipt, Payment, RepresentativeReturn, CompanySettings, InventoryLayer,
-  OpeningStockDoc, OpeningStockLine, OpeningStockAdjustment, OpeningStockTakeRow, OpeningEntryMode
+  OpeningStockDoc, OpeningStockLine, OpeningStockAdjustment, OpeningStockTakeRow, OpeningEntryMode, Expense
 } from '../types';
 import { generateId, generateInvoiceNumber, localDateString, normalizeDateStr, hasTooManyDecimals } from '../lib/utils';
 import { appAlert, appConfirm } from '../lib/dialogs';
+import { validateExpense } from '../lib/expenses';
 import { normalizeNote, legacyPaymentNote, linkedCollectionsFor, linkedReturnsFor } from '../lib/legacyLink';
 import { verifyPassword, isDefaultPassword } from '../lib/password';
 import { priceReturnItems, invoiceLineNets, invoiceLineNetsByIndex, returnedByLine, unlinkedReturnCaps } from '../lib/returnPricing';
@@ -58,6 +59,10 @@ interface AppContextType {
   // Collections
   addCollection: (c: Omit<Collection, 'id' | 'createdAt'>, opts?: { asAdvance?: boolean }) => boolean;
   deleteCollection: (id: string) => boolean;
+  // Expenses
+  addExpense: (e: Omit<Expense, 'id' | 'createdAt'>) => boolean;
+  updateExpense: (id: string, e: Omit<Expense, 'id' | 'createdAt'>) => boolean;
+  deleteExpense: (id: string) => boolean;
   // Returns
   addReturn: (r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>, options?: { requestId?: string }) => boolean;
   deleteReturn: (id: string) => boolean;
@@ -2617,6 +2622,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         { amount: Number(row.amount) || 0, party: row.customerName || row.customerId || '', direction: 'out', effectDate: String(row.date || '') });
     }
     return savedCollectionDelete;
+  };
+
+
+  // ── المصروفات: تنقص صافي الربح في كل الصفحات من مصدر حساب واحد ──
+  const addExpense = (e: Omit<Expense, 'id' | 'createdAt'>): boolean => {
+    const v = validateExpense(e);
+    if (!v.ok) { appAlert(v.error); return false; }
+    const row: Expense = { id: generateId(), ...v.value, createdAt: new Date().toISOString() };
+    const saved = persist({ ...dataRef.current, expenses: [...(dataRef.current.expenses || []), row] });
+    if (saved) auditChecked('create', 'expense', row.id,
+      `مصروف ${row.category} ${row.amount}`, { amount: row.amount, direction: 'out', effectDate: row.date });
+    return saved;
+  };
+
+  const updateExpense = (id: string, e: Omit<Expense, 'id' | 'createdAt'>): boolean => {
+    const target = (dataRef.current.expenses || []).find(x => x.id === id);
+    if (!target) return false;
+    const v = validateExpense(e);
+    if (!v.ok) { appAlert(v.error); return false; }
+    const expenses = (dataRef.current.expenses || []).map(x => x.id === id ? { ...x, ...v.value } : x);
+    const saved = persist({ ...dataRef.current, expenses });
+    if (saved) auditChecked('update', 'expense', id,
+      `تعديل مصروف ${v.value.category} ${target.amount} ← ${v.value.amount}`,
+      { amount: v.value.amount, direction: 'out', effectDate: v.value.date });
+    return saved;
+  };
+
+  const deleteExpense = (id: string): boolean => {
+    const target = (dataRef.current.expenses || []).find(x => x.id === id);
+    if (!target) return false;
+    if (!appConfirm(`حذف مصروف «${target.category}» بمبلغ ${target.amount}؟`)) return false;
+    const saved = persist({
+      ...dataRef.current,
+      expenses: (dataRef.current.expenses || []).filter(x => x.id !== id)
+    });
+    if (saved) auditChecked('delete', 'expense', id,
+      `حذف مصروف ${target.category} ${target.amount}`,
+      { amount: target.amount, direction: 'out', effectDate: target.date });
+    return saved;
   };
 
   // Returns - restore stock + تكلفة من الفاتورة الأصلية (ليس سعر اليوم)
@@ -5314,6 +5358,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       recordIntegritySignal,
       addInvoice, updateInvoice: guarded('updateInvoice', updateInvoice, { stateScoped: true }), deleteInvoice: guarded('deleteInvoice', deleteInvoice),
       addCollection: guarded('addCollection', addCollection), deleteCollection: guarded('deleteCollection', deleteCollection),
+      addExpense: guarded('addExpense', addExpense), updateExpense: guarded('updateExpense', updateExpense), deleteExpense: guarded('deleteExpense', deleteExpense),
       addReturn, deleteReturn: guarded('deleteReturn', deleteReturn), cancelReturn: guarded('cancelReturn', cancelReturn),
       addStockReceipt: guarded('addStockReceipt', addStockReceipt), deleteStockReceipt: guarded('deleteStockReceipt', deleteStockReceipt), updateStockReceipt: guarded('updateStockReceipt', updateStockReceipt, { stateScoped: true }), addPayment: guarded('addPayment', addPayment), deletePayment: guarded('deletePayment', deletePayment), updatePayment: guarded('updatePayment', updatePayment, { stateScoped: true }),
       createOpeningDoc, updateOpeningDoc, deleteOpeningDoc, approveOpeningDoc, previewOpeningDoc, cancelOpeningDoc,

@@ -2,6 +2,7 @@ import { Moon, Sun, Plus, Menu, ArrowRight } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 import GlobalSearch from './GlobalSearch';
+import NotificationBell from './NotificationBell';
 
 interface TopBarProps {
   onOpenMobileNav: () => void;
@@ -51,6 +52,8 @@ export default function TopBar({ onOpenMobileNav }: TopBarProps) {
           <Plus className="w-4 h-4" />
           <span className="hidden sm:inline">فاتورة جديدة</span>
         </button>
+
+        <NotificationBell />
 
         <button
           onClick={toggleDarkMode}

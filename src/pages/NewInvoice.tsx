@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2, ArrowRight } from 'lucide-react';
 import { useApp } from '../store/AppContext';
-import activeProducts from '../lib/productList';
+import { searchProducts } from '../lib/productSearch';
 import activeCustomers from '../lib/customerList';
 import { formatCurrency, localDateString, normalizeDateStr, MIN_QUANTITY} from '../lib/utils';
 import { stockShortages, stockShortageWarning } from '../lib/stockValue';
@@ -11,7 +11,7 @@ import { appAlert, appConfirm } from '../lib/dialogs';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 
 export default function NewInvoice() {
-  const { data, addInvoice } = useApp();
+  const { data, addInvoice, addProduct } = useApp();
   const navigate = useNavigate();
 
   const [customerSearch, setCustomerSearch] = useState('');
@@ -39,9 +39,29 @@ export default function NewInvoice() {
   ).slice(0, 8);
 
   // E105: الأصناف الموقوفة مايظهرش في فواتير جديدة (تاريخها بيفضل زي ما هو)
-  const productsFiltered = activeProducts(data.products).filter(p =>
-    p.name.includes(productSearch) || p.company.includes(productSearch)
-  ).slice(0, 8);
+  const productsFiltered = searchProducts(data.products, productSearch);
+  const [pendingQuickAdd, setPendingQuickAdd] = useState('');
+  useEffect(() => {
+    if (!pendingQuickAdd) return;
+    const created = data.products.find(p => p.name.trim() === pendingQuickAdd);
+    if (created) {
+      setSelectedProductId(created.id);
+      setProductSearch(created.name);
+      setShowProductList(false);
+      setPendingQuickAdd('');
+    }
+  }, [data.products, pendingQuickAdd]);
+  const quickAddProduct = () => {
+    const name = productSearch.trim();
+    if (!name) return;
+    if (!(unitPrice > 0)) { appAlert('أدخل سعر البيع أولاً'); return; }
+    const saved = addProduct({
+      name, activeIngredient: '', company: '', minStock: 0, tradeName: '',
+      concentration: '', unit: 'عبوة', purchasePrice: 0, salePrice: unitPrice,
+      category: 'insecticide' as const, notes: ''
+    } as any);
+    if (saved) setPendingQuickAdd(name);
+  };
 
   const subtotal = items.reduce((s, i) => s + i.total, 0);
   const total = Math.max(0, subtotal - discount);
@@ -203,7 +223,7 @@ export default function NewInvoice() {
               value={productSearch}
               onChange={e => { setProductSearch(e.target.value); setSelectedProductId(''); setShowProductList(true); }}
               onFocus={() => setShowProductList(true)}
-              placeholder="ابحث عن اسم الصنف..."
+              placeholder="اكتب أول حرف من اسم الصنف..."
               className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary text-sm"
             />
             {showProductList && productSearch && !selectedProductId && productsFiltered.length > 0 && (
@@ -211,10 +231,16 @@ export default function NewInvoice() {
                 {productsFiltered.map(p => (
                   <button key={p.id} type="button" onMouseDown={e => { e.preventDefault(); pickProduct(p.id, p.name, p.salePrice); }}
                     className="w-full text-right px-4 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm">
-                    {p.name} — مخزون: {p.currentStock}
+                    {p.name} — {formatCurrency(p.salePrice)} — مخزون: {p.currentStock}
                   </button>
                 ))}
               </div>
+            )}
+            {showProductList && productSearch.trim() && !selectedProductId && productsFiltered.length === 0 && (
+              <button type="button" data-testid="invoice-quick-add-product" onMouseDown={e => { e.preventDefault(); quickAddProduct(); }}
+                className="absolute z-20 mt-1 w-full text-right px-4 py-2.5 bg-surface border border-slate-200 dark:border-slate-600 rounded-xl shadow-lg text-sm font-bold text-secondary">
+                + إضافة «{productSearch.trim()}» صنفًا جديدًا بسعر البيع المدخل
+              </button>
             )}
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">

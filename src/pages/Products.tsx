@@ -28,6 +28,14 @@ export default function Products() {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [form, setForm] = useState(emptyForm);
+  const [quickName, setQuickName] = useState('');
+  const [quickPrice, setQuickPrice] = useState(0);
+  const quickAdd = () => {
+    if (!quickName.trim()) { appAlert('أدخل اسم الصنف'); return; }
+    if (!(quickPrice > 0)) { appAlert('أدخل سعر البيع'); return; }
+    const saved = addProduct({ ...emptyForm, name: quickName.trim(), salePrice: quickPrice });
+    if (saved) { setQuickName(''); setQuickPrice(0); }
+  };
 
   const filtered = data.products.filter(p =>
     p.name.includes(search) || p.activeIngredient.includes(search) || p.company.includes(search)
@@ -98,6 +106,18 @@ export default function Products() {
         </div>
         <button onClick={openAdd} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Plus className="w-4 h-4" /> إضافة صنف
+        </button>
+      </div>
+
+      <div className="flex flex-wrap gap-2 items-center bg-surface border border-slate-200 dark:border-slate-700 rounded-2xl p-3">
+        <input data-testid="quick-product-name" value={quickName} onChange={e => setQuickName(e.target.value)}
+          placeholder="اسم الصنف" className="flex-1 min-w-40 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary text-sm" />
+        <NumberInput data-testid="quick-product-price" min={0.01} step={0.01} value={quickPrice}
+          onChange={(v: number) => setQuickPrice(v)} placeholder="سعر البيع"
+          className="w-36 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary text-sm" />
+        <button type="button" data-testid="quick-product-save" onClick={quickAdd}
+          className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
+          <Plus className="w-4 h-4" /> حفظ
         </button>
       </div>
 

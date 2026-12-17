@@ -251,6 +251,15 @@ export interface CompanySettings {
   lastMobileBackupDate?: string;
 }
 
+export interface Expense {
+  id: string;
+  category: string;
+  amount: number;
+  date: string;
+  note: string;
+  createdAt: string;
+}
+
 export interface LicenseInfo {
   activated: boolean;
   type: 'trial' | 'permanent' | 'yearly';

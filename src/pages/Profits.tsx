@@ -6,6 +6,7 @@ import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate } from '../lib/utils';
 import { summarizeCost } from '../lib/costs';
 import { computeProfit, profitValueLabel } from '../lib/profit';
+import { totalExpenses, applyExpensesToProfit } from '../lib/expenses';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { hashPassword, verifyPassword, isDefaultPassword } from '../lib/password';
 
@@ -98,7 +99,9 @@ export default function Profits() {
 
   const filteredReturns = activeReturns(data.returns).filter(r => (!fromDate || r.date >= fromDate) && (!toDate || r.date <= toDate));
   // مصدر واحد لكل أرقام الربح — نفس الدالة اللي المساعد وصفحة التقارير بيستخدموها
-  const profit = computeProfit(filteredInvoices, filteredReturns, data.products);
+  const expensesTotal = totalExpenses(data.expenses, fromDate || undefined, toDate || undefined);
+  const profit = applyExpensesToProfit(
+    computeProfit(filteredInvoices, filteredReturns, data.products), expensesTotal);
   const sales = profit.sales;
   const cost = profit.cost;
   const discounts = filteredInvoices.reduce((s, i) => s + (i.discount || 0), 0);
@@ -185,6 +188,7 @@ export default function Profits() {
           { label: 'الخصومات', value: formatCurrency(discounts), color: 'text-slate-600 dark:text-slate-300' },
           { label: 'قيمة المرتجعات', value: formatCurrency(returnsTotal), color: 'text-red-500 dark:text-red-400' },
           { label: 'تكلفة المرتجعات (معكوسة)', value: returnsCost > 0 ? `${formatCurrency(returnsCost)} (المعروف)` : 'غير معروف', color: 'text-blue-600 dark:text-blue-400' },
+          { label: 'المصروفات', value: formatCurrency(expensesTotal), color: 'text-red-500 dark:text-red-400' },
           { label: 'صافي الربح', value: profitLabel, color: netProfit >= 0 ? 'text-secondary' : 'text-red-500 dark:text-red-400' }
         ].map((c, i) => (
           <div key={i} className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700">

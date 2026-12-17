@@ -51,19 +51,19 @@ assert.strictEqual(await au.runDailyUpdateCheck(1, new Date(t0.getTime() + 48 * 
 au.setAutoUpdateCheckEnabled(true);
 assert.strictEqual(au.autoUpdateCheckEnabled(), true);
 
-// بيان خصوصية صريح + صفر معرّفات في الطلبات
-assert.ok(au.UPDATE_PRIVACY_NOTICE.includes('IP') && au.UPDATE_PRIVACY_NOTICE.includes('User-Agent'),
-  'البيان بيسمّي IP وUser-Agent صراحة');
-assert.ok(au.UPDATE_PRIVACY_NOTICE.includes('ما فيهوش أي معرّف'), 'البيان بيقول صفر معرّفات');
+// قرار مالك 2026-12-17: لا شرح داخل البرنامج — البيان الطويل اتشال من
+// الإعدادات، وسلوك الخصوصية نفسه (صفر معرّفات/فاصل/إيقاف) كما هو بالحرف.
+assert.strictEqual(au.UPDATE_PRIVACY_NOTICE, undefined, 'مفيش بيان شرح في الكود');
 const src = read('src/lib/appUpdate.ts');
 const fetches = src.match(/fetch\([^)]*\)/g) || [];
 assert.ok(fetches.length >= 3 && fetches.every((f: string) => f.includes("credentials: 'omit'") && f.includes("referrerPolicy: 'no-referrer'")),
   'كل طلبات التحديث بلا cookies ولا referrer');
 assert.ok(!/fetch\([^)]*\b(machineId|deviceId|licenseCode|shopName)\b/i.test(src), 'مفيش معرّف محل/جهاز في أي طلب');
 const settings = read('src/pages/Settings.tsx');
-assert.ok(settings.includes('update-privacy-notice') && settings.includes('auto-update-check-toggle'),
-  'البيان والمفتاح في الإعدادات قدام المالك');
+assert.ok(!settings.includes('update-privacy-notice') && settings.includes('auto-update-check-toggle')
+  && settings.includes('التحديث التلقائي'),
+  'الإعدادات: «التحديث التلقائي» وزر تفعيل/إيقاف فقط، بلا شرح');
 const app = read('src/App.tsx');
 assert.ok(!app.includes('run(true)') && app.includes('run(false)'), 'حدث online ما بيفرضش فحصًا فوريًا');
 
-console.log('PASS E982: force محجوب بالـbackoff والفاصل الأدنى + طلبات صفر معرّفات + بيان خصوصية IP/UA + إيقاف تلقائي بقرار مالك');
+console.log('PASS E982: force محجوب بالـbackoff والفاصل الأدنى + طلبات صفر معرّفات + لا شرح في الإعدادات + إيقاف تلقائي بقرار مالك');

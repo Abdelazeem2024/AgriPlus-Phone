@@ -1,7 +1,7 @@
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard, Users, UserCheck, Package, FileText, Sparkles,
-  BarChart3, Lock, Settings, Leaf, RotateCcw, Wallet, PackagePlus, X
+  BarChart3, Lock, Settings, Leaf, RotateCcw, Wallet, PackagePlus, X, ReceiptText
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 // E205: رقم الإصدار من package.json — الثابت «1.7.6» في الشريط كان بيفضل قديم بعد كل إصدار
@@ -13,6 +13,7 @@ const links = [
   { to: '/customers', icon: Users, label: 'العملاء' },
   { to: '/invoices', icon: FileText, label: 'فواتير البيع' },
   { to: '/collections', icon: Wallet, label: 'التحصيلات' },
+  { to: '/expenses', icon: ReceiptText, label: 'المصروفات' },
   { to: '/customer-returns', icon: RotateCcw, label: 'مرتجعات العملاء' },
   { to: '/representatives', icon: UserCheck, label: 'إدارة المندوبين' },
   { to: '/stock-receipts', icon: PackagePlus, label: 'فواتير الشراء' },

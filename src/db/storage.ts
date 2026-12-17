@@ -1,7 +1,7 @@
 import type {
   Customer, Representative, Product, Invoice, Collection, Return,
   StockReceipt, Payment, StockMovement, RepresentativeReturn,
-  CompanySettings, LicenseInfo, AuditLog, InventoryLayer, OpeningStockDoc
+  CompanySettings, LicenseInfo, AuditLog, InventoryLayer, OpeningStockDoc, Expense
 } from '../types';
 import { decideSave, SAVE_REFUSED_MESSAGE } from '../lib/saveBaseline';
 import { generateId, normalizeDateStr } from '../lib/utils';
@@ -103,6 +103,7 @@ export interface AppData {
   inventoryLayers: InventoryLayer[];
   representativeReturns: RepresentativeReturn[];
   payments: Payment[];
+  expenses?: Expense[];
   stockMovements: StockMovement[];
   settings: CompanySettings;
   license: LicenseInfo;
@@ -141,6 +142,7 @@ export function getDefaultData(): AppData {
     inventoryLayers: [],
     representativeReturns: [],
     payments: [],
+    expenses: [],
     stockMovements: [],
     settings: { ...defaultSettings },
     license: { ...defaultLicense },
@@ -824,6 +826,34 @@ function normalizeLegacyDates(d: AppData): AppData {
   return out;
 }
 
+/**
+ * E986 (محاكاة عكسية): بيانات محلية تالفة/معدّلة من برّه كانت بتوصل
+ * للشاشات زي ما هي — رصيد افتتاحي Infinity (من 1e999 في JSON) يسمّم كل
+ * الأرصدة بـNaN، وعميل/صنف/مندوب بلا اسم يظهر بلا هوية. هنا: أي رقم
+ * غير منتهٍ يبقى صفرًا (لا تخمين لقيمة)، والاسم الفارغ ياخد اسمًا
+ * وصفيًا ظاهرًا بدل حذف السجل بصمت — السجل يفضل والموظف يسمّيه.
+ */
+function sanitizeLoadedData(data: AppData): AppData {
+  const walk = (x: any, depth: number): any => {
+    if (depth > 10 || x === null || x === undefined) return x;
+    if (typeof x === 'number') return Number.isFinite(x) ? x : 0;
+    if (Array.isArray(x)) return x.map(v => walk(v, depth + 1));
+    if (typeof x === 'object') {
+      const out: any = {};
+      for (const [k, v] of Object.entries(x)) out[k] = walk(v, depth + 1);
+      return out;
+    }
+    return x;
+  };
+  const clean: AppData = walk(data, 0);
+  const nameOr = (rows: any, fallback: string) => (Array.isArray(rows) ? rows : []).map((r: any) =>
+    r && typeof r === 'object' && !String(r.name ?? '').trim() ? { ...r, name: fallback } : r);
+  clean.customers = nameOr(clean.customers, 'عميل بدون اسم');
+  clean.products = nameOr(clean.products, 'صنف بدون اسم');
+  clean.representatives = nameOr(clean.representatives, 'مندوب بدون اسم');
+  return clean;
+}
+
 export function normalizeData(
   d: any,
   options?: { surfaceInvalidDates?: boolean }
@@ -842,6 +872,7 @@ export function normalizeData(
     })),
     inventoryLayers: d?.inventoryLayers || [],
     representativeReturns: d?.representativeReturns || [],
+    expenses: Array.isArray(d?.expenses) ? d.expenses : [],
     stockMovements: d?.stockMovements || [],
     settings: { ...defaultSettings, ...(d?.settings || {}) },
     license: { ...defaultLicense, ...(d?.license || {}) },
@@ -858,7 +889,7 @@ export function normalizeData(
   // لنفس العميل (الشاشة غير الخام). الترحيل هنا في المسار المشترك لكل التحميلات.
   // R21c: تزامن المتبقي عند التحميل كمان، عشان ملف قديم ما يفضلش شايل رقم قديم
   // لحد أول حفظة (كان الأثر صفر لأن مفيش شاشة بتقراه، لكن مصدر واحد أنضف).
-  const out = syncInvoiceRemaining(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged))));
+  const out = sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged)))));
   // U-042: التاريخ المستحيل بيبقى زي ما هو (مفيش تخمين) بس لازم يوصل
   // للمستخدم على كل مسار تحميل — تقرير المرآة بيتعرض من loadData، وتقرير
   // القاعدة كان بيضيع لأن لافتة التواريخ بتتاخد قبل loadDataAsync. هنا
@@ -2401,7 +2432,7 @@ export async function importFromJSON(json: string, options?: { allowEmpty?: bool
     const IMPORT_SECTIONS = [
       'customers', 'representatives', 'products', 'invoices', 'collections', 'returns',
       'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
-      'openingStockDocs', 'inventoryLayers', 'auditLogs'
+      'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses'
     ] as const;
     const keptSections: string[] = [];
     for (const key of IMPORT_SECTIONS) {

@@ -201,6 +201,26 @@ export function validateImportData(input: any): ImportProblem[] {
       ['returns', 'مرتجع'], ['stockReceipts', 'استلام'], ['payments', 'دفعة'], ['representatives', 'مندوب'],
       ['inventoryLayers', 'طبقة مخزون']
     ];
+    // E986 (محاكاة عكسية): أقسام كانت بره فحص التكرار — معرّف مكرر في
+    // المصروفات/مرتجعات المندوبين/حركات المخزون/أول المدة/سجل التدقيق كان
+    // بيعدّي الاستيراد بصمت. هنا التكرار بس هو المشكلة؛ غياب المعرّف في
+    // ملف قديم مقبول (لا نكسر استرجاع نسخ قديمة بلا معرّفات في السجل).
+    const DUP_ONLY_LISTS: Array<[string, string]> = [
+      ['expenses', 'مصروف'], ['representativeReturns', 'مرتجع مندوب'],
+      ['stockMovements', 'حركة مخزون'], ['openingStockDocs', 'مستند أول مدة'],
+      ['auditLogs', 'سجل تدقيق']
+    ];
+    for (const [key, label] of DUP_ONLY_LISTS) {
+      const rows = Array.isArray((d as any)[key]) ? (d as any)[key] : [];
+      const seen = new Set<string>();
+      rows.forEach((row: any, i: number) => {
+        const id = row?.id == null ? '' : String(row.id);
+        if (!id) return;
+        if (seen.has(id)) {
+          problems.push({ path: `${key}[${i}]`, message: `${label} بمعرّف مكرر «${id}»` });
+        } else seen.add(id);
+      });
+    }
     for (const [key, label] of ID_LISTS) {
       const rows = Array.isArray((d as any)[key]) ? (d as any)[key] : [];
       const seen = new Map<string, number>();
@@ -357,6 +377,19 @@ export function validateImportData(input: any): ImportProblem[] {
     }
   });
 
+  (d.expenses || []).forEach((e: any, i: number) => {
+    const path = `expenses[${i}]`;
+    const label = rowName(e, i, 'مصروف');
+    needDate(problems, e, path, label);
+    needNumber(problems, e, path, 'amount', `${label}: المبلغ`);
+    if (e && isNumericLike(e.amount) && Number(e.amount) <= 0) {
+      problems.push({ path: `${path}.amount`, message: `${label}: المبلغ يجب أن يكون أكبر من صفر` });
+    }
+    if (!String(e?.category ?? '').trim()) {
+      problems.push({ path: `${path}.category`, message: `${label}: التصنيف فارغ` });
+    }
+  });
+
   // D-06g: حركة مخزون على صنف مش موجود — الحركة بتعدّل رصيد صنف مالوش وجود
   const MOVEMENT_TYPES = new Set(['in', 'out', 'return_in', 'return_out', 'adjust', 'opening', 'opening_adjust']);
   (d.stockMovements || []).forEach((m: any, i: number) => {
@@ -468,7 +501,7 @@ export function validateImportData(input: any): ImportProblem[] {
   // والقاعدة الاتنين، وبيتخزن كصف فاضي وسط البيانات — نفس الكذبة بحجم أصغر.
   for (const section of ['customers', 'products', 'invoices', 'returns', 'collections',
     'payments', 'stockReceipts', 'representativeReturns', 'stockMovements', 'inventoryLayers', 'auditLogs',
-    'openingStockDocs']) {
+    'openingStockDocs', 'expenses']) {
     (d[section] || []).forEach((row: any, i: number) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) {
         problems.push({ path: `${section}[${i}]`, message: `${section}: سطر رقم ${i + 1} فاضي (مش كائن بيانات)` });
@@ -561,8 +594,21 @@ export function validateImportData(input: any): ImportProblem[] {
     problems.push({ path: 'settings.logo', message: 'شعار المحل في الملف مش صورة نصية (data URL)' });
   }
 
+  (d.representatives || []).forEach((r: any, i: number) => {
+    if (!r || typeof r !== 'object') return;
+    // E986: مندوب بلا اسم كان بيعدّي الاستيراد (العميل بس كان مفحوصًا)
+    if (!String(r.name ?? '').trim()) {
+      problems.push({ path: `representatives[${i}].name`, message: `مندوب رقم ${i + 1}: بلا اسم` });
+    }
+  });
+
   (d.products || []).forEach((p: any, i: number) => {
     const path = `products[${i}]`;
+    // E986 (محاكاة عكسية): صنف بلا اسم كان بيعدّي الاستيراد بصمت فيظهر
+    // في الفواتير والمخزون بلا هوية — زي العميل بلا اسم بالظبط.
+    if (p && typeof p === 'object' && !String(p.name ?? '').trim()) {
+      problems.push({ path: `${path}.name`, message: `صنف رقم ${i + 1}: بلا اسم` });
+    }
     // الاسم أنفع من المعرّف في رسالة الخطأ — صاحب المتجر بيدوّر على الصنف باسمه
     const label = p?.name ? `صنف «${p.name}»` : rowName(p, i, 'صنف');
     for (const f of ['purchasePrice', 'salePrice', 'currentStock', 'minStock']) needNumber(problems, p, path, f, `${label}: ${f}`);
@@ -616,6 +662,7 @@ const MONEY_FIELDS: Record<string, string[]> = {
   returns: ['total', 'totalCost', 'refundAmount'],
   collections: ['amount'],
   payments: ['amount'],
+  expenses: ['amount'],
   stockReceipts: ['totalValue', 'paidAmount', 'costUnknownQty', 'overpaidGap'],
   representativeReturns: ['totalValue', 'totalCost'],
   customers: ['openingBalance'],

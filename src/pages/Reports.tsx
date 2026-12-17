@@ -1,8 +1,9 @@
 import React from 'react';
 import { activeReturns } from '../lib/returns';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useApp } from '../store/AppContext';
 import { computeProfit, profitValueLabel } from '../lib/profit';
+import { totalExpenses, applyExpensesToProfit } from '../lib/expenses';
 import { movementsForExport } from '../lib/movements';
 import { formatCurrency, formatDate, localDateString } from '../lib/utils';
 import { Download, FileSpreadsheet, FileText } from 'lucide-react';
@@ -64,11 +65,13 @@ export default function Reports() {
   // useMemo مهم هنا فعلياً: totalCost تحديداً تحتوي reduce متداخلاً داخل
   // reduce آخر (فواتير × بنود كل فاتورة) — عملية مكلفة تكبر مع تراكم سنوات
   // من البيانات، ولا داعي لإعادة حسابها إلا عند تغيّر البيانات فعلياً
-  const { totalSales, totalCollections, totalReturns, netProfit, unknownCostItems, profitLabel } = useMemo(() => {
+  const { totalSales, totalCollections, totalReturns, netProfit, unknownCostItems, expensesTotal, profitLabel } = useMemo(() => {
     const totalSales = data.invoices.reduce((s, i) => s + i.total, 0);
     const totalCollections = data.collections.reduce((s, c) => s + c.amount, 0);
     const totalReturns = activeReturns(data.returns).reduce((s, r) => s + r.total, 0);
-    const profit = computeProfit(data.invoices, activeReturns(data.returns), data.products);
+    const expensesTotal = totalExpenses(data.expenses);
+    const profit = applyExpensesToProfit(
+      computeProfit(data.invoices, activeReturns(data.returns), data.products), expensesTotal);
     return {
       totalSales,
       totalCollections,
@@ -76,9 +79,10 @@ export default function Reports() {
       netProfit: profit.netProfit,
       unknownCostItems: profit.unknownItems,
       // R31: نفس دالة العرض بتاعة صفحة الأرباح — شاشة تانية، نفس الكلام
+      expensesTotal,
       profitLabel: profitValueLabel(profit, formatCurrency)
     };
-  }, [data.invoices, data.collections, data.returns, data.products]);
+  }, [data.invoices, data.collections, data.returns, data.products, data.expenses]);
 
   const handleExportJSON = async () => {
     // PH-24/S2: مسار واحد للهاتف والكمبيوتر. E974: إلغاء المشاركة مش فشل،
@@ -182,6 +186,7 @@ export default function Reports() {
           { label: 'إجمالي المبيعات', value: formatCurrency(totalSales) },
           { label: 'إجمالي التحصيلات', value: formatCurrency(totalCollections) },
           { label: 'قيمة المرتجعات', value: formatCurrency(totalReturns) },
+          { label: 'إجمالي المصروفات', value: formatCurrency(expensesTotal) },
           { label: 'صافي الربح', value: profitLabel }
         ].map((c, i) => (
           <div key={i} className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700">
@@ -190,6 +195,10 @@ export default function Reports() {
           </div>
         ))}
       </div>
+
+
+      <ExpensesPeriodReport data={data} exportExcel={exportExcel} exportPdf={exportPdf}
+        companyName={companyName} companyPhone={companyPhone} companyLogo={companyLogo} />
 
       {unknownCostItems > 0 && (
         <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 text-sm text-amber-800 dark:text-amber-200">
@@ -258,6 +267,49 @@ export default function Reports() {
         </table>
         </div>
         {data.invoices.length === 0 && <p className="text-center text-slate-400 py-6">لا توجد بيانات</p>}
+      </div>
+    </div>
+  );
+}
+
+
+function ExpensesPeriodReport({ data, exportExcel, exportPdf, companyName, companyPhone, companyLogo }: any) {
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const rows = (data.expenses || [])
+    .filter((e: any) => (!from || e.date >= from) && (!to || e.date <= to))
+    .sort((a: any, b: any) => String(a.date).localeCompare(String(b.date)));
+  const total = totalExpenses(rows);
+  const tableRows = rows.map((e: any) => [e.date, e.category, e.amount, e.note || '']);
+  const inputCls = 'px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-sm outline-none';
+  return (
+    <div className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700 space-y-3">
+      <h3 className="font-bold">المصروفات</h3>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="space-y-1">
+          <span className="text-xs font-bold block">من</span>
+          <input data-testid="expenses-report-from" type="date" value={from}
+            onChange={e => setFrom(e.target.value)} className={inputCls} />
+        </label>
+        <label className="space-y-1">
+          <span className="text-xs font-bold block">إلى</span>
+          <input data-testid="expenses-report-to" type="date" value={to}
+            onChange={e => setTo(e.target.value)} className={inputCls} />
+        </label>
+        <p className="text-sm font-extrabold pb-2">الإجمالي: {formatCurrency(total)}</p>
+        <button type="button" onClick={() => exportExcel(
+          [['التاريخ', 'التصنيف', 'المبلغ', 'ملاحظة'], ...tableRows, ['', 'الإجمالي', total, '']],
+          'المصروفات', `expenses-${localDateString()}.xlsx`)}
+          className="flex items-center gap-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 px-4 py-2 rounded-xl text-sm">
+          <FileSpreadsheet className="w-4 h-4" /> Excel
+        </button>
+        <button type="button" onClick={() => exportPdf(
+          'تقرير المصروفات', ['التاريخ', 'التصنيف', 'المبلغ', 'ملاحظة'],
+          [...tableRows, ['', 'الإجمالي', total, '']],
+          `expenses-${localDateString()}.pdf`, companyName, companyPhone, companyLogo)}
+          className="flex items-center gap-1 bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300 px-4 py-2 rounded-xl text-sm">
+          PDF
+        </button>
       </div>
     </div>
   );

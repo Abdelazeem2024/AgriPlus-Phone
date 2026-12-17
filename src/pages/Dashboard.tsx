@@ -1,11 +1,12 @@
 import React from 'react';
 import { activeReturns } from '../lib/returns';
 import { useMemo } from 'react';
-import { Users, UserCheck, Package, TrendingUp, Wallet, RotateCcw, AlertTriangle, FileText, Sparkles, ArrowLeft } from 'lucide-react';
+import { Users, UserCheck, Package, TrendingUp, Wallet, RotateCcw, AlertTriangle, FileText, Sparkles, ArrowLeft, ReceiptText } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate } from '../lib/utils';
 import { Link } from 'react-router-dom';
 import { valuationSummary, negativeStockLabel } from '../lib/stockValue';
+import { totalExpenses } from '../lib/expenses';
 
 export default function Dashboard() {
   const { data } = useApp();
@@ -14,18 +15,19 @@ export default function Dashboard() {
   // وتُرتَّب مصفوفة الفواتير بأكملها (قد تصل لآلاف السجلات مع تراكم سنوات
   // من الاستخدام) في كل مرة تُعاد فيها رسمة الصفحة، فقط لعرض 5 عناصر —
   // الآن يُعاد الحساب فقط عند تغيّر البيانات الفعلية
-  const { totalSales, totalCollections, totalReturns, lowStock, recentInvoices, stockValue } = useMemo(() => {
+  const { totalSales, totalCollections, totalReturns, totalExpensesAll, lowStock, recentInvoices, stockValue } = useMemo(() => {
     return {
       totalSales: data.invoices.reduce((s, i) => s + i.total, 0),
       totalCollections: data.collections.reduce((s, c) => s + c.amount, 0),
       totalReturns: activeReturns(data.returns).reduce((s, r) => s + r.total, 0),
+      totalExpensesAll: totalExpenses(data.expenses),
       lowStock: data.products.filter(p => p.currentStock <= p.minStock),
       recentInvoices: [...data.invoices].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5),
       // قيمة المخزون من طبقات التكلفة: اللي تكلفته مش معروفة بيتقال عدده،
       // وما بيتحسبش صفر — الكمية موجودة والقيمة مجهولة، والاتنين مختلفين
       stockValue: valuationSummary(data.products, data.inventoryLayers)
     };
-  }, [data.invoices, data.collections, data.returns, data.products, data.inventoryLayers]);
+  }, [data.invoices, data.collections, data.returns, data.products, data.inventoryLayers, data.expenses]);
 
   const cards = [
     { label: 'العملاء', value: data.customers.length, icon: Users, color: 'bg-blue-500' },
@@ -34,6 +36,7 @@ export default function Dashboard() {
     { label: 'إجمالي المبيعات', value: formatCurrency(totalSales), icon: TrendingUp, color: 'bg-green-600' },
     { label: 'إجمالي التحصيلات', value: formatCurrency(totalCollections), icon: Wallet, color: 'bg-teal-500' },
     { label: 'إجمالي المرتجعات', value: formatCurrency(totalReturns), icon: RotateCcw, color: 'bg-orange-500' },
+    { label: 'إجمالي المصروفات', value: formatCurrency(totalExpensesAll), icon: ReceiptText, color: 'bg-rose-500' },
     {
       label: 'قيمة المخزون (المعروفة)',
       value: formatCurrency(stockValue.value),

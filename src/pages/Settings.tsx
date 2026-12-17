@@ -12,7 +12,7 @@ import { saveFileOnDevice } from '../lib/saveFile';
 import { sanitizeExportFilename } from '../lib/shareIo';
 import { getMobileDeviceId } from '../lib/mobileDeviceId';
 import { hashPin, isValidPin, describePinProblem, verifyPin, writeLockMarker } from '../lib/appLock';
-import { UPDATE_PRIVACY_NOTICE, autoUpdateCheckEnabled, setAutoUpdateCheckEnabled } from '../lib/appUpdate';
+import { autoUpdateCheckEnabled, setAutoUpdateCheckEnabled } from '../lib/appUpdate';
 import { listUnknownCostIssues } from '../lib/unknownCostFix';
 import { writePreUpdateBackup, listUpdateBackupFiles, readUpdateBackupFile, deleteUpdateBackupFile, type UpdateBackupFileInfo } from '../lib/updateSafety';
 import { FilePicker } from '@capawesome/capacitor-file-picker';
@@ -444,12 +444,9 @@ export default function Settings() {
 
       {/* مدخل التحديث: تنزيل + تحقق أوتوماتيك، والتثبيت بموافقة النظام */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 space-y-2">
-        <p className="text-sm font-bold">تحديث البرنامج</p>
-        {/* U-081: بيان خصوصية صريح — إيه اللي بيصل GitHub بالظبط */}
-        <p data-testid="update-privacy-notice" className="text-xs text-slate-500 dark:text-slate-400">{UPDATE_PRIVACY_NOTICE}</p>
         {isCapacitorNative() && (
           <label className="flex items-center justify-between gap-3 cursor-pointer">
-            <span className="text-sm font-medium">فحص التحديث التلقائي (مرة يوميًا)</span>
+            <span className="text-sm font-medium">التحديث التلقائي</span>
             <input
               type="checkbox"
               data-testid="auto-update-check-toggle"
@@ -458,9 +455,6 @@ export default function Settings() {
               className="w-5 h-5 accent-secondary shrink-0"
             />
           </label>
-        )}
-        {!isCapacitorNative() && (
-          <p className="text-xs text-slate-500">تحديث الهاتف من هنا على نسخة الهاتف بس — نسخة الكمبيوتر ليها قناة تحديث منفصلة.</p>
         )}
         {/* U-039: ملفات ما قبل التحديث في مجلد التطبيق (Directory.Data) —
             كانت بتتراكم بلا سرد ولا استرجاع، ولو التخزين المحلي اتمسح بقت

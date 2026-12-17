@@ -9,6 +9,7 @@ import { activeReturns } from './returns';
  */
 import type { AppData } from '../db/storage';
 import { computeProfit, profitValueLabel } from './profit';
+import { totalExpenses, applyExpensesToProfit } from './expenses';
 import { localDateString } from './utils';
 import { customerBalance, customerLedger, belongsToCustomer, isAmbiguousOrphan } from './statement';
 import { repBalance } from './repBalance';
@@ -138,7 +139,7 @@ function extractDateRange(text: string): { from: string; to: string; label: stri
 
 export type IntentType =
   | 'profit_summary' | 'customer_debt' | 'customers_with_debt' | 'sales_summary'
-  | 'collections_summary' | 'low_stock' | 'top_customers' | 'product_stock' | 'unknown';
+  | 'collections_summary' | 'low_stock' | 'top_customers' | 'product_stock' | 'greeting' | 'unknown';
 
 interface IntentPattern { type: IntentType; keywords: string[][]; }
 
@@ -176,6 +177,35 @@ export function matchIntent(text: string): { intent: IntentType; personQuery?: s
   }
 
   return { intent: 'unknown' };
+}
+
+
+/** رد التحية بصفة عامة — لا يتدخل أبداً لو السؤال فيه نية حسابية. */
+export function greetingReply(rawText: string): string | null {
+  const n = normalizeArabic(rawText).replace(/[؟?!.,،؛:«»"']/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!n) return null;
+  const words = n.split(' ');
+  const has = (...phrases: string[]) => phrases.some(ph => {
+    const np = normalizeArabic(ph);
+    return n === np || n.startsWith(np + ' ') || n.endsWith(' ' + np);
+  });
+  if (has('السلام عليكم ورحمه الله وبركاته','السلام عليكم','سلام عليكم','السلام عليك'))
+    return 'وعليكم السلام ورحمة الله وبركاته، أهلاً بيك. اسألني عن أرباحك أو مبيعاتك أو مخزونك.';
+  if (has('صباح الخير','صباح النور','صباح الفل','صباح الورد','صباحك'))
+    return 'صباح النور، أهلاً بيك. تحب تعرف إيه عن المحل النهاردة؟';
+  if (has('مساء الخير','مساء النور','مساء الفل','مساء الورد','مساءك'))
+    return 'مساء النور، أهلاً بيك. تحب تعرف إيه عن المحل النهاردة؟';
+  if (has('اخبارك ايه','اخبارك','عامل ايه','عامله ايه','ازيك','ازيكم','كيف حالك','كيفك','شلونك','ايه الاخبار','اخبار الدنيا'))
+    return 'الحمد لله تمام، شكراً لسؤالك. اسألني عن أي حاجة في بيانات المحل.';
+  if (has('اهلا وسهلا','اهلا بيك','اهلا','مرحبا','هلا','هاي','هالو','hello','hi','hey','تحياتي','يومك سعيد','نهارك سعيد','ليله سعيده'))
+    return 'أهلاً بيك. اسألني عن أرباحك أو مبيعاتك أو مخزونك.';
+  if (has('شكرا','شكرا ليك','متشكر','تسلم','جزاك الله خيرا','بارك الله فيك'))
+    return 'العفو، في خدمتك دايماً.';
+  if (has('مع السلامه','الى اللقاء','باي','تصبح على خير'))
+    return 'مع السلامة، يومك سعيد.';
+  if (words.length <= 3 && has('سلام','تحيه','صباح','مساء'))
+    return 'أهلاً بيك. اسألني عن أي حاجة في بيانات المحل.';
+  return null;
 }
 
 export interface AIResult {
@@ -216,6 +246,10 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
   }
 
   const { intent, personQuery } = matchIntent(text);
+  if (intent === 'unknown') {
+    const greet = greetingReply(text);
+    if (greet) return { understood: true, intent: 'greeting', title: greet };
+  }
   const dateRange = extractDateRange(text);
 
   // أي سؤال عن فترة لازم يكون فيها فترة مفهومة — ممنوع نرد بإجمالي كل
@@ -234,7 +268,9 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       const invoices = dateRange ? data.invoices.filter(i => i.date >= dateRange.from && i.date <= dateRange.to) : data.invoices;
       const returns = dateRange ? activeReturns(data.returns).filter(r => r.date >= dateRange.from && r.date <= dateRange.to) : activeReturns(data.returns);
       // نفس دالة صفحة الأرباح بالضبط — رقم واحد للمحل في كل مكان
-      const profit = computeProfit(invoices, returns, data.products);
+      const expensesTotal = totalExpenses((data as any).expenses,
+        dateRange?.from, dateRange?.to);
+      const profit = applyExpensesToProfit(computeProfit(invoices, returns, data.products), expensesTotal);
       const { sales, cost, returnsTotal, returnsCost, netProfit } = profit;
       const unknownItems = profit.unknownItems;
       const costKnown = profit.known;
@@ -251,6 +287,7 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
           { label: 'المبيعات', value: money(sales) },
           { label: 'التكلفة', value: cost > 0 ? `${money(cost)} (المعروف)` : 'غير معروف' },
           { label: 'المرتجعات', value: money(returnsTotal), tone: 'bad' },
+          { label: 'المصروفات', value: money(expensesTotal), tone: 'bad' },
           { label: 'صافي الربح', value: profitValueLabel(profit, money), tone: costKnown ? (netProfit >= 0 ? 'good' : 'bad') : 'neutral' }
         ]
       };

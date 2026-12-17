@@ -21,6 +21,7 @@ import EditInvoice from './pages/EditInvoice';
 import RepPayments from './pages/RepPayments';
 import StockReceipts from './pages/StockReceipts';
 import Collections from './pages/Collections';
+import Expenses from './pages/Expenses';
 import RepresentativeReturns from './pages/RepresentativeReturns';
 import RepresentativeStatement from './pages/RepresentativeStatement';
 // المساعد بيتحمّل عند الطلب: مش جزء من باندل فتح التطبيق (E175)
@@ -205,6 +206,7 @@ function AppRoutes() {
           <Route path="/stock-receipts" element={<StockReceipts />} />
           <Route path="/opening-stock" element={<OpeningStock />} />
           <Route path="/collections" element={<Collections />} />
+          <Route path="/expenses" element={<Expenses />} />
           <Route path="/customers/:id/statement" element={<CustomerStatement />} />
           <Route path="/representative-returns" element={<RepresentativeReturns />} />
           <Route path="/representatives/:id/statement" element={<RepresentativeStatement />} />
