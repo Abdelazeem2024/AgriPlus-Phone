@@ -111,7 +111,8 @@ for (const [name, text] of [['التقارير', await screenText(Reports, false
     /\bnetProfit\s*:\s*profit\.netProfit\b/,           // حقل في كائن ناتج الحساب
     /\bnetProfit\b\s*(>=|<=|>|<)\s*0/,                  // مقارنة إشارة (لون/توجّه)
     /profitValueLabel\(/,                                  // تمرير للدالة الواحدة
-    /\bnetProfit\b\s*===?\s*0/
+    /\bnetProfit\b\s*===?\s*0/,
+    /^\s*netProfit:\s*round2\(profit\.netProfit\s*-\s*total\),?\s*$/ // حساب خصم المصروفات في lib/expenses.ts — مش عرض
   ];
   // (أ) أنماط ممنوعة في الملف كله: أي طباعة/نص/خاصية بتاخد الصافي خام.
   //     الفحص ده مش سطر بسطر — سطر واحد ممكن يشيل مقارنة إشارة مسموحة **و** طباعة

@@ -170,6 +170,24 @@ function validateImportData(input) {
       ["representatives", "\u0645\u0646\u062F\u0648\u0628"],
       ["inventoryLayers", "\u0637\u0628\u0642\u0629 \u0645\u062E\u0632\u0648\u0646"]
     ];
+    const DUP_ONLY_LISTS = [
+      ["expenses", "\u0645\u0635\u0631\u0648\u0641"],
+      ["representativeReturns", "\u0645\u0631\u062A\u062C\u0639 \u0645\u0646\u062F\u0648\u0628"],
+      ["stockMovements", "\u062D\u0631\u0643\u0629 \u0645\u062E\u0632\u0648\u0646"],
+      ["openingStockDocs", "\u0645\u0633\u062A\u0646\u062F \u0623\u0648\u0644 \u0645\u062F\u0629"],
+      ["auditLogs", "\u0633\u062C\u0644 \u062A\u062F\u0642\u064A\u0642"]
+    ];
+    for (const [key, label] of DUP_ONLY_LISTS) {
+      const rows = Array.isArray(d[key]) ? d[key] : [];
+      const seen = /* @__PURE__ */ new Set();
+      rows.forEach((row, i) => {
+        const id = row?.id == null ? "" : String(row.id);
+        if (!id) return;
+        if (seen.has(id)) {
+          problems.push({ path: `${key}[${i}]`, message: `${label} \u0628\u0645\u0639\u0631\u0651\u0641 \u0645\u0643\u0631\u0631 \xAB${id}\xBB` });
+        } else seen.add(id);
+      });
+    }
     for (const [key, label] of ID_LISTS) {
       const rows = Array.isArray(d[key]) ? d[key] : [];
       const seen = /* @__PURE__ */ new Map();
@@ -309,6 +327,18 @@ function validateImportData(input) {
       problems.push({ path: `${path}.stockReceiptId`, message: `${label}: \u0627\u0644\u0627\u0633\u062A\u0644\u0627\u0645 \xAB${receiptRef}\xBB \u0645\u0634 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0627\u0633\u062A\u0644\u0627\u0645\u0627\u062A` });
     }
   });
+  (d.expenses || []).forEach((e, i) => {
+    const path = `expenses[${i}]`;
+    const label = rowName(e, i, "\u0645\u0635\u0631\u0648\u0641");
+    needDate(problems, e, path, label);
+    needNumber(problems, e, path, "amount", `${label}: \u0627\u0644\u0645\u0628\u0644\u063A`);
+    if (e && isNumericLike(e.amount) && Number(e.amount) <= 0) {
+      problems.push({ path: `${path}.amount`, message: `${label}: \u0627\u0644\u0645\u0628\u0644\u063A \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0635\u0641\u0631` });
+    }
+    if (!String(e?.category ?? "").trim()) {
+      problems.push({ path: `${path}.category`, message: `${label}: \u0627\u0644\u062A\u0635\u0646\u064A\u0641 \u0641\u0627\u0631\u063A` });
+    }
+  });
   const MOVEMENT_TYPES = /* @__PURE__ */ new Set(["in", "out", "return_in", "return_out", "adjust", "opening", "opening_adjust"]);
   (d.stockMovements || []).forEach((m, i) => {
     const path = `stockMovements[${i}]`;
@@ -405,7 +435,8 @@ function validateImportData(input) {
     "stockMovements",
     "inventoryLayers",
     "auditLogs",
-    "openingStockDocs"
+    "openingStockDocs",
+    "expenses"
   ]) {
     (d[section] || []).forEach((row, i) => {
       if (!row || typeof row !== "object" || Array.isArray(row)) {
@@ -481,8 +512,17 @@ function validateImportData(input) {
   if (d.settings && typeof d.settings === "object" && d.settings.logo !== void 0 && d.settings.logo !== null && typeof d.settings.logo !== "string") {
     problems.push({ path: "settings.logo", message: "\u0634\u0639\u0627\u0631 \u0627\u0644\u0645\u062D\u0644 \u0641\u064A \u0627\u0644\u0645\u0644\u0641 \u0645\u0634 \u0635\u0648\u0631\u0629 \u0646\u0635\u064A\u0629 (data URL)" });
   }
+  (d.representatives || []).forEach((r, i) => {
+    if (!r || typeof r !== "object") return;
+    if (!String(r.name ?? "").trim()) {
+      problems.push({ path: `representatives[${i}].name`, message: `\u0645\u0646\u062F\u0648\u0628 \u0631\u0642\u0645 ${i + 1}: \u0628\u0644\u0627 \u0627\u0633\u0645` });
+    }
+  });
   (d.products || []).forEach((p, i) => {
     const path = `products[${i}]`;
+    if (p && typeof p === "object" && !String(p.name ?? "").trim()) {
+      problems.push({ path: `${path}.name`, message: `\u0635\u0646\u0641 \u0631\u0642\u0645 ${i + 1}: \u0628\u0644\u0627 \u0627\u0633\u0645` });
+    }
     const label = p?.name ? `\u0635\u0646\u0641 \xAB${p.name}\xBB` : rowName(p, i, "\u0635\u0646\u0641");
     for (const f of ["purchasePrice", "salePrice", "currentStock", "minStock"]) needNumber(problems, p, path, f, `${label}: ${f}`);
     for (const f of ["purchasePrice", "salePrice"]) needNonNegative(problems, p, path, f, `${label}: ${f}`);
@@ -517,6 +557,7 @@ var MONEY_FIELDS = {
   returns: ["total", "totalCost", "refundAmount"],
   collections: ["amount"],
   payments: ["amount"],
+  expenses: ["amount"],
   stockReceipts: ["totalValue", "paidAmount", "costUnknownQty", "overpaidGap"],
   representativeReturns: ["totalValue", "totalCost"],
   customers: ["openingBalance"],

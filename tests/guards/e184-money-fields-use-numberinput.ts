@@ -24,7 +24,7 @@ for (const f of pages) {
 assert.deepStrictEqual(offenders, [], 'خانات أرقام لسه على type="number" (بتضيع الأرقام العربية): ' + offenders.join('، '));
 
 // والشاشات اللي فيها خانات فلوس لازم تستورد NumberInput فعلاً
-const moneyPages = ['NewInvoice', 'EditInvoice', 'Collections', 'StockReceipts', 'RepPayments', 'RepresentativeReturns', 'CustomerReturns', 'Products', 'Customers'];
+const moneyPages = ['NewInvoice', 'EditInvoice', 'Collections', 'StockReceipts', 'RepPayments', 'RepresentativeReturns', 'CustomerReturns', 'Products', 'Customers', 'Expenses'];
 for (const name of moneyPages) {
   const src = fs.readFileSync(path.join(pagesDir, name + '.tsx'), 'utf8');
   assert.ok(/from '\.\.\/components\/NumberInput'/.test(src), `${name}.tsx لازم تستخدم NumberInput`);

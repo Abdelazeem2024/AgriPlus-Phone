@@ -45,7 +45,7 @@ const app = await renderApp(Wrap);
 
 /** يختار الصنف من البحث ويدوس «إضافة صنف» */
 async function addLineOnce() {
-  const search = D().querySelector('input[placeholder="ابحث عن اسم الصنف..."]');
+  const search = D().querySelector('input[placeholder="اكتب أول حرف من اسم الصنف..."]');
   assert.ok(search, 'خانة بحث الأصناف موجودة');
   // نصفي الخانة الأول: الكتابة على نفس القيمة مش بتعمل تغيير في React، والاختيار
   // السابق بيفضل ماسك الصنف فالقايمة تفضل مخفية.

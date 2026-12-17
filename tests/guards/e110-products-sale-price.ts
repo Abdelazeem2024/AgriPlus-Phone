@@ -23,7 +23,7 @@ const setVal = (el: any, v: string) => {
 };
 const click = (el: any) => el.dispatchEvent(new (W().MouseEvent)('click', { bubbles: true }));
 const btnByText = (t: string) => [...D().querySelectorAll('button')].find((b: any) => (b.textContent || '').includes(t));
-const byPh = (p: string) => D().querySelector(`input[placeholder="${p}"]`);
+const byPh = (p: string) => D().querySelector(`form input[placeholder="${p}"]`); // فورم الصنف نفسه، مش الإضافة السريعة اللي فوقه
 const submitForm = async (app: any) => {
   await app.act(async () => {
     const f = D().querySelector('form');

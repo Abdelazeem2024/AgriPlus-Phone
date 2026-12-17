@@ -49,7 +49,7 @@ async function runSale(opts: { withLayer: boolean; unitPrice: number; confirmAns
   assert.ok(opt, 'العميل ظهر');
   await app.act(async () => { opt.dispatchEvent(new (Win().MouseEvent)('mousedown', { bubbles: true })); });
   // الصنف
-  const search = D().querySelector('input[placeholder="ابحث عن اسم الصنف..."]');
+  const search = D().querySelector('input[placeholder="اكتب أول حرف من اسم الصنف..."]');
   await app.act(async () => { setVal(search, 'مانكوزيب'); });
   const pOpt = [...D().querySelectorAll('button')].find((b: any) => /مخزون/.test(b.textContent || ''));
   assert.ok(pOpt, 'الصنف ظهر');

@@ -26,6 +26,7 @@ import { TREE_PRODUCTS, type AcceptedProduct } from './treeProducts';
 import { getHardwareDerivedId, getIdentityHistory, hasHardwareIdentifier, getMobileDeviceId, isAdoptedOnThisHardware } from './mobileDeviceId';
 import { sealDeviceState, verifyDeviceSeal } from './deviceSeal';
 import { monotonicNowMs } from './trialAnchor';
+import { localDateString } from './utils';
 
 export const PRODUCT_ID = 'PROD-002';
 export const CODE_PREFIX = 'AGRI2';
@@ -552,13 +553,13 @@ export async function verifyMobileLicenseCode(
     const startMs = await daysActivationStartMs(trimmed);
     const expDate = new Date(startMs + days * 24 * 60 * 60 * 1000);
     if (expDate.getTime() < monotonicNowMs()) {
-      return { valid: false, reason: 'expired', message: 'انتهت صلاحية هذا الترخيص بتاريخ ' + expDate.toISOString().slice(0, 10) };
+      return { valid: false, reason: 'expired', message: 'انتهت صلاحية هذا الترخيص بتاريخ ' + localDateString(expDate) };
     }
     return {
       valid: true,
       type: 'yearly',
       expiresAt: expDate.toISOString(),
-      message: `ترخيص لمدة ${days} يوم صالح حتى ` + expDate.toISOString().slice(0, 10),
+      message: `ترخيص لمدة ${days} يوم صالح حتى ` + localDateString(expDate),
       payload
     };
   }

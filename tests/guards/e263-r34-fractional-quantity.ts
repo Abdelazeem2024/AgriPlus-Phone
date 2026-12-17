@@ -80,7 +80,7 @@ const wrap = (C: any) => { const InRouter = () => React.createElement(MemoryRout
   const after = await typeHalf(app, field);
   assert.strictEqual(after, '0.5', `خانة الكمية فضلت ٠٫٥ بعد الـblur — بقت «${after}» (كانت بترجع ١)`);
   // اختيار الصنف وإضافته
-  const search = D().querySelector('input[placeholder="ابحث عن اسم الصنف..."]') || D().querySelector('input[placeholder^="ابحث"]');
+  const search = D().querySelector('input[placeholder="اكتب أول حرف من اسم الصنف..."]');
   assert.ok(search, 'خانة البحث موجودة');
   await app.act(async () => { setVal(search, ''); });
   await app.act(async () => { setVal(search, 'مانكوزيب'); });

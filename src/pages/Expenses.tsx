@@ -4,6 +4,7 @@ import { useApp } from '../store/AppContext';
 import { EXPENSE_CATEGORIES, totalExpenses, expensesByCategory } from '../lib/expenses';
 import { formatCurrency, localDateString } from '../lib/utils';
 import type { Expense } from '../types';
+import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 
 export default function Expenses() {
   const { data, addExpense, updateExpense, deleteExpense } = useApp();
@@ -13,7 +14,7 @@ export default function Expenses() {
   );
   const [editing, setEditing] = useState<Expense | null>(null);
   const [category, setCategory] = useState<string>(EXPENSE_CATEGORIES[0]);
-  const [amount, setAmount] = useState('');
+  const [amount, setAmount] = useState(0);
   const [date, setDate] = useState(localDateString());
   const [note, setNote] = useState('');
   const [from, setFrom] = useState('');
@@ -26,13 +27,14 @@ export default function Expenses() {
   const reset = () => {
     setEditing(null);
     setCategory(EXPENSE_CATEGORIES[0]);
-    setAmount('');
+    setAmount(0);
     setDate(localDateString());
     setNote('');
   };
 
   const submit = () => {
-    const input = { category, amount: Number(amount), date, note };
+    if (invalidMoneyText()) return;
+    const input = { category, amount, date, note };
     const ok = editing ? updateExpense(editing.id, input) : addExpense(input);
     if (ok) reset();
   };
@@ -40,7 +42,7 @@ export default function Expenses() {
   const startEdit = (e: Expense) => {
     setEditing(e);
     setCategory(e.category);
-    setAmount(String(e.amount));
+    setAmount(e.amount);
     setDate(e.date);
     setNote(e.note || '');
   };
@@ -65,8 +67,7 @@ export default function Expenses() {
           </label>
           <label className="space-y-1">
             <span className="text-xs font-bold">المبلغ</span>
-            <input data-testid="expense-amount" type="number" inputMode="decimal" min="0" step="0.01"
-              value={amount} onChange={e => setAmount(e.target.value)} className={inputCls} />
+            <NumberInput min={0} step={0.01} value={amount} onChange={setAmount} className={inputCls} />
           </label>
           <label className="space-y-1">
             <span className="text-xs font-bold">التاريخ</span>
