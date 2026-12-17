@@ -61,6 +61,7 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
+
       - name: تثبيت حزم المشروع
         run: npm ci
 
