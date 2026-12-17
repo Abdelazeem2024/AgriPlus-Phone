@@ -5,6 +5,17 @@ import { EXPENSE_CATEGORIES, totalExpenses, expensesByCategory } from '../lib/ex
 import { formatCurrency, localDateString } from '../lib/utils';
 import type { Expense } from '../types';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
+import { appAlert } from '../lib/dialogs';
+
+const NEW_CATEGORY = '__new_category__';
+const CUSTOM_CATEGORIES_KEY = 'agri-expense-custom-categories';
+
+function storedCustomCategories(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_CATEGORIES_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((c: unknown) => typeof c === 'string' && c.trim()).map((c: string) => c.trim()) : [];
+  } catch { return []; }
+}
 
 export default function Expenses() {
   const { data, addExpense, updateExpense, deleteExpense } = useApp();
@@ -17,8 +28,23 @@ export default function Expenses() {
   const [amount, setAmount] = useState(0);
   const [date, setDate] = useState(localDateString());
   const [note, setNote] = useState('');
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  // افتراضيًا مصروفات الشهر الحالي — وحقل تاريخ فاضي كان بيظهر كلمات
+  // يوم/شهر/سنة معكوسة في الاتجاه العربي.
+  const [from, setFrom] = useState(() => localDateString().slice(0, 8) + '01');
+  const [to, setTo] = useState(() => localDateString());
+  const [newCategory, setNewCategory] = useState('');
+  const [customCategories, setCustomCategories] = useState<string[]>(storedCustomCategories);
+  // التصنيفات المخصصة: المحفوظة محليًا + أي تصنيف في مصروفات مسجلة
+  // (فيسافر مع التصدير/الاستيراد داخل المصروفات نفسها).
+  const allCategories = useMemo(() => {
+    const seen = new Set<string>(EXPENSE_CATEGORIES as readonly string[]);
+    const custom: string[] = [];
+    for (const c of [...customCategories, ...expenses.map(x => x.category)]) {
+      const name = String(c || '').trim();
+      if (name && !seen.has(name)) { seen.add(name); custom.push(name); }
+    }
+    return [...EXPENSE_CATEGORIES, ...custom];
+  }, [customCategories, expenses]);
 
   const shown = expenses.filter(e => (!from || e.date >= from) && (!to || e.date <= to));
   const total = totalExpenses(shown);
@@ -30,13 +56,30 @@ export default function Expenses() {
     setAmount(0);
     setDate(localDateString());
     setNote('');
+    setNewCategory('');
   };
 
   const submit = () => {
     if (invalidMoneyText()) return;
-    const input = { category, amount, date, note };
+    let effectiveCategory = category;
+    if (category === NEW_CATEGORY) {
+      effectiveCategory = newCategory.trim();
+      if (!effectiveCategory) { appAlert('اكتب اسم التصنيف الجديد.'); return; }
+      if (allCategories.includes(effectiveCategory)) {
+        appAlert('التصنيف ده موجود أصلًا في القائمة.');
+        return;
+      }
+    }
+    const input = { category: effectiveCategory, amount, date, note };
     const ok = editing ? updateExpense(editing.id, input) : addExpense(input);
-    if (ok) reset();
+    if (ok) {
+      if (category === NEW_CATEGORY) {
+        const next = [...customCategories, effectiveCategory];
+        setCustomCategories(next);
+        try { localStorage.setItem(CUSTOM_CATEGORIES_KEY, JSON.stringify(next)); } catch { /* يفضل مشتقًا من المصروف المسجل */ }
+      }
+      reset();
+    }
   };
 
   const startEdit = (e: Expense) => {
@@ -59,19 +102,27 @@ export default function Expenses() {
             <span className="text-xs font-bold">التصنيف</span>
             <select data-testid="expense-category" value={category}
               onChange={e => setCategory(e.target.value)} className={inputCls}>
-              {EXPENSE_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-              {!EXPENSE_CATEGORIES.includes(category as any) && (
+              {allCategories.map(c => <option key={c} value={c}>{c}</option>)}
+              {!allCategories.includes(category) && category !== NEW_CATEGORY && (
                 <option value={category}>{category}</option>
               )}
+              <option value={NEW_CATEGORY}>تصنيف جديد…</option>
             </select>
           </label>
+          {category === NEW_CATEGORY && (
+            <label className="space-y-1">
+              <span className="text-xs font-bold">اسم التصنيف</span>
+              <input data-testid="expense-new-category" type="text" value={newCategory}
+                onChange={e => setNewCategory(e.target.value)} className={inputCls} />
+            </label>
+          )}
           <label className="space-y-1">
             <span className="text-xs font-bold">المبلغ</span>
             <NumberInput min={0} step={0.01} value={amount} onChange={setAmount} className={inputCls} />
           </label>
           <label className="space-y-1">
             <span className="text-xs font-bold">التاريخ</span>
-            <input data-testid="expense-date" type="date" value={date}
+            <input data-testid="expense-date" type="date" dir="ltr" value={date}
               onChange={e => setDate(e.target.value)} className={inputCls} />
           </label>
           <label className="space-y-1">
@@ -98,11 +149,11 @@ export default function Expenses() {
       <div className="flex flex-wrap items-end gap-3">
         <label className="space-y-1">
           <span className="text-xs font-bold">من</span>
-          <input type="date" value={from} onChange={e => setFrom(e.target.value)} className={inputCls} />
+          <input type="date" dir="ltr" value={from} onChange={e => setFrom(e.target.value)} className={inputCls} />
         </label>
         <label className="space-y-1">
           <span className="text-xs font-bold">إلى</span>
-          <input type="date" value={to} onChange={e => setTo(e.target.value)} className={inputCls} />
+          <input type="date" dir="ltr" value={to} onChange={e => setTo(e.target.value)} className={inputCls} />
         </label>
         <p className="text-sm font-extrabold pb-2">الإجمالي: {formatCurrency(total)}</p>
       </div>

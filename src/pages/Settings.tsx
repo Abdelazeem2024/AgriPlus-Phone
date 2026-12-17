@@ -108,7 +108,7 @@ export default function Settings() {
       setUpdateVersion(res.manifest ? res.manifest.versionCode : null);
       const map: Record<string, string> = {
         disabled: 'التحديث مش متظبّط على الجهاز ده (مفتاح التحديث العام مش موجود).',
-        none: 'مفيش تحديث جديد.',
+        none: 'أنت على أحدث نسخة.',
         available: (res as any).needsPermission
           ? 'فيه تحديث، بس محتاج إذن «تثبيت تطبيقات غير معروفة» من إعدادات النظام.'
           : (res as any).backupFailed
@@ -528,7 +528,6 @@ export default function Settings() {
           )}
         </div>
         {updateMsg && <p className="text-xs text-slate-600 dark:text-slate-300">{updateMsg}</p>}
-        <p className="text-xs text-slate-500">التنزيل والتحقق أوتوماتيك — التثبيت بيتم بموافقتك من شاشة النظام. وقبل أي تثبيت البرنامج بياخد نسخة بيانات تلقائية.</p>
         </>)}
       </div>
 

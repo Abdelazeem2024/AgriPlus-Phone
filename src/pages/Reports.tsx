@@ -288,12 +288,12 @@ function ExpensesPeriodReport({ data, exportExcel, exportPdf, companyName, compa
       <div className="flex flex-wrap items-end gap-3">
         <label className="space-y-1">
           <span className="text-xs font-bold block">من</span>
-          <input data-testid="expenses-report-from" type="date" value={from}
+          <input data-testid="expenses-report-from" type="date" dir="ltr" value={from}
             onChange={e => setFrom(e.target.value)} className={inputCls} />
         </label>
         <label className="space-y-1">
           <span className="text-xs font-bold block">إلى</span>
-          <input data-testid="expenses-report-to" type="date" value={to}
+          <input data-testid="expenses-report-to" type="date" dir="ltr" value={to}
             onChange={e => setTo(e.target.value)} className={inputCls} />
         </label>
         <p className="text-sm font-extrabold pb-2">الإجمالي: {formatCurrency(total)}</p>

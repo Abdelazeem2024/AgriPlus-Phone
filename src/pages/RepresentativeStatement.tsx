@@ -219,12 +219,12 @@ export default function RepresentativeStatement() {
       <div className="flex flex-wrap gap-3 items-end">
         <div>
           <label className="text-xs text-slate-500 block mb-1">من تاريخ</label>
-          <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)}
+          <input type="date" dir="ltr" value={fromDate} onChange={e => setFromDate(e.target.value)}
             className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
         </div>
         <div>
           <label className="text-xs text-slate-500 block mb-1">إلى تاريخ</label>
-          <input type="date" value={toDate} onChange={e => setToDate(e.target.value)}
+          <input type="date" dir="ltr" value={toDate} onChange={e => setToDate(e.target.value)}
             className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
         </div>
         {(fromDate || toDate) && (

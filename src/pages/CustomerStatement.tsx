@@ -91,7 +91,7 @@ export default function CustomerStatement() {
         <div className="flex items-center gap-2 flex-wrap">
           <label className="text-xs text-slate-500 dark:text-slate-400">من</label>
           <input
-            type="date"
+            type="date" dir="ltr"
             value={fromDate}
             onChange={e => setFromDate(e.target.value)}
             data-testid="statement-from-date"
@@ -99,7 +99,7 @@ export default function CustomerStatement() {
           />
           <label className="text-xs text-slate-500 dark:text-slate-400">إلى</label>
           <input
-            type="date"
+            type="date" dir="ltr"
             value={toDate}
             onChange={e => setToDate(e.target.value)}
             data-testid="statement-to-date"

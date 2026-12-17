@@ -77,7 +77,7 @@ export interface UpdateManifest {
 }
 
 export interface GateOk { ok: true; manifest: UpdateManifest }
-export interface GateFail { ok: false; reason: string }
+export interface GateFail { ok: false; reason: string; code?: 'not-newer' }
 export type GateResult = GateOk | GateFail;
 
 /** ترتيب الحقول ثابت ومعلن: التوقيع بيتحسب على النص ده بالحرف */
@@ -333,11 +333,6 @@ export async function verifyUpdateManifest(
     return { ok: false, reason: `حجم الملف في البيان أكبر من الحد (${manifest.size} بايت)` };
   }
 
-  // الإصدار: أكبر من الحالي بس
-  if (manifest.versionCode <= ctx.currentVersionCode) {
-    return { ok: false, reason: `البيان لإصدار ${manifest.versionCode} مش أحدث من الحالي (${ctx.currentVersionCode})` };
-  }
-
   // التوقيع على الحمولة القانونية
   const { signature, ...unsigned } = manifest;
   if (!/^[A-Za-z0-9+/]{86}==$/.test(signature.trim())) return { ok: false, reason: 'التوقيع مش base64 بطول Ed25519 (٦٤ بايت) — مرفوض' };
@@ -365,6 +360,12 @@ export async function verifyUpdateManifest(
   if (ctx.lastSeen && ctx.lastSeen.versionCode === manifest.versionCode
       && ctx.lastSeen.sha256 && ctx.lastSeen.sha256.toLowerCase() !== manifest.sha256.toLowerCase()) {
     return { ok: false, reason: 'نفس رقم الإصدار ببصمة مختلفة عن اللي اتشاف — استبدال مرفوض، ارفع رقم الإصدار' };
+  }
+
+  // الإصدار مش أحدث من الحالي — بعد التحقق من التوقيع والأرضية، فالبيان
+  // المزوّر أو الأقدم من الأرضية يفضل مرفوضًا، والسليم بس هو «أحدث نسخة».
+  if (manifest.versionCode <= ctx.currentVersionCode) {
+    return { ok: false, code: 'not-newer', reason: `البيان لإصدار ${manifest.versionCode} مش أحدث من الحالي (${ctx.currentVersionCode})` };
   }
 
   return { ok: true, manifest };
@@ -940,7 +941,9 @@ export async function checkForUpdate(opts: {
     highestSeen: floor,
     lastSeen
   });
-  if (!gate.ok) return { state: 'rejected', reason: gate.reason };
+  if (!gate.ok) return gate.code === 'not-newer'
+    ? { state: 'none', reason: 'أنت على أحدث نسخة.' }
+    : { state: 'rejected', reason: gate.reason };
   // U-017: بيان موقّع اجتاز البوابة = مصدر وقت موثوق — أرضية زمنية صامتة
   // (publishedAt وترويسة Date محصورة داخل نافذة البيان) ضد ترجيع الساعة
   void noteTrustedTimeFloor(trustedManifestTimeFloor(gate.manifest, serverDateHeader)).catch(() => {});
