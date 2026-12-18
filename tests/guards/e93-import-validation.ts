@@ -38,7 +38,7 @@ setupDom({ storage: {} });
 // ── 1) المعاينة: الملفات السيئة تترفض برسالة بتقول المشكلة ──
 const badCases: Array<[string, any, RegExp]> = [
   ['فاتورة بلا بنود', { ...base, invoices: [invoice({ items: [] })] }, /بلا بنود/],
-  ['فاتورة إجماليها نص', { ...base, invoices: [invoice({ total: 'abc' })] }, /total.*مش رقم|مش رقم.*total/],
+  ['فاتورة إجماليها نص', { ...base, invoices: [invoice({ total: 'abc' })] }, /الإجمالي.*مش رقم|total.*مش رقم/],
   ['دفعة مبلغها نص', { ...base, payments: [{ id: 'pay1', representativeId: 'r1', representativeName: 'مندوب', amount: 'abc', date: '2026-12-01', notes: '', createdAt: now }] }, /المبلغ.*مش رقم/],
   ['مرتجع بلا بنود', { ...base, returns: [{ id: 'r1', invoiceId: '', customerId: 'c1', customerName: 'عميل', items: [], total: 100, totalCost: 0, date: '2026-12-01', notes: '', createdAt: now }] }, /بلا بنود/],
   ['استلام بلا بنود', { ...base, stockReceipts: [{ id: 's1', representativeId: '', representativeName: 'مورد', items: [], totalValue: 0, paidAmount: 0, date: '2026-12-01', notes: '', createdAt: now }] }, /بلا بنود/],

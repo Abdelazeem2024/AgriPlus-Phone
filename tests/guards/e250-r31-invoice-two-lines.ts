@@ -91,6 +91,10 @@ console.log('PASS E250: سطرين لنفس الصنف بسعرين — التع
     const option = [...D().querySelectorAll('button')].find((b: any) => (b.textContent || '').includes('مخزون'));
     assert.ok(option, 'الصنف ظهر في نتائج البحث');
     await app2.act(async () => { option.dispatchEvent(new (W().MouseEvent)('click', { bubbles: true })); });
+    // M-011: سعر الإضافة بيبدأ بسعر سطر الفاتورة (٢٥) — الموظف يغيّره لـ٢٠ صراحة
+    const priceInput = D().querySelector('input[placeholder="سعر البيع"]');
+    assert.ok(priceInput, 'خانة سعر الإضافة موجودة وقابلة للتعديل (M-011)');
+    await app2.act(async () => { setVal(priceInput, '20'); });
     const addBtn = [...D().querySelectorAll('button')].find((b: any) => (b.textContent || '').trim() === 'إضافة');
     assert.ok(addBtn, 'زرار الإضافة موجود');
     await app2.act(async () => { addBtn.dispatchEvent(new (W().MouseEvent)('click', { bubbles: true })); });

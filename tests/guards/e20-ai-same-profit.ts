@@ -19,7 +19,8 @@ const data: any = {
 const profit = computeProfit(data.invoices, [], products);
 const answer = understandAndExecute('صافي الربح كل الفترات', data);
 const stat = answer.stats?.find(s => s.label === 'صافي الربح')?.value as string;
-const expected = profit.netProfit.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// B4/M-089: الرقم بعملة الإعدادات
+const expected = profit.netProfit.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ج.م';
 assert.strictEqual(stat, expected, 'المساعد لازم يقول نفس رقم صفحة الأرباح');
 
 data.invoices.push(invoice('i2', null));
@@ -29,7 +30,7 @@ const unknownAnswer = understandAndExecute('صافي الربح كل الفتر�
 // واتوسّعت عشان تقول الجزء المعروف والوحدات المجهولة — التغيير مذكور في تقرير r31.
 const unknownValue = String(unknownAnswer.stats?.find(s => s.label === 'صافي الربح')?.value || '');
 assert.ok(/^غير معروف(?!\s*[\d٠-٩])/.test(unknownValue), `المساعد بيقول «غير معروف» بلا رقم ملزوق بعدها — طلع «${unknownValue}»`);
-assert.ok(/ناقص 1 وحدة/.test(unknownValue), `وبيقول ناقص وحدة واحدة — طلع «${unknownValue}»`);
+assert.ok(/ناقص [1١] وحدة/.test(unknownValue), `وبيقول ناقص وحدة واحدة — طلع «${unknownValue}»`);
 assert.ok(String(unknownAnswer.summary).includes('غير معروف'));
-assert.ok(/ناقص 1 وحدة/.test(String(unknownAnswer.summary)), 'والملخص كمان بيقول الوحدات المجهولة');
+assert.ok(/ناقص [1١] وحدة/.test(String(unknownAnswer.summary)), 'والملخص كمان بيقول الوحدات المجهولة');
 console.log('PASS E20: المساعد وصفحة الأرباح رقم واحد أو «غير معروف»');

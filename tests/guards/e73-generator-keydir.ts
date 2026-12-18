@@ -1,5 +1,6 @@
 /**
- * E73: أداة التوليد تقبل مجلد مفاتيح ومنتجاً صريحاً، وماتولّدش أي مفتاح بنفسها.
+ * E73/B3: أداة التوليد هدفها الافتراضي الهاتف (PROD-002 بمفتاح الهاتف)،
+ * وماتولّدش أي مفتاح بنفسها، ومفتاح غلط للهدف بيترفض قبل التوليد.
  * (مفتاح الهاتف الحقيقي مش في الأرشيف — الحارس ده بيستخدم زوجاً تجريبياً فقط)
  *
  * سجل الإصدارات: أداة التوليد بتسجّل كل كود بتصدره في license-generator/issued/.
@@ -26,25 +27,31 @@ const noKey = spawnSync(process.execPath, [generator, machine, 'PERM', '1', '--k
 assert.strictEqual(noKey.status, 1, 'لازم تفشل لو المفتاح مش موجود');
 assert.ok(noKey.stderr.includes('لا يوجد مفتاح خاص'), 'رسالة واضحة: ' + noKey.stderr.trim().slice(0, 80));
 
-// 2) مجلد مفاتيح تجريبي + منتج صريح: بيولّد كوداً للمنتج المطلوب ويوقّعه بمفتاح المجلد
+// 2) B3/M-054/M-055: منتج PROD-006 القديم بيترفض صراحة قبل أي توليد
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agri-keys-'));
-const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+const { privateKey } = crypto.generateKeyPairSync('ed25519');
 fs.writeFileSync(path.join(dir, 'private-key.pem'), privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, 'utf8');
 
-const run = spawnSync(process.execPath, [generator, machine, 'YEAR', '1', '--key-dir', dir, '--product', 'PROD-006'], { encoding: 'utf8', env: genEnv });
-assert.strictEqual(run.status, 0, 'التوليد نجح: ' + run.stderr);
-const code = (run.stdout.match(/AGRI2\.[A-Za-z0-9_\-.]+\.[A-Za-z0-9_\-]+/) || [])[0];
-assert.ok(code, 'الكود ظهر في المخرجات: ' + run.stdout.slice(0, 120));
+const wrongProduct = spawnSync(process.execPath, [generator, machine, 'YEAR', '1', '--key-dir', dir, '--product', 'PROD-006'], { encoding: 'utf8', env: genEnv });
+assert.strictEqual(wrongProduct.status, 1, 'PROD-006 مرفوض');
+assert.ok(wrongProduct.stderr.includes('PROD-002'), 'والرسالة بتسمي المنتج الصح: ' + wrongProduct.stderr.trim().slice(0, 80));
+assert.ok(!/AGRI2\./.test(wrongProduct.stdout), 'ومفيش كود طلع');
 
-const [, payloadB64, sigB64] = code.split('.');
-const payload = Buffer.from(payloadB64, 'base64url').toString('utf8');
-assert.ok(payload.startsWith('PROD-006|'), 'الكود للمنتج المطلوب: ' + payload.slice(0, 20));
-assert.ok(payload.includes(machine), 'ولنفس الجهاز');
-const sigOk = crypto.verify(null, Buffer.from(payload, 'utf8'), publicKey, Buffer.from(sigB64, 'base64url'));
-assert.strictEqual(sigOk, true, 'التوقيع بمفتاح المجلد الممرَّر');
-// 3) مجلد مفتاح غلط مع منتج الحاسوب: التحقق الذاتي بيفشل (مش بيقول ✔)
+// 3) مفتاح تجريبي على هدف الهاتف الافتراضي: بيترفض ببصمتين قبل التوليد
+//    (كان بيتحقق بمفتاح الحاسوب فيطلع كود هاتف مرفوض في البرنامج)
 const wrongKey = spawnSync(process.execPath, [generator, machine, 'PERM', '1', '--key-dir', dir], { encoding: 'utf8', env: genEnv });
-assert.strictEqual(wrongKey.status, 1, 'مفتاح مش بتاع البرنامج: التحقق الذاتي يفشل');
-assert.ok(wrongKey.stderr.includes('لم يجتز التحقق الذاتي'), 'ورسالة واضحة: ' + wrongKey.stderr.trim().slice(0, 60));
+assert.strictEqual(wrongKey.status, 1, 'مفتاح مش بتاع الهاتف: رفض قبل التوليد');
+assert.ok(wrongKey.stderr.includes('مش مفتاح الهاتف'), 'ورسالة واضحة: ' + wrongKey.stderr.trim().slice(0, 80));
+assert.ok(!/AGRI2\./.test(wrongKey.stdout), 'ومفيش كود يتبعت للعميل بالغلط');
 assert.ok(!wrongKey.stdout.includes('✔'), 'ومايطبعش علامة نجاح كاذبة');
-console.log('PASS E73: أداة التوليد بتاخد مجلد مفاتيح ومنتجاً، ومابتخترعش مفتاحاً، وبتتحقق بمفتاح البرنامج');
+
+// 4) نفس المفتاح التجريبي على هدف الحاسوب الصريح: بيترفض برضه
+const wrongPc = spawnSync(process.execPath, [generator, machine, 'DAYS7', '--target', 'pc', '--key-dir', dir], { encoding: 'utf8', env: genEnv });
+assert.strictEqual(wrongPc.status, 1, 'مفتاح مش بتاع الحاسوب: رفض');
+assert.ok(wrongPc.stderr.includes('مش مفتاح الحاسوب'), 'ورسالة الهدف صح');
+
+// 5) B3/M-058: DAYS بره المدى بيترفض برسالة مدة، مش «نوع غير معروف»
+const badDays = spawnSync(process.execPath, [generator, machine, 'DAYS0', '--key-dir', dir], { encoding: 'utf8', env: genEnv });
+assert.strictEqual(badDays.status, 1, 'DAYS0 مرفوض');
+assert.ok(badDays.stderr.includes('3650'), 'ورسالة المدى واضحة');
+console.log('PASS E73: أداة التوليد هاتف افتراضياً PROD-002، PROD-006 مرفوض، مفتاح غلط للهدف بيترفض قبل التوليد، وDAYS بمدى واضح');

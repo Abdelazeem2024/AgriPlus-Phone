@@ -39,7 +39,7 @@ function synth(license: any): any {
     invoices: [{ id: 'i1', number: 'INV-1', customerId: 'c1', customerName: 'عميل', items: [{ productId: 'p1', productName: 'صنف', quantity: 2, unitPrice: 100.5, total: 201, costAtSale: 60.25, knownCostTotal: 120.5, knownQty: 2 }], subtotal: 201, discount: 1, total: 200, notes: 'فاتورة', date: '2026-12-10', createdAt: now, updatedAt: now }],
     collections: [{ id: 'col1', invoiceId: 'i1', customerId: 'c1', customerName: 'عميل', amount: 150, date: '2026-12-10', notes: 'تحصيل', createdAt: now, batchId: 'b1' }],
     returns: [{ id: 'ret1', invoiceId: 'i1', customerId: 'c1', customerName: 'عميل', items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 100.5, total: 100.5, costAtSale: 60.25 }], total: 100.5, totalCost: 60.25, refundAmount: 40, date: '2026-12-11', notes: 'مرتجع', createdAt: now, cancelledAt: '2026-12-12T00:00:00.000Z', cancelReason: 'سبب' }],
-    stockReceipts: [{ id: 'sr1', representativeId: 'r1', representativeName: 'مندوب', items: [{ productId: 'p1', productName: 'صنف', quantity: 10, unitCost: 60.25 }], totalValue: 602.5, paidAmount: 300, date: '2026-12-09', notes: 'استلام', createdAt: now, overpaidNote: 'لا زيادة' }],
+    stockReceipts: [{ id: 'sr1', representativeId: 'r1', representativeName: 'مندوب', items: [{ productId: 'p1', productName: 'صنف', quantity: 10, unitCost: 60.25 }], totalValue: 602.5, paidAmount: 100, date: '2026-12-09', notes: 'استلام', createdAt: now, overpaidNote: 'لا زيادة' }],
     openingStockDocs: [{ id: 'op1', number: 'OPN-20261201-0001', date: '2026-12-01', createdBy: 'المالك', status: 'approved', entryMode: 'import', lines: [{ id: 'ol1', productId: 'p1', productName: 'صنف', unit: 'عبوة', quantity: 5, unitCost: 55, costKnown: true, supplierCompany: 'مورد', representativeId: 'r1', representativeName: 'مندوب', batchNumber: 'BATCH-9', expiryDate: '2027-01-01', notes: 'سطر', sourceGroup: 'استيراد', layerId: 'lay2', movementId: 'mov2' }], adjustments: [], notes: 'أول مدة', createdAt: now, approvedAt: now, approvedValue: 275, approvedUnknownLines: 0 }],
     inventoryLayers: [
       { id: 'lay1', productId: 'p1', quantity: 4, unitCost: 60.25, receiptId: 'sr1', date: '2026-12-09' },
@@ -82,7 +82,8 @@ assert.strictEqual(parsed.license.machineId, 'SYNTH-MACHINE-1', 'معرّف ال
 assert.strictEqual(parsed.settings.profitPassword, 'pbkdf2$synthetic-profit', 'كلمة مرور الأرباح في الملف');
 assert.strictEqual(parsed.settings.appLockPinHash, 'pbkdf2$synthetic-pin', 'تجزئة القفل في الملف');
 assert.strictEqual(parsed.settings.inviteCode, 'SYNTH-INVITE', 'كود الدعوة في الملف');
-assert.strictEqual(parsed.auditLogs[0].entityId, 'SYNTH-MACHINE-1', 'سجل التدقيق بلا كنس');
+// B2/M-009: ترحيل دفعة الاستلام القديمة بيضيف سطر تدقيق شرعي في المقدمة
+assert.ok(parsed.auditLogs.some((a: any) => a.action === 'license_adopt' && a.entityId === 'SYNTH-MACHINE-1'), 'سجل التدقيق بلا كنس');
 assert.strictEqual(logoHash(parsed.settings.logo), logoHash(LOGO), 'الشعار بنفس البصمة');
 assert.ok(parsed.deviceState, 'حالة الجهاز في الملف');
 assert.strictEqual(parsed.deviceState.darkMode, 'false');

@@ -72,7 +72,7 @@ assert.ok(read('src/components/TopBar.tsx').includes('NotificationBell'), 'ال�
 // ── ٣) الإعدادات: «التحديث التلقائي» وزر فقط ────────────────────────────
 const settings = read('src/pages/Settings.tsx');
 assert.ok(settings.includes('التحديث التلقائي') && settings.includes('auto-update-check-toggle')
-  && settings.includes('تنزيل وتثبيت التحديث'), 'العنوان والزر وزر التنزيل موجودون');
+  && settings.includes('البحث عن تحديثات'), 'العنوان والزر وزر التنزيل موجودون');
 assert.ok(!settings.includes('update-privacy-notice') && !settings.includes('UPDATE_PRIVACY_NOTICE'),
   'لا شرح خصوصية في الإعدادات');
 
@@ -195,7 +195,8 @@ assert.deepStrictEqual(storage.loadData().expenses, expenses, 'المصروفا�
 // ملف قديم بلا قسم مصروفات لا يمسح الحالية
 const legacy = JSON.parse(exported); delete legacy.expenses;
 for (const k of Object.keys(legacy)) if (/integrity|fingerprint|seal/i.test(k)) delete legacy[k];
-const imp2 = await storage.importFromJSON(JSON.stringify(legacy));
+// B1/M-029: المصروفات بقت قسماً محسوباً — غيابها مع وجودها عندك محتاج إقرار صريح
+const imp2 = await storage.importFromJSON(JSON.stringify(legacy), { acknowledgeMissing: true });
 assert.strictEqual(imp2.success, true, 'ملف قديم بلا مصروفات يُستورد: ' + imp2.message);
 assert.deepStrictEqual(storage.loadData().expenses, expenses, 'المصروفات الحالية لم تُمسح');
 

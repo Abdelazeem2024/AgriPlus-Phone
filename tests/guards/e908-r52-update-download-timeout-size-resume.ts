@@ -67,7 +67,7 @@ function fakeBody(chunks: Uint8Array[], opts: { failAfter?: boolean } = {}) {
   const took = Date.now() - t0;
   assert.strictEqual(r.ok, false, 'سيرفر معلّق ⇒ فشل');
   assert.ok(took < 2000, 'والفشل بيرجع بالمهلة مش بيعلّق — استغرق ' + took + 'ms');
-  assert.ok(/ما بعتش أي بايت|المهلة|فشل تنزيل/.test(String(r.reason)), 'والسبب مفهوم: ' + r.reason);
+  assert.ok(/ما وصلش أي بايت|مهلة التنزيل|فشل تنزيل/.test(String(r.reason)), 'والسبب مفهوم: ' + r.reason);
 }
 
 // ── (ج-١) الحجم المعلَن أكبر من البيان ⇒ رفض قبل قراءة أي بايت ────────

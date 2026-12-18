@@ -50,7 +50,7 @@ assert.ok(labels.includes('رصيد افتتاحي'), 'فيه بند للرصي�
 assert.ok(labels.includes('مرتجعات'), 'وفيه بند للمرتجعات: ' + labels.join(' · '));
 // الأرقام بتطلع بأرقام عربية (١٢٠٠٫٠٠) — بنطبّعها قبل القراءة
 const num = (s: string) => {
-  const ascii = String(s)
+  const ascii = String(s).replace(/ج\.م/g, '')
     .replace(/[٠-٩]/g, d => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
     .replace(/٫/g, '.')
     .replace(/[^0-9.-]/g, '');

@@ -22,7 +22,7 @@ async function boot() {
     inventoryLayers: [{ id: 'l1', productId: 'p1', quantity: 5, unitCost: 60, createdAt: now, date: '2026-12-01' }],
     invoices: [{
       id: 'inv1', number: 'INV-1', customerId: 'c1', customerName: 'عميل', date: '2026-12-01',
-      items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 100, total: 100 }],
+      items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 100, total: 100, costAtSale: 60, knownQty: 1, knownCostTotal: 60, costSlices: [{ quantity: 1, unitCost: 60, date: '2026-12-01' }] }],
       subtotal: 100, discount: 0, total: 100, paid: 100, remaining: 0, notes: '', createdAt: now, updatedAt: now
     }]
   });

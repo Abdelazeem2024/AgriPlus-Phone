@@ -26,8 +26,8 @@ for (const [rel, call, closer] of cases) {
   const idxClose = src.indexOf(closer, idxCall);
   assert.ok(idxClose > idxCall, `${rel}: القفل بعد نداء المتجر`);
   const between = src.slice(idxCall, idxClose);
-  assert.ok(/if \(!saved\) return;/.test(between),
-    `${rel}: فحص النتيجة قبل القفل — لازم «if (!saved) return;» بين النداء و${closer}`);
+  assert.ok(/if \((?:saved !== true|!saved)\) return;/.test(between),
+    `${rel}: فحص النتيجة قبل القفل — لازم «if (saved !== true) return;» بين النداء و${closer} (duplicate كمان ما يقفلش)`);
 }
 // والاستلام بيرجّع قيمة أصلاً
 {
@@ -35,7 +35,7 @@ for (const [rel, call, closer] of cases) {
   assert.ok(/const addStockReceipt = \(s: Omit<StockReceipt, 'id' \| 'createdAt' \| 'totalValue'>\): boolean =>/.test(store),
     'addStockReceipt بيرجّع boolean');
 }
-console.log('PASS E276: الثلاث شاشات بتتحقق من نتيجة المتجر قبل القفل (if (!saved) return) والاستلام بيرجّع boolean');
+console.log('PASS E276: الثلاث شاشات بتتحقق من نتيجة المتجر قبل القفل (if (saved !== true) return) والاستلام بيرجّع boolean');
 
 // ملاحظة قياس (مسجّلة في التقرير): الجزء ده مصدري — بيثبت إن الشاشة بتفحص نتيجة
 // المتجر قبل القفل. رفض المتجر نفسه مقاس سلوكياً في e272/e269 (نفس الدوال).

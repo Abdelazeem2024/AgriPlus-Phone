@@ -92,8 +92,8 @@ for (const sc of scenarios) {
 // المصدر: الرصيد مابيخصمش overpaid، والزيادة لسه بترجع للعرض
 {
   const src = fs.readFileSync(path.join(root, 'src/lib/repBalance.ts'), 'utf8');
-  assert.ok(/balance: Math\.round\(\(receivedValue - returnedValue - paid\) \* 100\) \/ 100/.test(src),
-    'معادلة الرصيد في repBalance = مستلم − مرتجع − مدفوع بلا overpaid');
+  assert.ok(/balance: Math\.round\(\(openingValue \+ receivedValue - returnedValue - paid\) \* 100\) \/ 100/.test(src),
+    'معادلة الرصيد في repBalance = أول مدة تحت المندوب + مستلم − مرتجع − مدفوع بلا overpaid (F-09)');
   assert.ok(/overpaid,/.test(src), 'والزيادة لسه بترجع في نتيجة الدالة (للعرض في الكشف)');
 }
 

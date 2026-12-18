@@ -41,7 +41,7 @@ assert.strictEqual(Number(savedData().invoices[0].total), 100, 'والتعديل
 // الشاشة: التنقل بعد النجاح بس
 const scr = readFileSync(new URL('../../src/pages/EditInvoice.tsx', import.meta.url), 'utf8');
 assert.ok(/const saved = updateInvoice\(/.test(scr), 'الشاشة بتاخد نتيجة الحفظ');
-assert.ok(/if \(!saved\) return;/.test(scr), 'وما بتنقلش لو الحفظ اترفض');
-assert.ok(/\}, \{ paidNow: paid[^}]*\}\);\s*\n\s*if \(!saved\) return;\s*\n\s*navigate\('\/invoices'\);/.test(scr),
+assert.ok(/if \(saved !== true\) return;/.test(scr), 'وما بتنقلش لو الحفظ اترفض أو اتحجب كتكرار');
+assert.ok(/\}, \{ paidNow: paid[^}]*\}\);\s*\n\s*if \(saved !== true\) return;[^\n]*\n\s*navigate\('\/invoices'\);/.test(scr),
   'والترتيب: فحص النتيجة قبل التنقل');
 console.log('PASS E254: رفض حفظ التعديل ⇒ false والفاتورة ما اتغيّرتش والشاشة ما بتنقلش؛ والنجاح ⇒ true وتنقل');

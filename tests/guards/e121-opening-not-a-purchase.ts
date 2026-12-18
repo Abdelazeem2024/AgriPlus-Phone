@@ -1,12 +1,15 @@
 /**
- * E121: بضاعة أول المدة مش فاتورة شراء.
+ * E121 (اتحدّث بقرار المالك ١٨ ديسمبر ٢٠٢٦، F-09): بضاعة أول المدة مش
+ * استلام ومش بتتسجّل كفاتورة شراء (مفيش عدّ مزدوج)، لكن السطر المسجَّل
+ * تحت مندوب شركة هو دين على المحل للمندوب/الشركة — المندوب مندوب
+ * الشركة اللي المحل بيشتري منها، والبضاعة دي لسه ما اتسدّدتش.
  *
- * لو المستند اتسجّل كاستلام، رصيد المندوب هيتضخّم بمبلغ البضاعة اللي ملهاش
- * مورد أصلاً — والمحل هيظهر مدين لمندوب بفلوس مش عليه. الحارس بيقيس الرصيد
- * قبل وبعد الاعتماد وبيتأكد إنه ما اتحركش، وإن مفيش دفعة اتسجّلت.
+ * كان الحارس ده بيقيس العكس (الرصيد ما يتحركش) قبل قرار المالك؛
+ * الدلالة الجديدة مقيسة هنا بالأرقام وبالتفصيل في e1002.
  */
 import assert from 'node:assert';
 import { setupDom, renderApp, savedData, makeData } from './lib/harness';
+import { repBalance, repOpeningRows } from '../../src/lib/repBalance';
 
 const now = '2026-12-01T00:00:00.000Z';
 const product = (id: string, name: string) => ({
@@ -22,7 +25,7 @@ const seeded = makeData({
 setupDom({ storage: { 'agri-plus-data': JSON.stringify(seeded) } });
 const app = await renderApp();
 
-// استلام حقيقي 100 وحدة × 10 = 1000، ودفعة 500 → المندوب له 500
+// استلام حقيقي 100 وحدة × 10 = 1000، ودفعة 500 → المستحق للمندوب 500
 await app.act(async () => {
   app.ctx().addStockReceipt({
     representativeId: 'r1', representativeName: 'مندوب 1', date: '2026-01-01', notes: '',
@@ -30,20 +33,12 @@ await app.act(async () => {
   } as any);
 });
 
-const repBalance = (d: any, repId: string) => {
-  const received = d.stockReceipts.filter((s: any) => s.representativeId === repId)
-    .reduce((s: number, r: any) => s + r.items.reduce((a: number, i: any) => a + (i.unitCost || 0) * i.quantity, 0), 0);
-  const paid = d.payments.filter((p: any) => p.representativeId === repId).reduce((s: number, p: any) => s + p.amount, 0);
-  const rets = (d.representativeReturns || []).filter((r: any) => r.representativeId === repId).reduce((s: number, r: any) => s + r.totalValue, 0);
-  return received - paid - rets;
-};
-
 const before = savedData();
-assert.strictEqual(repBalance(before, 'r1'), 500, `الرصيد قبل: 1000 مستلم − 500 مدفوع = 500، طلع ${repBalance(before, 'r1')}`);
+assert.strictEqual(repBalance(before, 'r1').balance, 500, `الرصيد قبل: 1000 مستلم − 500 مدفوع = 500، طلع ${repBalance(before, 'r1').balance}`);
 const receiptsBefore = before.stockReceipts.length;
 const paymentsBefore = before.payments.length;
 
-// بضاعة أول المدة 20 وحدة × 15 = 300
+// بضاعة أول المدة تحت المندوب 20 وحدة × 15 = 300 دين على المحل له
 let docId = '';
 await app.act(async () => { docId = app.ctx().createOpeningDoc({ date: '2026-01-01' }).id; });
 await app.act(async () => {
@@ -60,25 +55,22 @@ await app.act(async () => {
 });
 
 const after = savedData();
-assert.strictEqual(repBalance(after, 'r1'), 500,
-  `رصيد المندوب لازم يفضل 500 — بضاعة أول المدة مش مديونية مورد. طلع ${repBalance(after, 'r1')}`);
-assert.strictEqual(after.stockReceipts.length, receiptsBefore, 'ما اتسجّلش استلام جديد');
-assert.strictEqual(after.payments.length, paymentsBefore, 'ما اتسجّلش دفعة جديدة');
+assert.strictEqual(repBalance(after, 'r1').openingValue, 300, 'أول مدة تحت المندوب = 300 دين');
+assert.strictEqual(repBalance(after, 'r1').balance, 800,
+  `المستحق للمندوب = 500 استلام + 300 أول مدة = 800. طلع ${repBalance(after, 'r1').balance}`);
+assert.strictEqual(after.stockReceipts.length, receiptsBefore, 'ما اتسجّلش استلام جديد — مفيش عدّ مزدوج');
+assert.strictEqual(after.payments.length, paymentsBefore, 'ما اتسجّلتش دفعة جديدة');
 assert.strictEqual(after.products.find((p: any) => p.id === 'p1').currentStock, 120,
-  'المخزون زاد 20 (100 + 20) — الكمية بتدخل، المديونية لأ');
+  'المخزون زاد 20 (100 + 20)');
 
-// كشف حساب المندوب: نفس الصفوف ونفس الرصيد
-const repRows = (d: any) => {
-  const rows: string[] = [];
-  for (const s of d.stockReceipts.filter((x: any) => x.representativeId === 'r1')) rows.push(`استلام ${s.totalValue}`);
-  for (const p of d.payments.filter((x: any) => x.representativeId === 'r1')) rows.push(`دفعة ${p.amount}`);
-  return rows.join('|');
-};
-assert.strictEqual(repRows(after), repRows(before), 'كشف المندوب ما اتغيّرش');
+// كشف المندوب: سطر أول مدة دائن 300 من نفس مصدر الرصيد
+const rows = repOpeningRows(after, { id: 'r1', name: 'مندوب 1' });
+assert.strictEqual(rows.length, 1, 'سطر أول مدة واحد في الكشف');
+assert.strictEqual(rows[0].value, 300, 'قيمة سطر الكشف 300');
 
 // وسجل الاعتماد بيقول إنه مستند منفصل
 const audit = after.auditLogs.find((a: any) => a.entity === 'openingStock' && a.action === 'approve');
 assert.ok(audit, 'الاعتماد اتسجّل في السجل تحت openingStock مش stockReceipt');
 
 await app.unmount();
-console.log('PASS E121: بضاعة أول المدة بتدخل الكمية والمخزون من غير ما تعمل مديونية مورد أو حركة في رصيد المندوب');
+console.log('PASS E121: أول مدة تحت المندوب دين على المحل له (500+300=800) من غير استلام مزدوج');

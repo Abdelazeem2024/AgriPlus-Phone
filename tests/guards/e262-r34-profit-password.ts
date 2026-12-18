@@ -14,7 +14,9 @@ import { fileURLToPath } from 'node:url';
 import { setupDom, renderApp, savedData, makeData } from './lib/harness';
 // كاش المتجر في الذاكرة بيفضل بين المقاطع — بنصفّره عشان كل مقطع يبدأ من بذره
 const storeMod: any = await import('../../src/db/storage');
-const seed = (data: any) => { setupDom({ storage: { 'agri-plus-data': JSON.stringify(data) } }); storeMod.restoreMemoryCache(data); };
+const gateMod: any = await import('../../src/lib/profitGate');
+// كل مقطع جلسة جديدة: بوابة الأرباح (M-002) بتتقفل مع البذرة
+const seed = (data: any) => { gateMod.lockProfit(); setupDom({ storage: { 'agri-plus-data': JSON.stringify(data) } }); storeMod.restoreMemoryCache(data); };
 
 const now = '2026-12-14T00:00:00.000Z';
 const base = (pw: string) => makeData({

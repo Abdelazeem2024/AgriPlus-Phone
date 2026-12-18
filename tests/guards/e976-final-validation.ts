@@ -180,9 +180,9 @@ const read = (p: string) => readFileSync(new URL('../../' + p, import.meta.url),
 assert.ok(read('src/pages/Customers.tsx').includes("appAlert('أدخل اسم العميل')"), 'واجهة العميل: اسم فارغ بتنبيه مش صمت');
 const productsPage = read('src/pages/Products.tsx');
 assert.ok(productsPage.includes('سعر الشراء مايكونش بالسالب') && /const saved = editing \? updateProduct/.test(productsPage)
-  && productsPage.includes('if (!saved) return;'), 'واجهة الصنف: سالب مرفوض والنموذج ما يقفلش عند رفض المتجر');
+  && productsPage.includes('if (saved !== true) return;'), 'واجهة الصنف: سالب مرفوض والنموذج ما يقفلش عند رفض/تكرار المتجر');
 const repsPage = read('src/pages/Representatives.tsx');
-assert.ok(/const saved = editing/.test(repsPage) && repsPage.includes('if (!saved) return;'),
+assert.ok(/const saved = editing/.test(repsPage) && repsPage.includes('if (saved !== true) return;'),
   'واجهة المندوب: النموذج ما يقفلش عند رفض المتجر');
 const collectionsPage = read('src/pages/Collections.tsx');
 assert.ok(collectionsPage.includes("mode === 'advance'") && collectionsPage.includes('creditAfter')

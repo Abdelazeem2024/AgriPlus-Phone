@@ -25,20 +25,23 @@ class FakeConn {
       return { values: fake().columns.map(name => ({ name })) };
     }
     const row = fake().row;
-    const values = row ? [{ json_blob: row.json_blob, updated_at: row.updated_at }] : [];
+    const values = row ? [{ json_blob: row.json_blob, updated_at: row.updated_at, write_token: row.write_token || '' }] : [];
     if (fake().onQueryOnce) { const fn = fake().onQueryOnce; fake().onQueryOnce = null; fn(fake()); }
     return { values };
   }
   async run(sql, params = []) {
     if (fake().failRun) throw new Error('fake sqlite run failure');
     const f = fake();
-    // Conditional upsert (U-040): params [json, updatedAt, baselineISO, mineISO]
-    if (params.length >= 4 && f.row && f.row.updated_at
-      && String(f.row.updated_at) > String(params[2])
-      && String(f.row.updated_at) !== String(params[3])) {
-      return { changes: { changes: 0, lastId: 1 } };
+    // Conditional upsert (U-040/M-038): params [json, updatedAt, mineToken, baselineToken, baselineISO]
+    // WHERE (token = baselineToken) OR (token empty AND updated_at <= baselineISO)
+    if (params.length >= 5 && f.row) {
+      const rowToken = String(f.row.write_token || '');
+      const ok = rowToken
+        ? rowToken === String(params[3] || '')
+        : (!f.row.updated_at || String(f.row.updated_at) <= String(params[4] || ''));
+      if (!ok) return { changes: { changes: 0, lastId: 1 } };
     }
-    f.row = { json_blob: params[0], updated_at: params[1] };
+    f.row = { json_blob: params[0], updated_at: params[1], write_token: params[2] || '' };
     return { changes: { changes: 1, lastId: 1 } };
   }
 }

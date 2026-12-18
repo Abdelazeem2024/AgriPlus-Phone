@@ -45,7 +45,7 @@ assert.strictEqual(validate({ category: '  ', amount: 100, date: '2026-12-17', n
 // ── ٣) رسالة التحديث + بلا شرح ───────────────────────────────────────────
 const settings = read('src/pages/Settings.tsx');
 assert.ok(!settings.includes('التنزيل والتحقق أوتوماتيك'), 'سطر الشرح اتشال من الإعدادات');
-assert.ok(settings.includes("none: 'أنت على أحدث نسخة.'"), 'رسالة أحدث نسخة في الإعدادات');
+assert.ok(settings.includes("none: 'أنت على أحدث نسخة من البرنامج'"), 'رسالة أحدث نسخة في الإعدادات');
 
 const au: any = await import('../../src/lib/appUpdate');
 const hex = (b: Uint8Array) => [...b].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -62,38 +62,38 @@ async function signedManifest(version: string, versionCode: number, key = priv) 
   const sig = await signAsync(new TextEncoder().encode(au.canonicalPayload(payload)), key);
   return { ...payload, signature: Buffer.from(sig).toString('base64') };
 }
-const ctx = { currentVersionCode: 1070430, manifestUrl: au.UPDATE_MANIFEST_URL, now: NOW };
+const ctx = { currentVersionCode: 1070440, manifestUrl: au.UPDATE_MANIFEST_URL, now: NOW };
 
 // بيان سليم لنفس الإصدار الحالي = not-newer (رسالة ودودة)
-const same = await au.verifyUpdateManifest(await signedManifest('1.7.43', 1070430), pubHex, ctx);
+const same = await au.verifyUpdateManifest(await signedManifest('1.7.44', 1070440), pubHex, ctx);
 assert.strictEqual(same.ok, false);
 assert.strictEqual(same.code, 'not-newer', 'بيان سليم لنفس الإصدار = أحدث نسخة مش رفض');
 
 // بيان سليم أقدم من الحالي بس مش تحت الأرضية = not-newer برضه
-const older = await au.verifyUpdateManifest(await signedManifest('1.7.42', 1070420), pubHex, ctx);
+const older = await au.verifyUpdateManifest(await signedManifest('1.7.43', 1070430), pubHex, ctx);
 assert.strictEqual(older.code, 'not-newer', 'بيان سليم أقدم = أحدث نسخة');
 
 // توقيع غلط لنفس الإصدار = مرفوض، مش «أحدث نسخة»
 const forgedKey = crypto.getRandomValues(new Uint8Array(32));
-const forged = await au.verifyUpdateManifest(await signedManifest('1.7.43', 1070430, forgedKey), pubHex, ctx);
+const forged = await au.verifyUpdateManifest(await signedManifest('1.7.44', 1070440, forgedKey), pubHex, ctx);
 assert.strictEqual(forged.ok, false);
 assert.notStrictEqual(forged.code, 'not-newer', 'بيان مزوّر يفضل مرفوضًا');
 assert.ok(String(forged.reason).includes('توقيع'), 'سبب الرفض هو التوقيع');
 
 // أقدم من أرضية آخر إصدار معروف = مرفوض إعادة تشغيل
 const replay = await au.verifyUpdateManifest(
-  await signedManifest('1.7.42', 1070420), pubHex, { ...ctx, highestSeen: 1070430 });
+  await signedManifest('1.7.43', 1070430), pubHex, { ...ctx, highestSeen: 1070440 });
 assert.strictEqual(replay.ok, false);
 assert.notStrictEqual(replay.code, 'not-newer', 'أقدم من الأرضية يفضل مرفوضًا');
 
 // إصدار أحدث سليم لسه بيعدّي
-const newer = await au.verifyUpdateManifest(await signedManifest('1.7.44', 1070440), pubHex, ctx);
+const newer = await au.verifyUpdateManifest(await signedManifest('1.7.45', 1070450), pubHex, ctx);
 assert.strictEqual(newer.ok, true, 'بيان أحدث سليم بيعدّي');
 
-// الإصدار نفسه 1.7.43 في كل أماكنه
+// الإصدار الحالي 1.7.44 في كل أماكنه (اتحدّث مع إصدار 1.7.44)
 for (const f of ['package.json', 'README.md', 'build/android/version.gradle']) {
-  assert.ok(read(f).includes('1.7.43'), `${f}: الإصدار 1.7.43`);
-  assert.ok(!read(f).includes('1.7.42'), `${f}: مفيش 1.7.42 متبقي`);
+  assert.ok(read(f).includes('1.7.44'), `${f}: الإصدار 1.7.44`);
+  assert.ok(!read(f).includes('1.7.43'), `${f}: مفيش 1.7.43 متبقي`);
 }
 
 console.log('PASS e987-owner-fixes-1.7.43');

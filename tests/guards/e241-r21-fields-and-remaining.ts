@@ -42,7 +42,7 @@ assert.ok(/invoiceRemaining\(inv as any, \(data as any\)\.collections, \(data as
 assert.ok(!/const paid = Number\(inv\.paid\) \|\| 0;/.test(storage), 'ومبقاش بياخده من الحقل');
 // R31: الترحيل بقى جوّه `normalizeLegacyDates` (تطبيع تواريخ السلاش) — نفس النية:
 // المزامنة بتحصل عند التحميل، والصف القديم مايفضلش شايل رقم قديم.
-assert.ok(/syncInvoiceRemaining\(migrateLegacyPaidField\(normalizeLegacyDates\(migrateCancelledReturnNotes\(merged\)\)\)\)/.test(storage),
+assert.ok(/syncInvoiceRemaining\(migrateLegacyReceiptPayments\(migrateLegacyPaidField\(normalizeLegacyDates\(migrateCancelledReturnNotes\(merged\)\)\)\)\)/.test(storage),
   'وبيتزامن عند التحميل كمان (ملف قديم مايفضلش برقم قديم)');
 const ai2 = readFileSync(new URL('../../src/lib/aiEngine.ts', import.meta.url), 'utf8');
 assert.ok(!/unknownNote/.test(ai2), 'والمساعد مابيكررش نفس الشرط مرتين في الرد');
@@ -55,8 +55,8 @@ const pdf = read('src/lib/pdf.ts');
 assert.ok(/footerNote\?: string;/.test(pdf) && /footerNote: opts\.footerNote/.test(pdf), 'وخيار التحذير بيوصل لبناء الصفحة');
 // ── R23: المسار السريع `loadData` بيزامن قبل أي حفظة ──
 // R31: نفس المزامنة، بس بعد تطبيع تواريخ السلاش كمان (الترتيب: تطبيع ← ترحيل ← مزامنة)
-assert.ok(/memoryCache = normalizeData\(shape/.test(storage)
-  && /syncInvoiceRemaining\(migrateLegacyPaidField\(normalizeLegacyDates\(migrateCancelledReturnNotes\(merged\)\)\)/.test(storage),
+assert.ok(/memoryCache = normalizeData\(parsed/.test(storage)  // M-037: الخام يروح للتطبيع/الحجر بلا تحويل مسبق
+  && /syncInvoiceRemaining\(migrateLegacyReceiptPayments\(migrateLegacyPaidField\(normalizeLegacyDates\(migrateCancelledReturnNotes\(merged\)\)\)\)/.test(storage),
   'loadData بيزامن المتبقي بعد الترحيل مباشرة (الذاكرة = التصدير)');
 // محاكاة ملف r19/r20: فاتورة ١٠٠٠ · paid ٣٠٠ · مرتجع ٢٠٠ · remaining قديم ٩٩٩
 const legacy = { invoices: [{ id: 'i9', total: 1000, paid: 300, remaining: 999 }], collections: [], returns: [{ id: 'r9', invoiceId: 'i9', total: 200 }], settings: {} } as any;

@@ -27,12 +27,13 @@ assert.ok(/updateInstallerIo\.notify\(\{[\s\S]{0,400}versionCode: outcome\.manif
 // ── ٣) dismissVersion بقى ليها مستدعي في الشاشة ───────────────────────
 assert.ok(/export function dismissVersion\(versionCode: number\): void/.test(au), 'dismissVersion موجودة');
 const settings = read('src/pages/Settings.tsx');
-assert.ok(/au\.dismissVersion\(updateVersion\)/.test(settings),
-  'شاشة الإعدادات بتسجّل تخطي الإصدار (كانت بلا مستدعي)');
-assert.ok(/تخطي الإصدار ده/.test(settings), 'وفيه زرار ظاهر للمستخدم');
+// B5/F-04 (نص مالك أحدث): موافق/لاحقًا بس، لا زر تخطي — لاحقًا = snooze
+assert.ok(/au\.snoozeVersion\(updateVersion\)/.test(settings),
+  '«لاحقًا» بتأجل الإشعار برقم الإصدار');
+assert.ok(!/تخطي الإصدار ده/.test(settings), 'لا زر تخطي زائد عن نص المالك');
 assert.ok(/updateVersion/.test(settings), 'والزرار مربوط برقم الإصدار المعروض');
 
 // ── ٤) الإشعار لسه مرة واحدة لكل إصدار (ما اتكسرش) ────────────────────
 assert.ok(/!wasNotified\(outcome\.manifest\.versionCode\)/.test(au), 'شرط «متبلَّغ عنه قبل كده» لسه موجود');
 
-console.log('PASS E906: الإشعار بيفتح البرنامج وله زر إجراء، والحمولة فيها رقم الإصدار، وdismissVersion موصولة بزرار «تخطي الإصدار»');
+console.log('PASS E906: الإشعار بيفتح البرنامج وله زر إجراء، والحمولة فيها رقم الإصدار، و«لاحقًا» موصولة بـsnooze (F-04)');

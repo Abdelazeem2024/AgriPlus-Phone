@@ -9,9 +9,14 @@ const manifest=read('android/app/src/main/AndroidManifest.xml');
 assert.ok(!manifest.includes('requestLegacyExternalStorage'),'U-047 no legacy storage');
 // U-047: الكاميرا/قراءة التخزين موجودة كإزالة صريحة بس (tools:node=remove)
 // عشان ما تتدمجش من بلجنات في الـAPK — مش كإذن فعلي
-for (const perm of ['CAMERA','READ_EXTERNAL_STORAGE','READ_MEDIA_IMAGES','MANAGE_EXTERNAL_STORAGE']) {
+for (const perm of ['CAMERA','READ_MEDIA_IMAGES','MANAGE_EXTERNAL_STORAGE']) {
   const line = manifest.split('\n').find(l => l.includes('android.permission.' + perm)) || '';
   assert.ok(line.includes('tools:node="remove"'), 'U-047 ' + perm + ' removed from merged manifest: ' + line);
+}
+// B1/M-033: قراءة التخزين معلنة لأندرويد ١٠ وأقدم بس (مراسي Documents)
+{
+  const line = manifest.split('\n').find(l => l.includes('android.permission.READ_EXTERNAL_STORAGE')) || '';
+  assert.ok(line.includes('maxSdkVersion="29"') && !line.includes('tools:node="remove"'), 'B1/M-033 READ maxSdk29: ' + line);
 }
 const upd=read('src/lib/appUpdate.ts');
 assert.ok(upd.includes("state: 'manifest-404'") && upd.includes('قناة التحديث غير منشورة بعد (404)'),'404 explicit');

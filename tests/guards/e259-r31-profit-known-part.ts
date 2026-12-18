@@ -45,14 +45,20 @@ assert.ok(/المعروف/.test(label), `وفيه الجزء المعروف — 
 assert.ok(/ناقص 5 وحدة/.test(label), `والمجهول بالوحدات (٥) — النص: ${label}`);
 
 // ── ٢) المساعد الذكي: نفس الكلام ──
+// M-002 (B2): قبل الفتح المساعد مقفول، وبعد فتح الجلسة نفس الكلام
 {
+  const gate: any = await import('../../src/lib/profitGate');
+  gate.lockProfit();
+  const lockedRes: any = understandAndExecute('كام صافي الربح كل الفترات', data);
+  assert.ok(/مقفول بكلمة مرور/.test(JSON.stringify(lockedRes)), 'قبل الفتح مقفول');
+  gate.unlockProfit();
   const res: any = understandAndExecute('كام صافي الربح كل الفترات', data);
   const all = JSON.stringify(res);
   assert.ok(/ناقص 5 وحدة/.test(all), `المساعد بيقول ناقص ٥ وحدة — ردّه: ${all.slice(0, 200)}`);
   assert.ok(/غير معروف/.test(all), 'وبيقول إن الرقم مش كامل');
 }
 
-// ── ٣) الشاشات: صفحة التقارير (بلا بوابة) وصفحة الأرباح (بعد كلمة السر) ──
+// ── ٣) الشاشات: الأرباح بعد كلمة السر، والتقارير على نفس بوابة الجلسة (M-002) ──
 const D = () => (globalThis as any).document;
 const setVal = (el: any, v: string) => {
   Object.getOwnPropertyDescriptor((globalThis as any).window.HTMLInputElement.prototype, 'value')!.set!.call(el, v);
@@ -63,10 +69,12 @@ async function screenText(Component: any, unlock: boolean) {
   const app = await renderApp(Component);
   if (unlock) {
     const input = D().querySelector('input[type="password"]');
-    assert.ok(input, 'صفحة الأرباح طلبت كلمة السر');
-    await app.act(async () => { setVal(input, '9977'); });
-    const form = input.closest('form');
-    await app.act(async () => { form.dispatchEvent(new (globalThis as any).window.Event('submit', { bubbles: true, cancelable: true })); });
+    if (input) {
+      await app.act(async () => { setVal(input, '9977'); });
+      const form = input.closest('form');
+      await app.act(async () => { form.dispatchEvent(new (globalThis as any).window.Event('submit', { bubbles: true, cancelable: true })); });
+    }
+    // بلا خانة = جلسة مفتوحة أصلًا (M-002) — الصفحة مفتوحة على نفس الفتح
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline && !/ناقص 5 وحدة/.test(D().body.textContent || '')) {
       await app.act(async () => { await new Promise(r => setTimeout(r, 25)); });
@@ -78,7 +86,8 @@ async function screenText(Component: any, unlock: boolean) {
 }
 const Reports = (await import('../../src/pages/Reports')).default;
 const Profits = (await import('../../src/pages/Profits')).default;
-for (const [name, text] of [['التقارير', await screenText(Reports, false)], ['الأرباح', await screenText(Profits, true)]] as const) {
+// M-002: الأرباح بتتفتح الأول (جلسة واحدة)، وبعدها التقارير على نفس الفتح
+for (const [name, text] of [['الأرباح', await screenText(Profits, true)], ['التقارير', await screenText(Reports, false)]] as const) {
   assert.ok(/غير معروف/.test(text), `صفحة ${name} بتقول «غير معروف» على الصافي`);
   assert.ok(/ناقص 5 وحدة/.test(text), `وصفحة ${name} بتقول ناقص ٥ وحدة — نصها: ${text.slice(0, 200)}`);
 }

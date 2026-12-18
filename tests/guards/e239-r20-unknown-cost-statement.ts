@@ -25,7 +25,7 @@ assert.strictEqual(kb.balance, 300, `500 − 200 = 300 — طلع ${kb.balance}`
 const stmt = readFileSync(new URL('../../src/pages/RepresentativeStatement.tsx', import.meta.url), 'utf8');
 assert.ok(/بتكلفة غير معروفة/.test(stmt), 'الكشف بيقول «بتكلفة غير معروفة» بدل 0.00');
 assert.ok(/!statement\.balanceKnown/.test(stmt), 'والحكم مربوط بمعرفة الرصيد');
-assert.ok(/الرصيد مش محسوب — فيه قيمة غير معروفة \(استلام أو مرتجع\)/.test(stmt), 'B2: ولما ميعرفش يحكم بيقول كده صريح (استلام أو مرتجع)');
+assert.ok(/الرصيد مش محسوب — فيه قيمة غير معروفة \(أول مدة أو استلام أو مرتجع\)/.test(stmt), 'B2+F-09: ولما ميعرفش يحكم بيقول كده صريح (أول مدة أو استلام أو مرتجع)');
 assert.ok(!/text-xl font-bold text-orange-600 mt-1">\{formatCurrency\(statement\.totalDebit\)\}/.test(stmt.split('بضاعة مستلمة')[1]?.slice(0, 400) || ''), 'القيمة ما بتتعرضش كرقم لما تكون مجهولة');
 
 const mov = readFileSync(new URL('../../src/lib/movements.ts', import.meta.url), 'utf8');
@@ -36,7 +36,7 @@ assert.ok(!/حركة ملغاة — فواتير محذوفة — مش محسو�
 // ── كسر ٢: `invoice.remaining` بيتزامن قبل كل كتابة وتصدير ──────────────
 const storage = readFileSync(new URL('../../src/db/storage.ts', import.meta.url), 'utf8');
 assert.ok(/function syncInvoiceRemaining/.test(storage), 'فيه مكان واحد بيزامن الحقل');
-assert.ok(/syncInvoiceRemaining\(data\);/.test(storage), 'وبيتنادى قبل كل كتابة');
+assert.ok(/syncInvoiceRemaining\(payload\);/.test(storage), 'وبيتنادى قبل كل كتابة');
 assert.ok(/syncInvoiceRemaining\(JSON\.parse/.test(storage), 'وعلى نسخة التصدير كمان');
 // المسار اللي كسره المراجع: ٣٠٠ · تحصيل ٥٠ · مرتجع ١٠٠ ⇒ الحقيقة ١٥٠
 const exp1 = stripSecretsForExport({
@@ -79,7 +79,7 @@ assert.ok(/exportArabicTablePdf/.test(stmt) && /r\.debit\.toFixed\(2\) \+/.test(
 const ai = readFileSync(new URL('../../src/lib/aiEngine.ts', import.meta.url), 'utf8');
 assert.ok(/import \{ repBalance \} from '\.\/repBalance'/.test(ai), 'المساعد بيستخدم دالة الرصيد المشتركة');
 assert.ok(/repBal\.balanceKnown/.test(ai), 'والمساعد بيعرف إن الرصيد مش محسوب');
-assert.ok(/الرصيد مش محسوب: فيه قيمة غير معروفة \(استلامات/.test(ai), 'ومايقولش «لا يوجد مستحق للمندوب» على رقم ناقص');
+assert.ok(/الرصيد مش محسوب: فيه قيمة غير معروفة \(أول مدة/.test(ai), 'ومايقولش «لا يوجد مستحق للمندوب» على رقم ناقص (F-09: أول مدة ضمن المجهول)');
 assert.ok(!/const received = data\.stockReceipts\.filter/.test(ai), 'ومبقاش يحسب بنفسه');
 
 // ── R20b: الاستلام المختلط (٥@٦٠ معروف + ٥ بلا تكلفة، totalValue 300) ──

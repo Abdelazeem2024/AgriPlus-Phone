@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '../..');
-const keyDir = path.join(root, 'license-generator/keys/PROD-006');
+const keyDir = path.join(root, 'license-generator/keys/phone');
 const privPath = path.join(keyDir, 'private-key.pem');
 const pubPath = path.join(keyDir, 'public-key.txt');
 
@@ -27,13 +27,13 @@ const folderPubHex = crypto.createPublicKey(fs.readFileSync(pubPath, 'utf8'))
   .export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
 
 const { ACCEPTED_PRODUCTS } = await import('../../src/lib/mobileLicense');
-const phone = ACCEPTED_PRODUCTS.find(p => p.productId === 'PROD-006');
+const phone = ACCEPTED_PRODUCTS.find(p => p.productId === 'PROD-002');
 assert.ok(phone, 'منتج الهاتف موجود في القايمة المقبولة');
 assert.strictEqual(phone!.publicKeyHex.toLowerCase(), folderPubHex.toLowerCase(),
   'المفتاح المضمَّن = المفتاح في المجلد (وإلا أكواد الهاتف هتترفض)');
 
 // توقيع فعلي بالمفتاح الخاص + تحقق بالمفتاح المضمَّن
-const payload = ['PROD-006', 'DEADBEEFDEADBEEFDEADBEEFDEADBEEF', 'YEAR', '20271212', '20261212', '0', '20261212'].join('|');
+const payload = ['PROD-002', 'DEADBEEFDEADBEEFDEADBEEFDEADBEEF', 'YEAR', '20271212', '20261212', '0', '20261212'].join('|');
 const sig = crypto.sign(null, Buffer.from(payload, 'utf8'), privatePem);
 const embedded = crypto.createPublicKey({
   key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(phone!.publicKeyHex, 'hex')]),

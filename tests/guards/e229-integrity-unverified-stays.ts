@@ -14,7 +14,7 @@ assert.strictEqual(verifyIntegrity(tampered), 'tampered', 'التعديل مكش
 assert.strictEqual(verifyIntegrity({ ...tampered, integrityHash: 'unverified' }), 'unverified', 'العلامة بتفضل');
 // ٢) الكود: الحفظ بيحترم العلامة، والتحقق بيتنادى بعد التطبيع
 const src = readFileSync(new URL('../../src/db/storage.ts', import.meta.url), 'utf8');
-assert.ok(/integrityUnverified \? \{ \.\.\.\(data as any\), integrityHash: 'unverified' \}/.test(src),
+assert.ok(/integrityUnverified \? \{ \.\.\.(?:\(data as any\)|payload), integrityHash: 'unverified' \}/.test(src),
   'الحفظ على بيانات معدَّلة بيسيبها unverified مش بيختمها');
 assert.ok(/isIntegrityUnverified\(\)/.test(src), 'وفيه استعلام عن حالة عدم التحقق');
 // ٣) لافتة مش بوابة

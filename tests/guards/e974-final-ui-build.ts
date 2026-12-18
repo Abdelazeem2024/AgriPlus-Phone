@@ -128,8 +128,8 @@ const reports = read('src/pages/Reports.tsx');
 const excelBlock = reports.slice(reports.indexOf('function exportExcel'), reports.indexOf('async function exportPdf'));
 assert.ok(/!res\.success && !res\.canceled/.test(excelBlock),
   'Excel: إلغاء المشاركة مايعرضش تنبيه فشل');
-assert.ok(/import\('\.\.\/vendor\/xlsx\.mjs'\)[\s\S]*\.catch\(/.test(excelBlock),
-  'Excel: فشل تحميل المكتبة الديناميكي له معالج');
+assert.ok(/try \{[\s\S]*import\('\.\.\/vendor\/xlsx\.mjs'\)[\s\S]*\} catch \(e: any\)/.test(excelBlock),
+  'Excel: فشل تحميل المكتبة الديناميكي له معالج (try/catch حوالين الاستيراد)');
 assert.ok(/تعذّر تصدير Excel/.test(excelBlock), 'وفشل Excel بيطلع تنبيه واضح');
 const jsonBlock = reports.slice(reports.indexOf('const handleExportJSON'), reports.indexOf('const salesRows'));
 assert.ok(/!res\.success && !res\.canceled/.test(jsonBlock),

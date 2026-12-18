@@ -183,9 +183,14 @@ assert.ok(read('android/app/src/main/java/com/agriplus/app/ScreenGuardPlugin.jav
 // ── U-047: أذونات دنيا في المانيفست وملفات البناء ─────────────────────────
 const manifest = read('android/app/src/main/AndroidManifest.xml');
 assert.ok(!manifest.includes('requestLegacyExternalStorage'), 'U-047: بلا legacy storage');
-for (const perm of ['CAMERA', 'READ_EXTERNAL_STORAGE', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO', 'MANAGE_EXTERNAL_STORAGE']) {
+for (const perm of ['CAMERA', 'READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO', 'MANAGE_EXTERNAL_STORAGE']) {
   const line = manifest.split('\n').find(l => l.includes('android.permission.' + perm)) || '';
   assert.ok(line.includes('tools:node="remove"'), 'U-047: ' + perm + ' إزالة صريحة من المدمج');
+}
+// B1/M-033: قراءة التخزين معلنة لأندرويد ١٠ وأقدم بس (مراسي Documents)
+{
+  const line = manifest.split('\n').find(l => l.includes('android.permission.READ_EXTERNAL_STORAGE')) || '';
+  assert.ok(line.includes('maxSdkVersion="29"') && !line.includes('tools:node="remove"'), 'B1/M-033 READ maxSdk29: ' + line);
 }
 const writeLine = manifest.split('\n').find(l => l.includes('WRITE_EXTERNAL_STORAGE')) || '';
 assert.ok(writeLine.includes('maxSdkVersion="29"'), 'U-047: كتابة التخزين لأندرويد ١٠ وأقدم بس');

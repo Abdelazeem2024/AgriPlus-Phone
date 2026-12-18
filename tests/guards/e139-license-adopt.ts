@@ -71,8 +71,8 @@ assert.strictEqual(prodAdopt.valid, false, 'في الإنتاج المفتاح �
 // ── ٥) مسار التطبيق: بيسأل قبل التبنّي وبيسجّل ──────────────────────────
 const ctxSrc = fs.readFileSync(path.join(root, 'src/store/AppContext.tsx'), 'utf8');
 assert.ok(/const storedIdentity = await hasStoredMobileIdentity\(\)/.test(ctxSrc), 'مسار التطبيق بيقرا وجود هوية محفوظة');
-assert.ok(/const allowAdopt = !storedIdentity \|\| appConfirm\(/.test(ctxSrc),
-  'التبنّي على جهاز فيه هوية بيحتاج موافقة صريحة (appConfirm)');
+assert.ok(/const allowAdopt = sameDeviceIdentity[\s\S]{0,300}appConfirm\(/.test(ctxSrc),
+  'التبنّي لهوية تانية بيحتاج موافقة صريحة (appConfirm) حتى على جهاز جديد (B3/M-053)');
 assert.ok(/addAudit\('license_adopt'/.test(ctxSrc), 'والتبنّي بيتسجّل في سجل التدقيق باسم license_adopt');
 assert.ok(/if \(result\.adoptedMachineId\) \{[\s\S]{0,400}adoptMobileDeviceId\(result\.adoptedMachineId\)/.test(ctxSrc),
   'والهوية القديمة بتتثبّت على الجهاز بعد الموافقة');

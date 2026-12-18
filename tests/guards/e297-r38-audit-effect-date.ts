@@ -32,7 +32,7 @@ await app.act(async () => {
     customerId: 'c1', customerName: 'عميل', date: '2026-12-01',
     items: [{ productId: 'p1', productName: 'صنف', quantity: 2, unitPrice: 100, total: 200 }],
     subtotal: 200, discount: 0, total: 200, notes: ''
-  }, 0);
+  }, 0, { requestId: 'e297-inv' });
 });
 const invId = savedData().invoices[0].id;
 // تحصيل بتاريخ قديم
@@ -49,7 +49,7 @@ await app.act(async () => {
   store.addReturn({
     invoiceId: invId, customerId: 'c1', customerName: 'عميل', date: '2026-12-04', notes: '',
     items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 100, total: 100, costAtSale: 60 }]
-  } as any);
+  } as any, { requestId: 'e297-ret' });
 });
 
 const logs = savedData().auditLogs || [];

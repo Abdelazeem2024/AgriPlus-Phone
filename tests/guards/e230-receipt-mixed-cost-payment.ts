@@ -10,6 +10,8 @@ const seeded = makeData({
   ]
 });
 setupDom({ storage: { 'agri-plus-data': JSON.stringify(seeded) } });
+let confirmAnswer = true;
+(globalThis as any).window.confirm = () => confirmAnswer;
 const app = await renderApp();
 const store = app.ctx() as any;
 let r: any;
@@ -25,11 +27,20 @@ const rec: any = savedData().stockReceipts[0];
 assert.ok(rec, 'الاستلام اتحفظ');
 assert.strictEqual(Number(rec.costUnknownQty), 5, `الجزء المجهول معلَّم بـ5 — طلع ${rec.costUnknownQty}`);
 assert.strictEqual(rec.paymentAboveKnownTotal, true, 'والدفعة الأكبر من المعروف معلَّمة');
-// وكل التكاليف معروفة ⇒ الفحص القديم شغال
+// وكل التكاليف معروفة ⇒ قبول موثّق بتأكيد (M-005)؛ رفض التأكيد يلغي
+confirmAnswer = false;
 let r2: any;
 await app.act(async () => {
   r2 = store.addStockReceipt({ representativeId: 'r1', representativeName: 'مندوب', date: '2026-12-02', notes: '',
     items: [{ productId: 'p1', productName: 'صنف أ', quantity: 5, unitCost: 60 }], paidAmount: 400 } as any);
 });
-assert.strictEqual(r2, false, 'مدفوع 400 على إجمالي معروف 300 لسه مرفوض');
-console.log('PASS E230: استلام مختلط بدفعة 400 عدّى ومعلَّم (مجهول 5)، والمعروف كله لسه بيرفض');
+assert.strictEqual(r2, false, 'رفض التأكيد يلغي مدفوع 400 على إجمالي معروف 300');
+confirmAnswer = true;
+let r3: any;
+await app.act(async () => {
+  r3 = store.addStockReceipt({ representativeId: 'r1', representativeName: 'مندوب', date: '2026-12-02', notes: '',
+    items: [{ productId: 'p1', productName: 'صنف أ', quantity: 5, unitCost: 60 }], paidAmount: 400 } as any);
+});
+assert.strictEqual(r3, true, 'بالتأكيد يمر موثّقًا');
+assert.strictEqual(savedData().stockReceipts[1].overpaidGap, 100, 'الفرق 100 رصيد دائن');
+console.log('PASS E230: استلام مختلط بدفعة 400 عدّى ومعلَّم (مجهول 5)، والمعروف كله قبول موثّق بتأكيد (M-005)');
