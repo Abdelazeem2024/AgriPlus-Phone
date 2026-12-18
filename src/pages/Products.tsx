@@ -1,10 +1,13 @@
 import { useState, useEffect } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { Plus, Search, Pencil, Trash2, AlertTriangle, Power } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import type { Product } from '../types';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { negativeStockLabel } from '../lib/stockValue';
+import { formatCurrency } from '../lib/utils';
+import { useProfitGateLocked, PROFIT_MASKED_VALUE } from '../lib/profitGate';
 
 const emptyForm = {
   name: '',
@@ -23,6 +26,10 @@ const emptyForm = {
 
 export default function Products() {
   const { data, addProduct, updateProduct, deleteProduct, setProductActive } = useApp();
+  // E999/M-002: سعر شراء الصنف على نفس بوابة الأرباح — مقنّع طول ما
+  // الجلسة مقفولة (فتح صفحة الأرباح بيفتحه لنفس المهلة)، وباقي
+  // الشاشة والإدخال شغالين زي ما هما.
+  const profitLocked = useProfitGateLocked(data.settings);
   const [search, setSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(50);
   const [showForm, setShowForm] = useState(false);
@@ -34,11 +41,11 @@ export default function Products() {
     if (!quickName.trim()) { appAlert('أدخل اسم الصنف'); return; }
     if (!(quickPrice > 0)) { appAlert('أدخل سعر البيع'); return; }
     const saved = addProduct({ ...emptyForm, name: quickName.trim(), salePrice: quickPrice });
-    if (saved) { setQuickName(''); setQuickPrice(0); }
+    if (saved === true) { setQuickName(''); setQuickPrice(0); }
   };
 
   const filtered = data.products.filter(p =>
-    p.name.includes(search) || p.activeIngredient.includes(search) || p.company.includes(search)
+    matchesSearch(search, p.name, p.tradeName, p.activeIngredient, p.company)
   );
 
   useEffect(() => { setVisibleCount(50); }, [search]);
@@ -93,7 +100,7 @@ export default function Products() {
       return;
     }
     const saved = editing ? updateProduct(editing.id, form) : addProduct(form);
-    if (!saved) return;
+    if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShowForm(false);
   };
 
@@ -137,12 +144,13 @@ export default function Products() {
               <th className="text-right p-4 font-medium">الشركة</th>
               <th className="text-right p-4 font-medium">المخزون</th>
               <th className="text-right p-4 font-medium">الحد الأدنى</th>
+              <th className="text-right p-4 font-medium">سعر الشراء</th>
               <th className="text-right p-4 font-medium">إجراءات</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
-              <tr><td colSpan={6} className="p-8 text-center text-slate-400">لا توجد أصناف</td></tr>
+              <tr><td colSpan={7} className="p-8 text-center text-slate-400">لا توجد أصناف</td></tr>
             ) : filtered.slice(0, visibleCount).map(p => (
               <tr key={p.id} data-testid={`product-row-${p.id}`} className={`border-t border-slate-100 dark:border-slate-700 ${p.active === false ? 'bg-amber-50/60 dark:bg-amber-900/10' : ''}`}>
                 <td className="p-4 font-medium">
@@ -163,11 +171,12 @@ export default function Products() {
                   </div>
                 </td>
                 <td className="p-4">{p.minStock}</td>
+                <td className="p-4" data-testid={`product-purchase-${p.id}`}>{profitLocked ? PROFIT_MASKED_VALUE : formatCurrency(p.purchasePrice || 0)}</td>
                 <td className="p-4">
                   <div className="flex gap-2">
-                    <button onClick={() => openEdit(p)} className="p-1.5 rounded-lg hover:bg-slate-100"><Pencil className="w-4 h-4 text-slate-500" /></button>
-                    <button onClick={() => setProductActive(p.id, p.active === false)} title={p.active === false ? 'تشغيل الصنف' : 'إيقاف الصنف'} className="p-1.5 rounded-lg hover:bg-amber-50"><Power className="w-4 h-4 text-amber-600" /></button>
-                    <button onClick={() => deleteProduct(p.id)} className="p-1.5 rounded-lg hover:bg-red-50"><Trash2 className="w-4 h-4 text-danger" /></button>
+                    <button onClick={() => openEdit(p)} className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"><Pencil className="w-4 h-4 text-slate-500" /></button>
+                    <button onClick={() => setProductActive(p.id, p.active === false)} title={p.active === false ? 'تشغيل الصنف' : 'إيقاف الصنف'} className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-amber-50"><Power className="w-4 h-4 text-amber-600" /></button>
+                    <button onClick={() => deleteProduct(p.id)} className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50"><Trash2 className="w-4 h-4 text-danger" /></button>
                   </div>
                 </td>
               </tr>
@@ -188,7 +197,7 @@ export default function Products() {
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" onClick={() => setShowForm(false)}>
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={handleSubmit} className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 my-6">
             <h3 className="text-lg font-bold">{editing ? 'تعديل صنف' : 'إضافة صنف جديد'}</h3>
             <input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })}

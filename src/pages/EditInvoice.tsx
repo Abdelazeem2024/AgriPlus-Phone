@@ -1,4 +1,5 @@
 import React from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { useState, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useApp } from '../store/AppContext';
@@ -30,6 +31,8 @@ export default function EditInvoice() {
   const [productSearch, setProductSearch] = useState('');
   const [selectedProductId, setSelectedProductId] = useState('');
   const [qty, setQty] = useState(1);
+  // M-011: سعر إضافة سطر قابل للتعديل، وبيبدأ بسعر الفاتورة للصنف لو موجود
+  const [addUnitPrice, setAddUnitPrice] = useState(0);
   // «مسدد الآن» — نفس الخانة اللي في نسخة الكمبيوتر (تكافؤ، مش ميزة جديدة).
   // التحصيل بيتحفظ في نفس حفظة التعديل، مش نداء منفصل.
   const [paidNow, setPaidNow] = useState(0);
@@ -80,17 +83,18 @@ export default function EditInvoice() {
   const customerBal = customer ? customerBalance(customer.id, data) : 0;
   const creditBalance = Math.max(0, -Number(customerBal || 0));
   const filteredProducts = activeProducts(data).filter(p =>
-    p.name.includes(productSearch) || p.tradeName.includes(productSearch)
+    matchesSearch(productSearch, p.name, p.tradeName)
   ).slice(0, 8);
 
   const addItem = () => {
     const badAdd = invalidMoneyText();
     if (badAdd) { appAlert(`«${badAdd}» مش رقم — صحّح الخانة قبل الإضافة.`); return; }
     const product = data.products.find(p => p.id === selectedProductId);
-    if (!product || qty <= 0) return;
+    if (!product || qty <= 0) { appAlert('اختر صنفاً وكمية أكبر من صفر.'); return; }
+    if (!(addUnitPrice > 0)) { appAlert('أدخل سعر بيع أكبر من صفر — مفيش سطر بسعر صفر.'); return; }
     // R31: بنضمّ للسطر الموجود بس لو **نفس الصنف ونفس السعر** — غير كده سطر جديد
     // (فاتورة فيها نفس الصنف بسعرين لازم تفضل سطرين).
-    const existing = findMergeTarget(items, product.id, product.salePrice);
+    const existing = findMergeTarget(items, product.id, addUnitPrice);
     if (existing) {
       setItems(items.map(i => i.lineId === existing.lineId
         ? { ...i, quantity: i.quantity + qty, total: (i.quantity + qty) * i.unitPrice }
@@ -101,14 +105,15 @@ export default function EditInvoice() {
         productId: product.id,
         productName: product.name,
         quantity: qty,
-        unitPrice: product.salePrice,
-        total: qty * product.salePrice,
+        unitPrice: addUnitPrice,
+        total: qty * addUnitPrice,
         costAtSale: product.purchasePrice > 0 ? product.purchasePrice : null // E92: صفر هنا معناه مش مسجَّلة
       }]);
     }
     setSelectedProductId('');
     setProductSearch('');
     setQty(1);
+    setAddUnitPrice(0);
   };
 
   const handleSave = () => {
@@ -120,6 +125,16 @@ export default function EditInvoice() {
     if (badMoney) { appAlert(`«${badMoney}» مش رقم — صحّح الخانة قبل الحفظ.`); return; }
     if (!customerId || items.length === 0) {
       appAlert('اختر عميلاً وأضف أصنافاً');
+      return;
+    }
+    // M-012/M-013: نفس تحذير/رفض الفاتورة الجديدة وقت التعديل
+    if (discount > subtotal + 0.005) {
+      appAlert(`الخصم (${discount}) أكبر من مجموع الفاتورة (${subtotal}) — صحّح الخصم قبل الحفظ.`);
+      return;
+    }
+    const zeroLine = items.find(i => !(Number(i.unitPrice) > 0));
+    if (zeroLine) {
+      appAlert(`السطر «${zeroLine.productName}» سعره صفر — أدخل سعرًا أكبر من صفر أو احذف السطر.`);
       return;
     }
     const paid = Number(paidNow) || 0;
@@ -143,7 +158,7 @@ export default function EditInvoice() {
       notes,
       date: safeDate
     }, { paidNow: paid, paidDate: paid > 0 ? paidDate : undefined });
-    if (!saved) return;
+    if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     navigate('/invoices');
   };
 
@@ -155,7 +170,7 @@ export default function EditInvoice() {
         </button>
         <div>
           <h2 className="text-2xl font-bold">تعديل فاتورة</h2>
-          <p className="text-sm text-slate-500">{invoice.number} — يتم تسوية المخزون تلقائياً</p>
+          <p className="text-sm text-slate-500">{invoice.number}</p>
         </div>
       </div>
 
@@ -187,7 +202,7 @@ export default function EditInvoice() {
               {productSearch && filteredProducts.length > 0 && (
                 <div className="mt-1 bg-surface border border-slate-200 dark:border-slate-600 rounded-xl shadow-lg max-h-40 overflow-y-auto">
                   {filteredProducts.map(p => (
-                    <button key={p.id} type="button" onClick={() => { setSelectedProductId(p.id); setProductSearch(p.name); }}
+                    <button key={p.id} type="button" onClick={() => { setSelectedProductId(p.id); setProductSearch(p.name); setAddUnitPrice(items.find(i => i.productId === p.id)?.unitPrice ?? p.salePrice); }}
                       className="w-full text-right px-4 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm">
                       {p.name} — {formatCurrency(p.salePrice)} (مخزون: {p.currentStock})
                     </button>
@@ -197,6 +212,9 @@ export default function EditInvoice() {
             </div>
             <NumberInput min={MIN_QUANTITY} value={qty} onChange={setQty}
               className="w-20 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-center" />
+            <NumberInput min={0} step={0.01} value={addUnitPrice} onChange={setAddUnitPrice}
+              placeholder="سعر البيع"
+              className="w-28 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-center" />
             <button type="button" onClick={addItem} className="bg-secondary text-white px-4 py-2.5 rounded-xl flex items-center gap-1">
               <Plus className="w-4 h-4" /> إضافة
             </button>
@@ -224,7 +242,14 @@ export default function EditInvoice() {
                       onChange={(q: number) => setItems(setLineQuantity(items, item.lineId, q))}
                       className="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-center" />
                   </td>
-                  <td className="p-3">{formatCurrency(item.unitPrice)}</td>
+                  <td className="p-3">
+                    {/* M-011: سعر السطر نفسه قابل للتعديل — الحفظ بيعيد تسعير
+                        المرتجعات والخصم وسقوف التحصيل في نفس الحفظة */}
+                    <NumberInput min={0} step={0.01} value={item.unitPrice}
+                      onChange={(price: number) => setItems(items.map(i => i.lineId === item.lineId
+                        ? { ...i, unitPrice: price, total: Math.round(i.quantity * price * 100) / 100 } : i))}
+                      className="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-center" />
+                  </td>
                   <td className="p-3 font-medium">{formatCurrency(item.total)}</td>
                   <td className="p-3">
                     <button onClick={() => setItems(removeLine(items, item.lineId))} className="p-1 hover:bg-red-50 rounded">
@@ -258,6 +283,11 @@ export default function EditInvoice() {
           </div>
           <div className="text-left space-y-1">
             <div className="text-sm text-slate-500">المجموع: {formatCurrency(subtotal)}</div>
+            {discount > subtotal + 0.005 && (
+              <div data-testid="discount-over-subtotal" className="text-sm font-bold text-red-600 dark:text-red-400">
+                الخصم أكبر من المجموع — الصافي مش صفر، صحّح الخصم قبل الحفظ.
+              </div>
+            )}
             <div className="text-xl font-bold text-secondary">الصافي: {formatCurrency(total)}</div>
             {creditBalance > 0 && (
               <div className="text-sm text-amber-600 dark:text-amber-400">رصيد دائن للعميل: {formatCurrency(creditBalance)}</div>
@@ -265,9 +295,13 @@ export default function EditInvoice() {
             {overpaidAfterEdit > 0.005 && (
               <div className="text-sm text-amber-600 dark:text-amber-400">دفعة زيادة على الفاتورة بعد التعديل: {formatCurrency(overpaidAfterEdit)} (هتطلب تأكيد قبل الحفظ)</div>
             )}
-            {Number((invoice as any).overpaidGap) > 0.005 && (
-              <div className="text-sm text-amber-600 dark:text-amber-400">دفعة زيادة مسجلة: {formatCurrency(Number((invoice as any).overpaidGap))}</div>
-            )}
+            {(() => {
+              // M-022: محسوبة من المصدر الواحد مش الحقل المخزن
+              const gap = invoiceOverpaid(invoice as any, data.collections, data.returns as any);
+              return gap > 0.005 ? (
+                <div className="text-sm text-amber-600 dark:text-amber-400">دفعة زيادة مسجلة: {formatCurrency(gap)}</div>
+              ) : null;
+            })()}
           </div>
         </div>
 

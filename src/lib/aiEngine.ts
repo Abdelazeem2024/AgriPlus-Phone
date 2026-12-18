@@ -10,21 +10,15 @@ import { activeReturns } from './returns';
 import type { AppData } from '../db/storage';
 import { computeProfit, profitValueLabel } from './profit';
 import { totalExpenses, applyExpensesToProfit } from './expenses';
-import { localDateString } from './utils';
+import { localDateString, formatQuantity, formatCurrency } from './utils';
+import { normalizeSearchText } from './searchNormalize';
 import { customerBalance, customerLedger, belongsToCustomer, isAmbiguousOrphan } from './statement';
 import { repBalance } from './repBalance';
+import { profitGateLocked, PROFIT_LOCKED_LABEL } from './profitGate';
 
+// M-064: نفس تطبيع بحث الشاشات (همزات/ة/ى/أرقام عربية) — دالة واحدة
 export function normalizeArabic(text: string): string {
-  return text
-    .replace(/[أإآا]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/[ىي]/g, 'ي')
-    .replace(/ؤ/g, 'و')
-    .replace(/ئ/g, 'ي')
-    .replace(/[\u064B-\u0652]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+  return normalizeSearchText(text);
 }
 
 function levenshtein(a: string, b: string): number {
@@ -144,16 +138,17 @@ export type IntentType =
 interface IntentPattern { type: IntentType; keywords: string[][]; }
 
 const INTENT_PATTERNS: IntentPattern[] = [
-  { type: 'profit_summary', keywords: [['ربح', 'ارباح', 'صافي'], []] },
+  { type: 'profit_summary', keywords: [['ربح', 'ارباح', 'صافي', 'مكسب', 'كسبنا', 'ربحنا'], []] },
   { type: 'customers_with_debt', keywords: [['عملاء', 'زباين'], ['مديونين', 'مديونيه', 'عليهم', 'متاخرين']] },
-  { type: 'sales_summary', keywords: [['مبيعات', 'بيع', 'فواتير'], []] },
-  { type: 'collections_summary', keywords: [['تحصيلات', 'تحصيل', 'محصل'], []] },
+  { type: 'sales_summary', keywords: [['مبيعات', 'بيع', 'فواتير', 'بعنا', 'بيعنا'], []] },
+  { type: 'collections_summary', keywords: [['تحصيلات', 'تحصيل', 'محصل', 'قبضنا', 'حصلنا'], []] },
   { type: 'low_stock', keywords: [['مخزون', 'اصناف', 'صنف'], ['قارب', 'ناقص', 'اوشك', 'قرب', 'خلص']] },
   { type: 'top_customers', keywords: [['اكثر', 'اكتر', 'افضل', 'اعلى'], ['عملاء', 'عميل']] },
   { type: 'product_stock', keywords: [['رصيد', 'مخزون', 'كميه', 'موجود'], ['صنف', 'منتج']] }
 ];
 
-const DEBT_INQUIRY_RE = /(عليه|عليها|له|مديون|رصيد|حساب|مستحق)\s*(كام|ايه|قد ايه)?|كام\s*(عليه|عليها|له)/;
+// B5/F-05: حدود كلمة — «الله» في التحية كانت بتطابق «له» فتتحول التحية لسؤال مديونية
+const DEBT_INQUIRY_RE = /(^|\s)(عليه|عليها|له|مديون|رصيد|حساب|مستحق)(\s|$)|كام\s+(عليه|عليها|له)(\s|$)/;
 
 export function matchIntent(text: string): { intent: IntentType; personQuery?: string } {
   const n = normalizeArabic(text);
@@ -182,26 +177,43 @@ export function matchIntent(text: string): { intent: IntentType; personQuery?: s
 
 /** رد التحية بصفة عامة — لا يتدخل أبداً لو السؤال فيه نية حسابية. */
 export function greetingReply(rawText: string): string | null {
-  const n = normalizeArabic(rawText).replace(/[؟?!.,،؛:«»"']/g, ' ').replace(/\s+/g, ' ').trim();
+  // F-05: علامات الترقيم والإيموجي ما تكسرش حدود الكلمة («وحشتنا😍»)
+  const n = normalizeArabic(rawText).replace(/[؟?!.,،؛:«»"']/g, ' ')
+    .replace(/[^\u0600-\u06FFa-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!n) return null;
   const words = n.split(' ');
+  // F-05: التحية في أي مكان من الجملة («يا وحشتنا يا راجل»)، بحدود كلمة
+  // كاملة فما تلقطش جزء كلمة. النية الحسابية بتتفحص قبل التحية أصلاً في
+  // understandAndExecute، فتوسيع التحية ما بيبلعش سؤال حسابي.
   const has = (...phrases: string[]) => phrases.some(ph => {
     const np = normalizeArabic(ph);
-    return n === np || n.startsWith(np + ' ') || n.endsWith(' ' + np);
+    return (' ' + n + ' ').includes(' ' + np + ' ');
   });
-  if (has('السلام عليكم ورحمه الله وبركاته','السلام عليكم','سلام عليكم','السلام عليك'))
+  if (has('السلام عليكم ورحمه الله وبركاته','السلام عليكم','سلام عليكم','السلام عليك','وعليكم السلام'))
     return 'وعليكم السلام ورحمة الله وبركاته، أهلاً بيك. اسألني عن أرباحك أو مبيعاتك أو مخزونك.';
-  if (has('صباح الخير','صباح النور','صباح الفل','صباح الورد','صباحك'))
+  if (has('صباح الخير','صباح النور','صباح الفل','صباح الورد','صباحك','صباحو','نهارك ابيض','نهارك سعيد'))
     return 'صباح النور، أهلاً بيك. تحب تعرف إيه عن المحل النهاردة؟';
-  if (has('مساء الخير','مساء النور','مساء الفل','مساء الورد','مساءك'))
+  if (has('مساء الخير','مساء النور','مساء الفل','مساء الورد','مساءك','مساءو','ليلتك سعيده','ليله سعيده'))
     return 'مساء النور، أهلاً بيك. تحب تعرف إيه عن المحل النهاردة؟';
-  if (has('اخبارك ايه','اخبارك','عامل ايه','عامله ايه','ازيك','ازيكم','كيف حالك','كيفك','شلونك','ايه الاخبار','اخبار الدنيا'))
+  if (has('رمضان كريم','رمضان مبارك','مبارك عليك الشهر','تقبل الله'))
+    return 'الله أكرم، رمضان مبارك عليك. اسألني عن أي حاجة في بيانات المحل.';
+  if (has('كل سنه وانت طيب','كل سنه وانتو طيبين','كل سنه وانتم طيبين','كل عام وانت بخير','كل عام وانتم بخير','سنه سعيده','عيد ميلاد سعيد','عيد سعيد','عيد مبارك','جمعه مباركه'))
+    return 'وانت طيب وبخير، تسلم. اسألني عن أي حاجة في بيانات المحل.';
+  if (has('الف مبروك','مبروك','بالتوفيق','ربنا يوفقك'))
+    return 'الله يبارك فيك، تسلم. اسألني عن أي حاجة في بيانات المحل.';
+  if (has('وحشتنا','وحشتني','وحشتوني','فينك','من زمان ما شفناك','غايب ليه'))
+    return 'وانت كمان وحشتنا، الحمد لله تمام. اسألني عن أي حاجة في بيانات المحل.';
+  if (has('طمنا عليك','طمني عليك','طمنونا عليكم','الاخبار ايه','ايه الاخبار','اخبارك ايه','اخبارك','شو اخبارك','اخبار الدنيا',
+          'عامل ايه','عامله ايه','عاملين ايه','ازيك','ازيكم','ازي الحال','كيف حالك','كيف الحال','كيف الاحوال','كيفك','شلونك',
+          'انت بخير','صحتك عامله ايه','يومك عامل ايه'))
     return 'الحمد لله تمام، شكراً لسؤالك. اسألني عن أي حاجة في بيانات المحل.';
-  if (has('اهلا وسهلا','اهلا بيك','اهلا','مرحبا','هلا','هاي','هالو','hello','hi','hey','تحياتي','يومك سعيد','نهارك سعيد','ليله سعيده'))
+  if (words.length <= 3 && has('تمام','انت تمام','كله تمام','تمام التمام'))
+    return 'تمام الحمد لله. تحب تعرف إيه عن المحل؟';
+  if (has('اهلا وسهلا','اهلا بيك','اهلا','مرحبا بيك','مرحبا','يا مرحبا','يا هلا','هلا والله','هلا','هاي','هالو','hello','hi','hey','تحياتي','يومك سعيد','نورت','منور'))
     return 'أهلاً بيك. اسألني عن أرباحك أو مبيعاتك أو مخزونك.';
-  if (has('شكرا','شكرا ليك','متشكر','تسلم','جزاك الله خيرا','بارك الله فيك'))
+  if (has('شكرا جزيلا','الف شكر','شكرا ليك','شكرا','متشكر','مشكور','تسلم ايدك','تسلم','يسلمو','كتر خيرك','جزاك الله خيرا','جزاك الله خير','بارك الله فيك','ربنا يخليك','الله يخليك'))
     return 'العفو، في خدمتك دايماً.';
-  if (has('مع السلامه','الى اللقاء','باي','تصبح على خير'))
+  if (has('مع الف سلامه','مع السلامه','في امان الله','اشوفك على خير','نتقابل على خير','الى اللقاء','سلامات','باي باي','باي','تصبح على خير'))
     return 'مع السلامة، يومك سعيد.';
   if (words.length <= 3 && has('سلام','تحيه','صباح','مساء'))
     return 'أهلاً بيك. اسألني عن أي حاجة في بيانات المحل.';
@@ -219,7 +231,8 @@ export interface AIResult {
 }
 
 function money(n: number) {
-  return n.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // M-089: عملة الإعدادات، مش «جنيه» ثابتة
+  return formatCurrency(n);
 }
 
 /**
@@ -265,6 +278,16 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
 
   switch (intent) {
     case 'profit_summary': {
+      // M-002: المساعد ما يكسرش كلمة سر الأرباح — نفس بوابة صفحة الأرباح
+      // والتقارير، وبلا أي رقم ربح/تكلفة في الرد المقفول.
+      if (profitGateLocked((data as any).settings)) {
+        return {
+          understood: true, intent,
+          title: 'الأرباح مقفولة',
+          summary: `${PROFIT_LOCKED_LABEL} — افتح صفحة الأرباح بكلمة المرور الأول، وبعدها اسألني.`,
+          stats: [{ label: 'صافي الربح', value: PROFIT_LOCKED_LABEL, tone: 'neutral' as const }]
+        };
+      }
       const invoices = dateRange ? data.invoices.filter(i => i.date >= dateRange.from && i.date <= dateRange.to) : data.invoices;
       const returns = dateRange ? activeReturns(data.returns).filter(r => r.date >= dateRange.from && r.date <= dateRange.to) : activeReturns(data.returns);
       // نفس دالة صفحة الأرباح بالضبط — رقم واحد للمحل في كل مكان
@@ -278,11 +301,11 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
         understood: true, intent,
         title: `صافي الربح — ${dateRange?.label || 'كل الفترات'}`,
         summary: costKnown
-          ? `صافي الربح ${dateRange?.label || 'الإجمالي'} هو ${profitValueLabel(profit, money)} جنيه، من ${invoices.length} فاتورة.`
-          : `صافي الربح غير معروف: فيه ${unknownItems} بند بدون تكلفة مسجَّلة من ${invoices.length} فاتورة — `
+          ? `صافي الربح ${dateRange?.label || 'الإجمالي'} هو ${profitValueLabel(profit, money)}، من ${formatQuantity(invoices.length)} فاتورة.`
+          : `صافي الربح غير معروف: فيه ${formatQuantity(unknownItems)} بند بدون تكلفة مسجَّلة من ${formatQuantity(invoices.length)} فاتورة — `
             + (profit.hasKnownPart
-              ? `المعروف ${money(profit.knownProfit)} جنيه، وناقص ${profit.unknownQty} وحدة بتكلفة غير معروفة. سجّل تكلفتها الأول.`
-              : `ناقص ${profit.unknownQty} وحدة بتكلفة غير معروفة. سجّل تكلفتها الأول.`),
+              ? `المعروف ${money(profit.knownProfit)}، وناقص ${formatQuantity(profit.unknownQty)} وحدة بتكلفة غير معروفة. سجّل تكلفتها الأول.`
+              : `ناقص ${formatQuantity(profit.unknownQty)} وحدة بتكلفة غير معروفة. سجّل تكلفتها الأول.`),
         stats: [
           { label: 'المبيعات', value: money(sales) },
           { label: 'التكلفة', value: cost > 0 ? `${money(cost)} (المعروف)` : 'غير معروف' },
@@ -299,9 +322,9 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       return {
         understood: true, intent,
         title: `المبيعات — ${dateRange?.label || 'كل الفترات'}`,
-        summary: `إجمالي المبيعات ${dateRange?.label || ''} هو ${money(total)} جنيه من ${invoices.length} فاتورة.`,
+        summary: `إجمالي المبيعات ${dateRange?.label || ''} هو ${money(total)} من ${formatQuantity(invoices.length)} فاتورة.`,
         stats: [
-          { label: 'عدد الفواتير', value: String(invoices.length) },
+          { label: 'عدد الفواتير', value: formatQuantity(invoices.length) },
           { label: 'إجمالي المبيعات', value: money(total), tone: 'good' }
         ],
         table: {
@@ -317,7 +340,7 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       return {
         understood: true, intent,
         title: `التحصيلات — ${dateRange?.label || 'كل الفترات'}`,
-        summary: `إجمالي ما تم تحصيله ${dateRange?.label || ''} هو ${money(total)} جنيه.`,
+        summary: `إجمالي ما تم تحصيله ${dateRange?.label || ''} هو ${money(total)}.`,
         stats: [{ label: 'إجمالي التحصيلات', value: money(total), tone: 'good' }]
       };
     }
@@ -337,9 +360,9 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       return {
         understood: true, intent,
         title: 'العملاء المديونون',
-        summary: `يوجد ${rows.length} عميلاً عليهم مديونية، بإجمالي ${money(totalDebt)} جنيه.`,
+        summary: `يوجد ${formatQuantity(rows.length)} عميلاً عليهم مديونية، بإجمالي ${money(totalDebt)}.`,
         stats: [
-          { label: 'عدد العملاء المديونين', value: String(rows.length) },
+          { label: 'عدد العملاء المديونين', value: formatQuantity(rows.length) },
           { label: 'إجمالي المديونيات', value: money(totalDebt), tone: 'bad' }
         ],
         table: { headers: ['العميل', 'الهاتف', 'المديونية'], rows: rows.map(r => [r.name, r.phone || '—', money(r.balance)]) }
@@ -357,11 +380,11 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       // أكثر من واحد يطابق: نسأل المستخدم يختار، ما نعرضش رصيد أول واحد (E25)
       if (cList.length > 1) {
         return { understood: false, intent, title: 'أي عميل؟',
-          needsClarification: `في ${cList.length} عملاء يطابقوا «${query}»: ${names(cList)}. اكتب الاسم بالكامل.` };
+          needsClarification: `في ${formatQuantity(cList.length)} عملاء يطابقوا «${query}»: ${names(cList)}. اكتب الاسم بالكامل.` };
       }
       if (cList.length === 0 && rList.length > 1) {
         return { understood: false, intent, title: 'أي مندوب؟',
-          needsClarification: `في ${rList.length} مندوبين يطابقوا «${query}»: ${names(rList)}. اكتب الاسم بالكامل.` };
+          needsClarification: `في ${formatQuantity(rList.length)} مندوبين يطابقوا «${query}»: ${names(rList)}. اكتب الاسم بالكامل.` };
       }
       const customer = cList[0] || null;
       const rep = rList[0] || null;
@@ -399,8 +422,8 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
           understood: true, intent,
           title: `كشف حساب مبسّط — العميل ${customer.name}`,
           summary: led.balance > 0
-            ? `العميل ${customer.name} عليه مديونية قدرها ${money(led.balance)} جنيه.`
-            : (led.balance < 0 ? `العميل ${customer.name} له رصيد ${money(Math.abs(led.balance))} جنيه.` : `لا توجد مديونية على العميل ${customer.name}.`),
+            ? `العميل ${customer.name} عليه مديونية قدرها ${money(led.balance)}.`
+            : (led.balance < 0 ? `العميل ${customer.name} له رصيد ${money(Math.abs(led.balance))}.` : `لا توجد مديونية على العميل ${customer.name}.`),
           stats: nonZero
         };
       }
@@ -421,15 +444,19 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
         // بيشتري منها. موجب = **المستحق للمندوب على المحل** (المحل استلم بضاعة
         // أكتر مما سدّد)، سالب = المستحق للمحل على المندوب (سدّد أكتر مما استلم).
         summary: !repBal.balanceKnown
-          ? `الرصيد مش محسوب: فيه قيمة غير معروفة (استلامات ${repBal.unknownCostQty} وحدة، مرتجعات ${repBal.returnsUnknownQty} وحدة) — المعروف ${money(balance)} جنيه. محتاج تحدد التكلفة الأول.`
+          ? `الرصيد مش محسوب: فيه قيمة غير معروفة (أول مدة ${formatQuantity((repBal as any).openingUnknownQty || 0)} وحدة، استلامات ${formatQuantity(repBal.unknownCostQty)} وحدة، مرتجعات ${formatQuantity(repBal.returnsUnknownQty)} وحدة) — المعروف ${money(balance)}. محتاج تحدد التكلفة الأول.`
           // R38b (تصحيح المالك ٨:٤٧ م): المندوب دائن للمحل — الموجب = المحل استلم
           // بضاعة أكتر مما دفع ⇒ المستحق للمندوب على المحل، والسالب = المحل دفع
           // أكتر مما استلم ⇒ المستحق للمحل على المندوب. نفس صياغة الكشف بالحرف.
-          : balance > 0 ? `المستحق للمندوب ${repFound.name} على المحل: ${money(balance)} جنيه (بضاعة استلمها المحل ولم تُسدَّد).`
-          : balance < 0 ? `المستحق للمحل على المندوب ${repFound.name}: ${money(Math.abs(balance))} جنيه (دفع أكتر مما استلم).`
+          : balance > 0 ? `المستحق للمندوب ${repFound.name} على المحل: ${money(balance)} (بضاعة استلمها المحل ولم تُسدَّد).`
+          : balance < 0 ? `المستحق للمحل على المندوب ${repFound.name}: ${money(Math.abs(balance))} (دفع أكتر مما استلم).`
           : `لا يوجد مستحق للمحل ولا للمندوب ${repFound.name} — مسدَّد بالكامل.`,
         stats: [
-          { label: 'إجمالي البضاعة المستلمة', value: repBal.unknownCostQty > 0 ? `${money(received)} (المعروف) — ناقص ${repBal.unknownCostQty} وحدة بتكلفة غير معروفة` : money(received) },
+          // F-09: أول مدة تحت المندوب بند ظاهر لوحده — من غيره الأرقام ما تجمعش (درس AGP-084)
+          ...(Math.abs(Number((repBal as any).openingValue) || 0) > 0.005 || Number((repBal as any).openingUnknownQty) > 0
+            ? [{ label: 'بضاعة أول المدة تحت المندوب (دين على المحل)', value: Number((repBal as any).openingUnknownQty) > 0 ? `${money(Number((repBal as any).openingValue) || 0)} (المعروف) — ناقص ${formatQuantity(Number((repBal as any).openingUnknownQty))} وحدة بتكلفة غير معروفة` : money(Number((repBal as any).openingValue) || 0) }]
+            : []),
+          { label: 'إجمالي البضاعة المستلمة', value: repBal.unknownCostQty > 0 ? `${money(received)} (المعروف) — ناقص ${formatQuantity(repBal.unknownCostQty)} وحدة بتكلفة غير معروفة` : money(received) },
           { label: 'إجمالي المدفوع له نقدًا', value: money((repBal as any).cashPaid ?? paid) },
           ...(Math.abs(Number((repBal as any).bonusTotal) || 0) > 0.005
             ? [{ label: 'مكافآت مندوب (غير نقدية)', value: money(Number((repBal as any).bonusTotal)) }] : []),
@@ -456,9 +483,9 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       return {
         understood: true, intent,
         title: 'أصناف قاربت على النفاد',
-        summary: `يوجد ${rows.length} صنفاً وصل أو اقترب من الحد الأدنى للمخزون.`,
-        stats: [{ label: 'عدد الأصناف الناقصة', value: String(rows.length), tone: 'bad' }],
-        table: { headers: ['الصنف', 'الرصيد الحالي', 'الحد الأدنى'], rows: rows.map(p => [p.name, p.currentStock, p.minStock]) }
+        summary: `يوجد ${formatQuantity(rows.length)} صنفاً وصل أو اقترب من الحد الأدنى للمخزون.`,
+        stats: [{ label: 'عدد الأصناف الناقصة', value: formatQuantity(rows.length), tone: 'bad' }],
+        table: { headers: ['الصنف', 'الرصيد الحالي', 'الحد الأدنى'], rows: rows.map(p => [p.name, formatQuantity(p.currentStock), formatQuantity(p.minStock)]) }
       };
     }
 
@@ -467,7 +494,7 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       const pList = pMatch.exact.length ? pMatch.exact : pMatch.partial;
       if (pList.length > 1) {
         return { understood: false, intent, title: 'أي صنف؟',
-          needsClarification: `في ${pList.length} أصناف تطابق «${text}»: ${pList.slice(0, 6).map(p => p.name).join('، ')}. اكتب اسم الصنف بالكامل.` };
+          needsClarification: `في ${formatQuantity(pList.length)} أصناف تطابق «${text}»: ${pList.slice(0, 6).map(p => p.name).join('، ')}. اكتب اسم الصنف بالكامل.` };
       }
       const product = pList[0] || null;
       if (!product) {
@@ -476,10 +503,10 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       return {
         understood: true, intent,
         title: `رصيد المخزون — ${product.name}`,
-        summary: `الرصيد الحالي لصنف ${product.name} هو ${product.currentStock} وحدة.`,
+        summary: `الرصيد الحالي لصنف ${product.name} هو ${formatQuantity(product.currentStock)} وحدة.`,
         stats: [
-          { label: 'الرصيد الحالي', value: String(product.currentStock), tone: product.currentStock <= product.minStock ? 'bad' : 'good' },
-          { label: 'الحد الأدنى', value: String(product.minStock) },
+          { label: 'الرصيد الحالي', value: formatQuantity(product.currentStock), tone: product.currentStock <= product.minStock ? 'bad' : 'good' },
+          { label: 'الحد الأدنى', value: formatQuantity(product.minStock) },
           { label: 'سعر البيع', value: money(product.salePrice) }
         ]
       };
@@ -508,7 +535,7 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
       return {
         understood: true, intent,
         title: 'أكثر العملاء شراءً',
-        summary: rows.length ? `العميل الأول هو ${rows[0].name} بصافي مشتريات ${money(rows[0].total)} جنيه (مشتريات ${money(rows[0].gross)} − مرتجعات ${money(rows[0].returns)}).` : 'لا توجد بيانات كافية بعد.',
+        summary: rows.length ? `العميل الأول هو ${rows[0].name} بصافي مشتريات ${money(rows[0].total)} (مشتريات ${money(rows[0].gross)} − مرتجعات ${money(rows[0].returns)}).` : 'لا توجد بيانات كافية بعد.',
         table: {
           headers: ['الترتيب', 'العميل', 'مشتريات', 'مرتجعات', 'صافي المشتريات'],
           rows: rows.map((r, i) => [i + 1, r.name, money(r.gross), money(r.returns), money(r.total)])

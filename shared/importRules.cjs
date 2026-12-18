@@ -76,7 +76,19 @@ function needNonNegative(problems, row, path, field, label) {
 }
 function needNumber(problems, row, path, field, label) {
   const v = row?.[field];
-  if (v == null) return;
+  if (v === null) {
+    problems.push({ path: `${path}.${field}`, message: `${label}: \u0627\u0644\u0642\u064A\u0645\u0629 null \u2014 \u062D\u0642\u0644 \u0641\u0644\u0648\u0633 \u0641\u0627\u0636\u064A \u0628\u064A\u062A\u0635\u0641\u0651\u0631 \u0628\u0635\u0645\u062A\u060C \u0645\u0631\u0641\u0648\u0636` });
+    return;
+  }
+  if (v === void 0) return;
+  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} \xAB${String(v)}\xBB \u0645\u0634 ${MONEY}` });
+}
+function needRequiredMoney(problems, row, path, field, label) {
+  const v = row?.[field];
+  if (v == null || v === "") {
+    problems.push({ path: `${path}.${field}`, message: `${label}: \u0645\u0641\u064A\u0634 \u0642\u064A\u0645\u0629 \u2014 \u062D\u0642\u0644 \u0641\u0644\u0648\u0633 \u0645\u0637\u0644\u0648\u0628 \u0641\u0627\u0636\u064A \u0628\u064A\u062A\u0635\u0641\u0651\u0631 \u0628\u0635\u0645\u062A\u060C \u0645\u0631\u0641\u0648\u0636` });
+    return;
+  }
   if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} \xAB${String(v)}\xBB \u0645\u0634 ${MONEY}` });
 }
 function needRequiredNonNegative(problems, row, path, field, label, opts = {}) {
@@ -149,8 +161,27 @@ function validateImportData(input) {
     }
   } catch {
   }
-  if (!Array.isArray(input.customers)) {
-    return [{ path: "customers", message: "\u0627\u0644\u0645\u0644\u0641 \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0642\u0627\u0626\u0645\u0629 \u0639\u0645\u0644\u0627\u0621" }];
+  if (input.customers !== void 0 && !Array.isArray(input.customers)) {
+    return [{ path: "customers", message: "\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0639\u0645\u0644\u0627\u0621 \u0641\u064A \u0627\u0644\u0645\u0644\u0641 \u0645\u0634 \u0642\u0627\u0626\u0645\u0629" }];
+  }
+  const anySection = [
+    "customers",
+    "products",
+    "invoices",
+    "representatives",
+    "collections",
+    "returns",
+    "stockReceipts",
+    "payments",
+    "expenses",
+    "representativeReturns",
+    "openingStockDocs",
+    "inventoryLayers",
+    "stockMovements",
+    "auditLogs"
+  ].some((k) => Array.isArray(input[k]));
+  if (!anySection) {
+    return [{ path: "(\u0627\u0644\u0645\u0644\u0641)", message: "\u0627\u0644\u0645\u0644\u0641 \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0623\u064A \u0642\u0633\u0645 \u0628\u064A\u0627\u0646\u0627\u062A" }];
   }
   const d = remappedForValidation(input);
   const productIds = new Set((d.products || []).map((p2) => String(p2?.id ?? "")));
@@ -225,7 +256,7 @@ function validateImportData(input) {
       if (r?.customerId && !customerIds.has(String(r.customerId))) {
         problems.push({ path: `returns[${i}]`, message: `${rowName(r, i, "\u0645\u0631\u062A\u062C\u0639")}: \u0627\u0644\u0639\u0645\u064A\u0644 \xAB${r.customerId}\xBB \u0645\u0634 \u0645\u0648\u062C\u0648\u062F` });
       }
-      if (r?.invoiceId && !invoiceIds.has(String(r.invoiceId))) {
+      if (r?.invoiceId && !invoiceIds.has(String(r.invoiceId)) && !(r.cancelledAt && r.invoiceDeleted)) {
         problems.push({ path: `returns[${i}]`, message: `${rowName(r, i, "\u0645\u0631\u062A\u062C\u0639")}: \u0645\u0631\u0628\u0648\u0637 \u0628\u0641\u0627\u062A\u0648\u0631\u0629 \u0645\u0634 \u0645\u0648\u062C\u0648\u062F\u0629 \xAB${r.invoiceId}\xBB` });
       }
     });
@@ -235,7 +266,8 @@ function validateImportData(input) {
     const label = rowName(inv, i, "\u0641\u0627\u062A\u0648\u0631\u0629");
     needDate(problems, inv, path, label);
     needItems(problems, inv, path, label);
-    for (const f of ["subtotal", "discount", "total", "paid"]) needNumber(problems, inv, path, f, `${label}: ${f}`);
+    for (const f of ["subtotal", "discount", "paid"]) needNumber(problems, inv, path, f, `${label}: ${f}`);
+    needRequiredMoney(problems, inv, path, "total", `${label}: \u0627\u0644\u0625\u062C\u0645\u0627\u0644\u064A`);
     for (const f of ["subtotal", "discount", "total", "paid"]) needNonNegative(problems, inv, path, f, `${label}: ${f}`);
     (inv?.items || []).forEach((it, j) => {
       const ip = `${path}.items[${j}]`;
@@ -282,7 +314,8 @@ function validateImportData(input) {
     const label = rowName(r, i, "\u0645\u0631\u062A\u062C\u0639");
     needDate(problems, r, path, label);
     needItems(problems, r, path, label);
-    for (const f of ["total", "totalCost", "refundAmount"]) needNumber(problems, r, path, f, `${label}: ${f}`);
+    for (const f of ["totalCost", "refundAmount"]) needNumber(problems, r, path, f, `${label}: ${f}`);
+    needRequiredMoney(problems, r, path, "total", `${label}: \u0627\u0644\u0625\u062C\u0645\u0627\u0644\u064A`);
     for (const f of ["total", "totalCost", "refundAmount"]) needNonNegative(problems, r, path, f, `${label}: ${f}`);
     (r?.items || []).forEach((it, j) => {
       const ip = `${path}.items[${j}]`;
@@ -311,13 +344,13 @@ function validateImportData(input) {
   (d.collections || []).forEach((c, i) => {
     const path = `collections[${i}]`;
     needDate(problems, c, path, rowName(c, i, "\u062A\u062D\u0635\u064A\u0644"));
-    needNumber(problems, c, path, "amount", `${rowName(c, i, "\u062A\u062D\u0635\u064A\u0644")}: \u0627\u0644\u0645\u0628\u0644\u063A`);
+    needRequiredMoney(problems, c, path, "amount", `${rowName(c, i, "\u062A\u062D\u0635\u064A\u0644")}: \u0627\u0644\u0645\u0628\u0644\u063A`);
     needNonNegative(problems, c, path, "amount", `${rowName(c, i, "\u062A\u062D\u0635\u064A\u0644")}: \u0627\u0644\u0645\u0628\u0644\u063A`);
   });
   (d.payments || []).forEach((p, i) => {
     const path = `payments[${i}]`;
     const label = rowName(p, i, "\u062F\u0641\u0639\u0629");
-    needNumber(problems, p, path, "amount", `${label}: \u0627\u0644\u0645\u0628\u0644\u063A`);
+    needRequiredMoney(problems, p, path, "amount", `${label}: \u0627\u0644\u0645\u0628\u0644\u063A`);
     needNonNegative(problems, p, path, "amount", `${label}: \u0627\u0644\u0645\u0628\u0644\u063A`);
     if (repOrphan(p?.representativeId)) {
       problems.push({ path: `${path}.representativeId`, message: `${label}: \u0627\u0644\u0645\u0646\u062F\u0648\u0628 \xAB${p.representativeId}\xBB \u0645\u0634 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0645\u0646\u062F\u0648\u0628\u064A\u0646` });
@@ -331,7 +364,7 @@ function validateImportData(input) {
     const path = `expenses[${i}]`;
     const label = rowName(e, i, "\u0645\u0635\u0631\u0648\u0641");
     needDate(problems, e, path, label);
-    needNumber(problems, e, path, "amount", `${label}: \u0627\u0644\u0645\u0628\u0644\u063A`);
+    needRequiredMoney(problems, e, path, "amount", `${label}: \u0627\u0644\u0645\u0628\u0644\u063A`);
     if (e && isNumericLike(e.amount) && Number(e.amount) <= 0) {
       problems.push({ path: `${path}.amount`, message: `${label}: \u0627\u0644\u0645\u0628\u0644\u063A \u064A\u062C\u0628 \u0623\u0646 \u064A\u0643\u0648\u0646 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0635\u0641\u0631` });
     }
@@ -454,7 +487,7 @@ function validateImportData(input) {
     needNonNegative(problems, doc, path, "approvedValue", `${label}: \u0627\u0644\u0642\u064A\u0645\u0629 \u0627\u0644\u0645\u0639\u062A\u0645\u062F\u0629`);
     needNonNegative(problems, doc, path, "approvedUnknownLines", `${label}: \u0633\u0637\u0648\u0631 \u0627\u0644\u062A\u0643\u0644\u0641\u0629 \u063A\u064A\u0631 \u0627\u0644\u0645\u0639\u0631\u0648\u0641\u0629`);
     const checkOpeningLine = (it, ip, il) => {
-      needNumber(problems, it, ip, "quantity", `${il}: \u0627\u0644\u0643\u0645\u064A\u0629`);
+      needRequiredMoney(problems, it, ip, "quantity", `${il}: \u0627\u0644\u0643\u0645\u064A\u0629`);
       needRequiredNonNegative(problems, it, ip, "unitCost", `${il}: \u0627\u0644\u062A\u0643\u0644\u0641\u0629`, { allowNull: true });
       if (it && it.quantity != null && isNumericLike(it.quantity) && Number(it.quantity) <= 0) {
         problems.push({ path: `${ip}.quantity`, message: `${il}: \u0627\u0644\u0643\u0645\u064A\u0629 \u064A\u062C\u0628 \u0623\u0646 \u062A\u0643\u0648\u0646 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0635\u0641\u0631` });

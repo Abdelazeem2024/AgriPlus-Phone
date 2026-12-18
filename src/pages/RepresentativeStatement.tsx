@@ -1,18 +1,19 @@
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { ArrowRight, FileText } from 'lucide-react';
 import { useApp } from '../store/AppContext';
-import { formatCurrency, formatDate, localDateString } from '../lib/utils';
+import { formatCurrency, formatDate, localDateString, formatBalance } from '../lib/utils';
 import { exportArabicTablePdf } from '../lib/pdf';
 import { isCapacitorNative } from '../db/capacitorDb';
-import { repBalance, statementBalanceText, belongsToRep, statementPeriod, repReturnUnknownQtyWithLegacy, legacyAssumedUnknownQty } from '../lib/repBalance';
+import { repBalance, statementBalanceText, belongsToRep, statementPeriod, repReturnUnknownQtyWithLegacy, legacyAssumedUnknownQty, repOpeningRows } from '../lib/repBalance';
 
 /**
  * كشف حساب مندوب محاسبي كامل (صفحة مستقلة)
  *
  * R38b: الاتجاه (تصحيح المالك ١٤ ديسمبر ٨:٤٧ م): المندوب مندوب شركة المبيدات
  * والمحل بيشتري منه، فالمندوب **دائن** للمحل:
- *   الرصيد = المستلم − المرتجعات − المدفوعات.
+ *   الرصيد = أول مدة تحت المندوب + المستلم − المرتجعات − المدفوعات
+ *   (F-09، ١٨ ديسمبر ٢٠٢٦: أول المدة تحت المندوب دين على المحل له).
  *   رصيد **موجب** ⇒ المحل استلم بضاعة أكتر مما دفع ⇒ **المستحق للمندوب على المحل**.
  *   رصيد **سالب** ⇒ المحل دفع أكتر مما استلم ⇒ **المستحق للمحل على المندوب**.
  *   صفر ⇒ مسدَّد بالكامل. الرقم بيتطبع بإشارته (مفيش abs)، والكلام جنبه بيقول
@@ -24,6 +25,7 @@ export default function RepresentativeStatement() {
   const { data } = useApp();
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   const rep = data.representatives.find(r => r.id === id);
 
@@ -87,6 +89,25 @@ export default function RepresentativeStatement() {
       });
     }
 
+    // F-09 (قرار المالك ١٨ ديسمبر ٢٠٢٦): بضاعة أول المدة تحت المندوب دين
+    // على المحل له — سطر دائن في الكشف بتاريخ المستند (والدفعة الإضافية
+    // بتاريخها)، من نفس مصدر رقم الرصيد (repOpeningRows) فالكشف والقايمة
+    // ما يفترقوش، والمجهول منها يمنع الحكم على الرصيد زي الاستلام.
+    for (const row of repOpeningRows(data, rep)) {
+      allRows.push({
+        date: row.date,
+        type: 'بضاعة أول المدة',
+        ref: row.number || row.docId.slice(0, 8),
+        debit: row.value,
+        credit: 0,
+        unknownQty: row.unknownQty,
+        unknownRef: row.unknownQty > 0 ? `أول مدة ${row.date} (${row.number || row.docId.slice(0, 8)})` : undefined,
+        notes: row.lines.map((i: any) => `${i.productName}×${i.quantity}`).join('، ')
+          + (row.kind === 'extra_lot' ? ' | دفعة إضافية على مستند أول المدة' : ' | بضاعة أول المدة تحت المندوب — دين على المحل')
+          + (row.unknownQty > 0 ? ` | تكلفة غير معروفة: ${row.unknownQty} وحدة` : '')
+      });
+    }
+
     for (const ret of (data.representativeReturns || []).filter(r => belongsToRep(r, rep, data))) {
       // B2 (U-029): سطر المرتجع يحمل مجهوله — الرصيد الجاري بعده «مش محسوب»
       // والفترة اللي فيها المجهول ما تتحكمش برقم واثق.
@@ -120,7 +141,7 @@ export default function RepresentativeStatement() {
         debit: 0,
         credit: 0,
         infoAmount: gap,
-        notes: `دفعة زيادة ${gap} — الكاش المدفوع أكبر من إجمالي الاستلام بعد التعديل (بيان، مش داخل في الرصيد)`
+        notes: `دفعة زيادة ${gap} — بيان، مش داخل في الرصيد`
           + ((rc as any).overpaidNote ? ` | ${(rc as any).overpaidNote}` : '')
       });
     }
@@ -138,7 +159,7 @@ export default function RepresentativeStatement() {
 
     // B5/U-074/U-090: نفس اليوم المدين قبل الدائن (الترتيب الأبجدي للنوع
     // كان بيقدّم الدائن)، والبيان آخرًا.
-    const typeRank: Record<string, number> = { 'استلام بضاعة': 0, 'مرتجع بضاعة': 1, 'دفعة': 2, 'دفعة زيادة': 3 };
+    const typeRank: Record<string, number> = { 'بضاعة أول المدة': 0, 'استلام بضاعة': 0, 'مرتجع بضاعة': 1, 'دفعة': 2, 'دفعة زيادة': 3 };
     allRows.sort((a, b) => a.date.localeCompare(b.date)
       || (typeRank[a.type] ?? 9) - (typeRank[b.type] ?? 9)
       || a.ref.localeCompare(b.ref));
@@ -159,7 +180,7 @@ export default function RepresentativeStatement() {
       return { ...r, balance: running, balanceKnownAfter: period.periodRowsKnown[i] };
     });
     const periodUnknownReceiptQty = period.periodRows
-      .filter(r => r.type === 'استلام بضاعة').reduce((sum, r) => sum + (r.unknownQty || 0), 0);
+      .filter(r => r.type === 'استلام بضاعة' || r.type === 'بضاعة أول المدة').reduce((sum, r) => sum + (r.unknownQty || 0), 0);
     const periodUnknownReturnQty = period.periodRows
       .filter(r => r.type === 'مرتجع بضاعة').reduce((sum, r) => sum + (r.unknownQty || 0), 0);
     const totalDebit = period.totalDebit;
@@ -238,13 +259,18 @@ export default function RepresentativeStatement() {
             className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">طباعة المتصفح</button>
         )}
         <button
+          disabled={exporting}
           onClick={async () => {
-            if (!statement) return;
+            if (!statement || exporting) return;
+            setExporting(true);
+            try {
             await exportArabicTablePdf({
-              title: `كشف حساب مندوب — ${rep.name}`,
+              // M-015: الفترة وهاتف المندوب على المطبوع، ووقت الطباعة موسوم باسمه
+              title: `كشف حساب مندوب — ${rep.name} — الفترة: ${fromDate ? formatDate(fromDate) : 'من البداية'} إلى ${toDate ? formatDate(toDate) : 'لحد النهاردة'}${rep.phone ? ` | هاتف المندوب: ${rep.phone}` : ''}`,
               companyName: data.settings?.name,
+              companyPhone: data.settings?.phone,
               companyLogo: data.settings?.logo,
-              subtitle: `${rep.phone || ''} | ${new Date().toLocaleString('ar-EG')}`,
+              subtitle: `الفترة: ${fromDate ? formatDate(fromDate) : 'من البداية'} إلى ${toDate ? formatDate(toDate) : 'لحد النهاردة'}${rep.phone ? ` | هاتف المندوب: ${rep.phone}` : ''} | وقت الطباعة: ${new Date().toLocaleString('ar-EG')}`,
               headers: ['التاريخ', 'النوع', 'المرجع', 'دائن للمندوب (يزيد المستحق له)', 'مدين على المندوب (يقلّل المستحق له)', 'الرصيد', 'ملاحظات'],
               rows: [
                 ...((statement.opening !== 0 || !statement.openingKnown) ? [[
@@ -261,18 +287,23 @@ export default function RepresentativeStatement() {
                   : ((r.unknownQty || 0) > 0 ? `غير معروف (${r.unknownQty} وحدة)` : ''),
                 !(r as any).balanceKnownAfter ? 'مش محسوب' : Number(r.balance).toFixed(2),
                 r.notes || ''
-              ])],
+              ]),
+              // M-014: صف إجماليات الفترة على المطبوع (المُرحَّل منفصل فوق)
+              ['—', 'إجمالي الفترة', '—',
+                statement.totalDebit.toFixed(2), statement.totalCredit.toFixed(2),
+                statement.balanceKnown ? Number(statement.balance).toFixed(2) : 'مش محسوب', '']],
               // R21: الورقة اللي بتوصل للمندوب لازم تقول إن الرصيد ناقص، مش تطبع أرقام واثقة
               footerNote: statement.balanceKnown
                 ? undefined
-                : `الرصيد مش محسوب ${statement.periodLabel} — فيه قيمة غير معروفة (قبل الفترة ${statement.unknownBeforeQty} وحدة، استلامات الفترة ${statement.periodUnknownReceiptQty} وحدة، مرتجعات الفترة ${statement.periodUnknownReturnQty} وحدة). المعروف دائن للمندوب ${formatCurrency(statement.totalDebit)} ومدين على المندوب ${formatCurrency(statement.totalCredit)}`,
-              fileName: `rep-statement-${rep.name}-${localDateString()}.pdf`,
+                : `الرصيد مش محسوب — فيه قيمة غير معروفة (أول مدة أو استلام أو مرتجع) ${statement.periodLabel}: قبل الفترة ${statement.unknownBeforeQty} وحدة، أول مدة واستلامات الفترة ${statement.periodUnknownReceiptQty} وحدة، مرتجعات الفترة ${statement.periodUnknownReturnQty} وحدة). المعروف دائن للمندوب ${formatCurrency(statement.totalDebit)} ومدين على المندوب ${formatCurrency(statement.totalCredit)}`,
+              fileName: `كشف-حساب-مندوب-${rep.name}-${localDateString()}.pdf`,
               ltrColumns: [3, 4, 5]
             });
+            } finally { setExporting(false); }
           }}
-          className="mr-auto px-4 py-2 rounded-xl bg-slate-800 text-white text-sm hover:bg-slate-700"
+          className="mr-auto px-4 py-2 rounded-xl bg-slate-800 text-white text-sm hover:bg-slate-700 disabled:opacity-50"
         >
-          تصدير PDF
+          {exporting ? 'جاري التصدير' : 'تصدير PDF'}
         </button>
       </div>
 
@@ -318,9 +349,9 @@ export default function RepresentativeStatement() {
               </p>
               <p className="text-xs text-slate-400 mt-1">
                 {!statement.balanceKnown
-                  ? 'الرصيد مش محسوب — فيه قيمة غير معروفة (استلام أو مرتجع)، فمينفعش نحكم مين مدين لمين'
+                  ? 'الرصيد غير محسوب — قيمة غير معروفة'
                   : statement.balance > 0
-                    ? 'المستحق للمندوب على المحل (بضاعة استلمها المحل ولم تُسدَّد)'
+                    ? 'المستحق للمندوب على المحل'
                     : statement.balance < 0
                       ? 'المستحق للمحل على المندوب (دفع أكتر مما استلم)'
                       : 'مسدَّد بالكامل'}
@@ -328,8 +359,8 @@ export default function RepresentativeStatement() {
               {(statement as any).balanceAsOf ? (
                 <p data-testid="statement-all-time" className="text-xs text-slate-400 mt-1">
                   {(statement as any).balanceAllTimeKnown === false
-                    ? 'الرصيد الكلي لكل الزمن: — (فيه قيمة غير معروفة في فترة تانية)'
-                    : `الرصيد الكلي لكل الزمن لحد النهاردة: ${Number((statement as any).balanceAllTime || 0).toFixed(2)}`}
+                    ? 'الرصيد الكلي: — (قيمة غير معروفة)'
+                    : `الرصيد الكلي لحد النهاردة: ${Number((statement as any).balanceAllTime || 0).toFixed(2)}`}
                 </p>
               ) : null}
             </div>
@@ -356,7 +387,11 @@ export default function RepresentativeStatement() {
                     <td className="p-3 font-mono text-xs">—</td>
                     <td className="p-3">—</td>
                     <td className="p-3">—</td>
-                    <td className="p-3 font-bold">{statement.openingKnown ? formatCurrency(statement.opening) : 'مش محسوب'}</td>
+                    <td className="p-3 font-bold">{statement.openingKnown
+                      ? (statement.opening < -0.005
+                        ? formatBalance(statement.opening, { debit: 'مستحق للمندوب', credit: 'المندوب مدين للمحل', zero: 'مسدد' })
+                        : formatCurrency(statement.opening))
+                      : 'مش محسوب'}</td>
                     <td className="p-3 text-xs text-slate-500">حركة ما قبل بداية الفترة</td>
                   </tr>
                 )}
@@ -367,7 +402,7 @@ export default function RepresentativeStatement() {
                     <td className="p-3">{formatDate(r.date)}</td>
                     <td className="p-3">
                       <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                        r.type === 'استلام بضاعة' ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300' :
+                        (r.type === 'استلام بضاعة' || r.type === 'بضاعة أول المدة') ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300' :
                         r.type === 'مرتجع بضاعة' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300' :
                         r.type === 'دفعة زيادة' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200' :
                         'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300'
@@ -386,7 +421,11 @@ export default function RepresentativeStatement() {
                         : '—')}
                     </td>
                     <td className={`p-3 font-bold ${!(r as any).balanceKnownAfter ? 'text-slate-500' : r.balance > 0 ? 'text-orange-600' : r.balance < 0 ? 'text-blue-600' : ''}`}>
-                      {(r as any).balanceKnownAfter ? formatCurrency(r.balance) : 'مش محسوب'}
+                      {(r as any).balanceKnownAfter
+                        ? (r.balance < -0.005
+                          ? formatBalance(r.balance, { debit: 'مستحق للمندوب', credit: 'المندوب مدين للمحل', zero: 'مسدد' })
+                          : formatCurrency(r.balance))
+                        : 'مش محسوب'}
                     </td>
                     <td className="p-3 text-xs text-slate-500 max-w-[200px] truncate">{r.notes || '—'}</td>
                   </tr>
@@ -407,7 +446,7 @@ export default function RepresentativeStatement() {
           </div>
 
           <p className="text-xs text-slate-400 text-center">
-            الرصيد = قيمة البضاعة المستلمة (وقت الاستلام) − المرتجعات − المدفوعات · «دفعة زيادة» بيان بالمبلغ اللي دفعه المندوب فوق إجمالي الاستلام، مش داخل في الرصيد
+            الرصيد = أول مدة تحت المندوب + المستلم − المرتجعات − المدفوعات · «دفعة زيادة» بيان فقط
           </p>
         </>
       )}

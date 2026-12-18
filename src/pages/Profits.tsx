@@ -9,10 +9,24 @@ import { computeProfit, profitValueLabel } from '../lib/profit';
 import { totalExpenses, applyExpensesToProfit } from '../lib/expenses';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { hashPassword, verifyPassword, isDefaultPassword } from '../lib/password';
+import { unlockProfit, lockProfit, isProfitUnlocked, profitUnlockRemainingMs } from '../lib/profitGate';
+import { itemCostDetail } from '../lib/costs';
+import { invoiceLineNetsByIndex } from '../lib/returnPricing';
 
 export default function Profits() {
   const { data, updateSettings } = useApp();
-  const [unlocked, setUnlocked] = useState(false);
+  // M-002: فتح واحد لكل الأسطح بمهلة إعادة قفل
+  const [unlocked, setUnlocked] = useState(() => isProfitUnlocked());
+  useEffect(() => {
+    if (!unlocked) return;
+    // E998: المهلة من لحظة الفتح — فتح الشاشة تاني ما يمدّش الجلسة
+    const remaining = profitUnlockRemainingMs();
+    if (remaining <= 0) { lockProfit(); setUnlocked(false); return; }
+    const timer = setTimeout(() => { lockProfit(); setUnlocked(false); }, remaining + 50);
+    (timer as any)?.unref?.();
+    return () => clearTimeout(timer);
+  }, [unlocked]);
+  const [visibleCount, setVisibleCount] = useState(50);
   // تنبيه لو الكلمة لسه الافتراضية 1234 (E16)
   const [usingDefault, setUsingDefault] = useState(false);
   useEffect(() => {
@@ -23,6 +37,9 @@ export default function Profits() {
   const [password, setPassword] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  useEffect(() => { setVisibleCount(50); }, [fromDate, toDate]);
+  // M-016: فلتر مقلوب رسالته صريحة بدل أصفار صامتة
+  const invertedFilter = !!(fromDate && toDate && fromDate > toDate);
 
   // إعداد كلمة المرور لأول مرة
   // E-05 (R34): «لسه معيّنش» = فاضي **أو** الكلمة الافتراضية القديمة (1234 نصاً أو hash).
@@ -50,6 +67,7 @@ export default function Profits() {
     }
     // نخزّن hash مع salt — مفيش نص صريح في الملف ولا في قاعدة البيانات (E16)
     updateSettings({ profitPassword: await hashPassword(setupPass) });
+    unlockProfit();
     setUnlocked(true);
     setSetupPass('');
     setSetupConfirm('');
@@ -61,6 +79,7 @@ export default function Profits() {
     if (res.ok) {
       // ترقية صامتة: لو المخزَّن كان نصاً صريحاً قديماً، نحوّله لـhash فوراً
       if (res.migratedHash) updateSettings({ profitPassword: res.migratedHash });
+      unlockProfit();
       setUnlocked(true);
       setPassword('');
     } else {
@@ -158,10 +177,10 @@ export default function Profits() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="text-2xl font-bold">الأرباح</h2>
-          <p className="text-sm text-slate-500">تكلفة FIFO من فواتير الشراء − المبيعات</p>
+          <p className="text-sm text-slate-500">الأقدم أولًا</p>
         </div>
         <button onClick={() => setShowChange(true)} className="text-sm px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800">
-          تغيير كلمة السر
+          تغيير كلمة المرور
         </button>
       </div>
 
@@ -181,10 +200,16 @@ export default function Profits() {
         )}
       </div>
 
+      {invertedFilter && (
+        <div data-testid="profits-inverted-filter" className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 text-sm text-amber-800 dark:text-amber-200">
+          تاريخ «من» بعد «إلى»: الأرقام مش نتيجة — صحّح التواريخ.
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {[
           { label: 'إجمالي المبيعات', value: formatCurrency(sales), color: 'text-green-600 dark:text-green-400' },
-          { label: 'تكلفة المبيعات (FIFO)', value: cost > 0 ? `${formatCurrency(cost)} (المعروف)` : 'غير معروف', color: 'text-orange-600 dark:text-orange-400' },
+          { label: 'تكلفة المبيعات', value: cost > 0 ? `${formatCurrency(cost)} (المعروف)` : 'غير معروف', color: 'text-orange-600 dark:text-orange-400' },
           { label: 'الخصومات', value: formatCurrency(discounts), color: 'text-slate-600 dark:text-slate-300' },
           { label: 'قيمة المرتجعات', value: formatCurrency(returnsTotal), color: 'text-red-500 dark:text-red-400' },
           { label: 'تكلفة المرتجعات (معكوسة)', value: returnsCost > 0 ? `${formatCurrency(returnsCost)} (المعروف)` : 'غير معروف', color: 'text-blue-600 dark:text-blue-400' },
@@ -200,13 +225,9 @@ export default function Profits() {
 
       {!costIsKnown && (
         <div data-testid="profit-unknown-note" className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 text-sm text-amber-800 dark:text-amber-200">
-          <p className="font-semibold mb-1">ليه الأرقام دي «غير معروفة»؟</p>
-          <p>
-            الفواتير اللي اتسجلت قبل التحديث مافيهاش تكلفة مسجَّلة وقت البيع، فمفيش طريقة نعرف بيها الربح الحقيقي
-            بتاعها. سيبناها «غير معروفة» بدل ما نحسبها صفر — لأن الصفر معناه ربح كامل ما اتحققش.
-            أي فاتورة جديدة من بعد التحديث بتتسجل بتكلفتها، وربحها بيظهر عادي.
-          </p>
-          <p className="mt-1 text-xs opacity-80">عدد البنود المتأثرة في الفترة دي: {unknownCostItemsTotal}</p>
+          <p className="font-semibold mb-1">تكلفة غير معروفة</p>
+          <p>فواتير قبل التحديث بلا تكلفة — الربح غير معروف، مش صفر.</p>
+          <p className="mt-1 text-xs opacity-80">عدد البنود المتأثرة في الفترة دي: {unknownCostItemsTotal} — والوحدات مجهولة التكلفة: {profit.unknownQty} وحدة</p>
         </div>
       )}
 
@@ -225,7 +246,7 @@ export default function Profits() {
           <tbody>
             {filteredInvoices.length === 0 ? (
               <tr><td colSpan={6} className="p-8 text-center text-slate-400">لا توجد فواتير في الفترة</td></tr>
-            ) : filteredInvoices.map(inv => {
+            ) : filteredInvoices.slice(0, visibleCount).map(inv => {
               const costSummary = summarizeCost(inv.items, data.products);
               const invCost = costSummary.cost;
               const rowCostKnown = costSummary.unknownItems === 0;
@@ -236,9 +257,21 @@ export default function Profits() {
                   <td className="p-3">{inv.customerName}</td>
                   <td className="p-3">{formatDate(inv.date)}</td>
                   <td className="p-3">{formatCurrency(inv.total)}</td>
-                  <td className="p-3">{rowCostKnown ? formatCurrency(invCost) : 'غير معروف'}</td>
+                  <td className="p-3">{rowCostKnown ? formatCurrency(invCost) : (invCost > 0 ? `${formatCurrency(invCost)} (المعروف)` : 'غير معروف')}</td>
                   <td className={`p-3 font-bold ${!rowCostKnown ? 'text-slate-500' : invProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500 dark:text-red-400'}`}>
-                    {rowCostKnown ? formatCurrency(invProfit) : 'غير معروف'}
+                    {rowCostKnown ? formatCurrency(invProfit) : (() => {
+                      // M-016: الجزء المعروف من ربح السطر بيتقال، مش «غير معروف» على الكل
+                      const nets = invoiceLineNetsByIndex(inv as any);
+                      let knownSalesRow = 0;
+                      (inv.items || []).forEach((it: any, idx: number) => {
+                        const d = itemCostDetail(it, data.products);
+                        const qty = Number(it.quantity) || 0;
+                        if (qty > 0) knownSalesRow += (nets.get(idx)?.net ?? (Number(it.total) || 0)) * Math.min(1, d.knownQty / qty);
+                      });
+                      return costSummary.knownQty > 0
+                        ? `غير معروف (المعروف ${formatCurrency(Math.round((knownSalesRow - invCost) * 100) / 100)})`
+                        : 'غير معروف';
+                    })()}
                   </td>
                 </tr>
               );
@@ -247,13 +280,22 @@ export default function Profits() {
           <tfoot>
             <tr className="border-t-2 border-slate-300 dark:border-slate-600 font-bold">
               <td className="p-3" colSpan={3}>إجمالي ربح المبيعات (قبل المرتجعات)</td>
-              <td className="p-3">{costIsKnown ? formatCurrency(profit.sales) : 'غير معروف'}</td>
-              <td className="p-3">{costIsKnown ? formatCurrency(profit.cost) : 'غير معروف'}</td>
-              <td className="p-3">{costIsKnown ? formatCurrency(profit.salesProfit) : 'غير معروف'}</td>
+              {/* M-016: المبيعات المعروفة ما تتخفيش ورا جهل التكلفة */}
+              <td className="p-3">{formatCurrency(profit.sales)}</td>
+              <td className="p-3">{costIsKnown ? formatCurrency(profit.cost) : (profit.cost > 0 ? `${formatCurrency(profit.cost)} (المعروف)` : 'غير معروف')}</td>
+              <td className="p-3">{costIsKnown ? formatCurrency(profit.salesProfit) : (profit.hasKnownPart ? `غير معروف (المعروف ${formatCurrency(Math.round((profit.knownSales - profit.cost) * 100) / 100)})` : 'غير معروف')}</td>
             </tr>
           </tfoot>
         </table>
       </div>
+
+      {filteredInvoices.length > visibleCount && (
+        <div className="text-center">
+          <button onClick={() => setVisibleCount(v => v + 50)} className="text-sm text-secondary font-medium hover:underline">
+            تحميل المزيد ({filteredInvoices.length - visibleCount} متبقٍ)
+          </button>
+        </div>
+      )}
 
       {/* سطر المصالحة ظاهر دائماً — لو التكلفة مجهولة يقول «غير معروف» وحجم الفجوة */}
       <div data-testid="profit-reconcile" className="bg-surface rounded-2xl p-4 shadow-soft border border-slate-100 dark:border-slate-700 text-sm text-slate-600 dark:text-slate-300">
@@ -263,7 +305,7 @@ export default function Profits() {
       </div>
 
       {showChange && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto" onClick={() => setShowChange(false)}>
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
           <form onClick={e => e.stopPropagation()} onSubmit={handleChangePassword}
             className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 border border-slate-200 dark:border-slate-600 my-6">
             <h3 className="text-lg font-bold">تغيير كلمة مرور الأرباح</h3>

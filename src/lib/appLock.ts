@@ -413,3 +413,22 @@ export async function resetFailedAttemptsAsync(): Promise<void> {
   try { await lockDurableIo.write({ fails: 0, lockedUntil: 0 }); } catch { /* ignore */ }
   await writeSealedAttempts({ fails: 0, lockedUntil: 0 });
 }
+
+/**
+ * B3/M-072: دمج محاولات قفل جاية من نسخة شاملة بالأشد، وكتابتها في
+ * **كل** المرايا (localStorage + IndexedDB vault + ملف Documents
+ * المختوم) — قبل كده الاستيراد كان بيكتب localStorage بس، فمسحه بعد
+ * الاستيراد بيرجّع محاولات أضعف من اللي في الملف. وبيترجع الأشد
+ * الفعلي عشان التصدير الشامل يحمل حالة الـvault كمان، مش الكاش بس.
+ */
+export async function mergeLockAttempts(incoming?: Partial<AttemptState> | null): Promise<AttemptState> {
+  const current = await syncLockStateFromVault();
+  const merged: AttemptState = {
+    fails: Math.max(current.fails, Math.floor(Number(incoming?.fails) || 0)),
+    lockedUntil: Math.max(current.lockedUntil, Number(incoming?.lockedUntil) || 0)
+  };
+  writeState(merged);
+  try { await lockDurableIo.write(merged); } catch { /* مرآة تانية شغالة */ }
+  await writeSealedAttempts(merged);
+  return merged;
+}

@@ -1,4 +1,4 @@
-import { useState, useEffect, Component, lazy, Suspense, type ReactNode } from 'react';
+import { useState, useEffect, Component, Fragment, lazy, Suspense, type ReactNode } from 'react';
 import { runDailyUpdateCheck, currentVersionCode } from './lib/appUpdate';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AppProvider, useApp } from './store/AppContext';
@@ -49,29 +49,41 @@ declare global {
   }
 }
 
-class ErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
-  state = { error: null as string | null };
-  static getDerivedStateFromError(err: Error) {
-    return { error: err?.message || 'خطأ غير معروف' };
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: boolean; resetKey: number }> {
+  state = { error: false, resetKey: 0 };
+  static getDerivedStateFromError() {
+    return { error: true };
+  }
+  componentDidCatch(err: Error) {
+    // M-065: التفاصيل في سجل الأخطاء للتشخيص، مش نص إنجليزي على الشاشة
+    import('./lib/errorLog').then(m => m.logError('واجهة', err)).catch(() => {});
   }
   render() {
     if (this.state.error) {
       return (
         <div className="min-h-screen flex items-center justify-center p-8 bg-background text-slate-900 dark:text-slate-100" style={{ direction: 'rtl', fontFamily: 'Tahoma' }}>
           <div className="bg-surface rounded-2xl p-8 shadow-xl max-w-md space-y-4 border border-slate-200 dark:border-slate-600">
-            <h2 className="text-xl font-bold">حدث خطأ في الواجهة</h2>
-            <p className="text-red-500 dark:text-red-400 text-sm">{this.state.error}</p>
-            <button className="bg-secondary text-white px-5 py-2.5 rounded-xl" onClick={() => location.reload()}>إعادة فتح البرنامج</button>
+            <h2 className="text-xl font-bold">حدث خطأ</h2>
+            <p className="text-sm">بياناتك محفوظة.</p>
+            <div className="flex flex-wrap gap-2">
+              <button className="bg-secondary text-white px-5 py-2.5 rounded-xl min-h-[44px]" onClick={() => this.setState(s => ({ error: false, resetKey: s.resetKey + 1 }))}>حاول تاني</button>
+              <button className="bg-slate-200 dark:bg-slate-700 px-5 py-2.5 rounded-xl min-h-[44px]" onClick={() => location.reload()}>إعادة فتح البرنامج</button>
+            </div>
           </div>
         </div>
       );
     }
-    return this.props.children;
+    // M-065: «حاول تاني» بيعيد تركيب الشجرة من جديد (حالة نظيفة) من غير
+    // إعادة فتح كاملة — ولو الخطأ ثابت، الشاشة دي ترجع وزر إعادة الفتح موجود.
+    return <Fragment key={this.state.resetKey}>{this.props.children}</Fragment>;
   }
 }
 
 function UpdateChecker() {
   const navigate = useNavigate();
+  // B1/M-044: تحديث معلّق ما اكتملش (لسه على القديم) — بانر قصير
+  // بيودي لنسخ ما قبل التحديث في الإعدادات، بدل رمي النتيجة بصمت.
+  const [pendingUpdateStuck, setPendingUpdateStuck] = useState(false);
   // الفحص: عند فتح التطبيق، وكل ٦ ساعات والتطبيق مفتوح (جهاز سايب شهور لازم
   // يشوف التحديث)، وفوراً لما الاتصال يرجع. بيبلّغ بس — التنزيل والتثبيت
   // بموافقة المستخدم على شاشة النظام، ومفيش تثبيت صامت.
@@ -85,7 +97,8 @@ function UpdateChecker() {
     (async () => {
       try {
         const au: any = await import('./lib/appUpdate');
-        au.reconcilePendingUpdate(currentVersionCode());
+        const reconciled = au.reconcilePendingUpdate(currentVersionCode());
+        if (reconciled?.state === 'still-old') setPendingUpdateStuck(true);
         if (au.isPhoneBuild()) {
           const r = await au.updateInstallerIo.consumeOpenUpdate();
           if (r?.openUpdate) navigate('/settings');
@@ -93,6 +106,7 @@ function UpdateChecker() {
       } catch { /* مش حرج */ }
     })();
     const timer = setInterval(() => run(), 6 * 60 * 60 * 1000);
+    (timer as any)?.unref?.(); // E998: ما يعلّقش عملية حراس Node (لا أثر في المتصفح)
     let onlineTimer: any = null;
     const onOnline = () => { clearTimeout(onlineTimer); onlineTimer = setTimeout(() => run(false), 45000); };
     if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
@@ -102,7 +116,14 @@ function UpdateChecker() {
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
     };
   }, []);
-  return null;
+  if (!pendingUpdateStuck) return null;
+  return (
+    <div className="fixed top-0 inset-x-0 z-[60] bg-amber-100 dark:bg-amber-900/40 border-b border-amber-300 dark:border-amber-700 px-4 py-2 text-sm text-amber-900 dark:text-amber-100 flex items-center gap-3">
+      <span className="flex-1">التحديث ما اكتملش — لسه على النسخة القديمة.</span>
+      <button onClick={() => navigate('/settings')} className="px-3 py-1 rounded-lg bg-amber-600 text-white text-xs">نسخ ما قبل التحديث</button>
+      <button onClick={() => setPendingUpdateStuck(false)} className="px-3 py-1 rounded-lg bg-amber-200 dark:bg-amber-800 text-xs">إخفاء</button>
+    </div>
+  );
 }
 
 export function LicenseGate({ children }: { children: React.ReactNode }) {
@@ -170,7 +191,7 @@ export function LicenseGate({ children }: { children: React.ReactNode }) {
       <div className="fixed inset-0 bg-primary flex items-center justify-center p-6 z-50">
         <div className="bg-surface rounded-2xl p-8 max-w-md text-center space-y-4 shadow-2xl border border-slate-200 dark:border-slate-600">
           <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">انتهت الفترة التجريبية / الترخيص</h2>
-          <p className="text-slate-600 dark:text-slate-300">انتهت صلاحية الاستخدام. أرسل Machine ID للبائع واطلب كود التفعيل.</p>
+          <p className="text-slate-600 dark:text-slate-300">انتهت صلاحية الاستخدام. أرسل معرّف الجهاز للبائع واطلب كود التفعيل.</p>
           <a
             href="#/settings"
             className="inline-block bg-secondary text-white px-6 py-3 rounded-xl font-medium"

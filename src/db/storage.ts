@@ -5,8 +5,9 @@ import type {
 } from '../types';
 import { decideSave, SAVE_REFUSED_MESSAGE } from '../lib/saveBaseline';
 import { generateId, normalizeDateStr } from '../lib/utils';
-import { migrateLegacyPaidField, invoicePaidTotal, invoiceRemaining, legacyPaidOnInvoice } from '../lib/invoicePayments';
-import { isCapacitorNative, loadFromCapacitor, saveToCapacitor, markCapacitorBaselineUnknown, isKeystoreDecryptError, KEYSTORE_DECRYPT_FAILED_MESSAGE } from './capacitorDb';
+import { migrateLegacyPaidField, invoicePaidTotal, invoiceRemaining, legacyPaidOnInvoice, invoiceOverpaid } from '../lib/invoicePayments';
+import { migrateLegacyReceiptPayments } from '../lib/receiptPayments';
+import { isCapacitorNative, loadFromCapacitor, saveToCapacitor, markCapacitorBaselineUnknown, isKeystoreDecryptError, KEYSTORE_DECRYPT_FAILED_MESSAGE, newWriteToken, getSessionBaseline as getCapacitorBaseline, getSessionBaselineToken as getCapacitorBaselineToken } from './capacitorDb';
 import { getMobileDeviceId, rememberLicenseWitness } from '../lib/mobileDeviceId';
 import { withIntegrity, verifyIntegrity, canonicalJson } from '../lib/dataIntegrity';
 import { linkLegacyRows, type LegacyLinkReport } from '../lib/legacyLink';
@@ -16,6 +17,8 @@ import { mergeUsedTransferTokens, mergeTransferredOut, readUsedTransferTokenHash
 import { trialAnchorStartMs, hydrateTrialAnchor, readTrialAnchor, mergeTrialAnchor, monotonicNowMs } from '../lib/trialAnchor';
 import { validateImportData, describeImportProblems, normalizeImportAmounts, type ImportProblem } from './importValidation';
 import { scrubInternalBackupJson, isEncryptedEnvelope, decryptTextAtRest, protectInternalBackupJson, unprotectInternalBackupJson, scrubCorruptRawText } from '../lib/atRestCrypto';
+import { mergeLockAttempts } from '../lib/appLock';
+import { sanitizeLogoSource } from '../lib/imageSources';
 
 /** AGP-091 (P-039 / U-042): رقم إصدار مخطط بيانات الهاتف.
  *  الترحيلات الشكلية كانت بتعمل كل تحميل بلا علامة اكتمال، وفشل كتابتها صامت.
@@ -195,6 +198,10 @@ let sessionBaselineSavedAt = 0;
 // D-11 (المراجع): جلستين في نفس اللحظة بيمسحوا شغل بعض. المقارنة بالساعة بتفشل
 // لو الكتابتين في نفس المللي ثانية، فبقى فيه رقم إصدار متزايد (revision).
 let sessionBaselineRevision = 0;
+// B1/M-038: توكن آخر كتابة/نسخة مفتوحة — كاتب تاني في نفس المللي وبنفس
+// revision بيبان بتوكن مختلف على المرآة/القاعدة فيترفض بدل الدهس الصامت.
+let sessionBaselineToken = '';
+export function getSessionBaselineToken(): string { return sessionBaselineToken; }
 
 /* ── AGP-089: الحفظ بيتنفّذ واحد ورا التاني ────────────────────────────────
  * العيب المقاس: الفحص (القرص أحدث؟) والكتابة كانوا خطوتين بينهم نافذة — على
@@ -223,6 +230,7 @@ export function noteSessionBaseline(data: any): void {
   sessionBaselineSavedAt = Date.parse(String(data?.savedAt || '')) || 0;
   const rev = Number(data?.revision);
   if (Number.isFinite(rev) && rev > sessionBaselineRevision) sessionBaselineRevision = rev;
+  if (data?.writeToken) sessionBaselineToken = String(data.writeToken);
 }
 
 /**
@@ -233,8 +241,15 @@ export function noteSessionBaseline(data: any): void {
  */
 function setSessionBaselineExact(data: any): void {
   sessionBaselineSavedAt = Date.parse(String(data?.savedAt || '')) || 0;
+  // B1/M-025: نسخة قديمة بلا savedAt اتكتبت في قاعدة الهاتف واتختمت هناك
+  // (capacitorDb) — الأساس بياخد ختم القاعدة بدل ما يفضل صفر ويقفل الجلسة.
+  if (!(sessionBaselineSavedAt > 0) && isCapacitorNative()) {
+    sessionBaselineSavedAt = getCapacitorBaseline() || 0;
+  }
   const rev = Number(data?.revision);
   sessionBaselineRevision = Number.isFinite(rev) && rev > 0 ? rev : 0;
+  sessionBaselineToken = String(data?.writeToken || '')
+    || (isCapacitorNative() ? getCapacitorBaselineToken() : '');
 }
 
 /** U-009: تحميل القاعدة الأول لسه شغال — الحفظ في النافذة دي ممكن يدهس أحدث */
@@ -273,10 +288,15 @@ export function restoreMemoryCache(data: AppData): void {
   memoryCache = data;
   // الأساس ما يرجعش لورا: الـrollback بعد حفظ فاشل بيرجّع الحالة القديمة، وكان
   // بيرجّع الأساس معاها فيرفض كل حفظ بعدها بحجة «نسخة أحدث على القرص».
+  // B1: التوكن كمان ما يرجعش — لقطة قبل سطر تدقيق ناجح توكنها أقدم من
+  // توكن القرص، وتبنّيه كان بيقفل كل حفظ بعد فشل واحد (e209).
   if (data) {
     const prev = sessionBaselineSavedAt;
+    const prevToken = sessionBaselineToken;
+    const snapAt = Date.parse(String((data as any)?.savedAt || '')) || 0;
     noteSessionBaseline(data);
     sessionBaselineSavedAt = Math.max(prev, sessionBaselineSavedAt);
+    if (snapAt < prev && prevToken) sessionBaselineToken = prevToken;
   }
 }
 
@@ -316,6 +336,9 @@ export function getIntegrityNotice(): string | null {
 }
 export function dismissIntegrityNotice(): void {
   lastIntegrityNotice = null;
+  // B1/M-037: تجاهل اللافتة = إقرار بالصفوف المحجورة، فإعادة الكتابة
+  // التلقائية ترجع تشتغل (النسخة المحجورة نفسها ما بتتمسحش).
+  quarantinePendingAck = false;
 }
 
 /**
@@ -356,6 +379,7 @@ function advanceForWrite(data: AppData, floorRevision = 0): AppData {
     ...(data as any),
     savedAt: new Date().toISOString(),
     revision,
+    writeToken: newWriteToken(),
     schemaVersion: preservedSchemaVersion(data)
   };
   return sealForNewWrite(syncInvoiceRemaining(out)) as AppData;
@@ -566,8 +590,10 @@ export function loadData(): AppData {
   installStorageListener();
 
   // Electron + SQLite path is async via loadDataAsync; sync fallback for first paint
+  let rawForRescue: string | null = null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
+    rawForRescue = raw;
     if (raw) {
       // البيانات المحفوظة تالفة (أو مش كائن): قبل كده كان البرنامج بيبلعها ويبدأ
       // فاضي، وأول حفظة بتمسح النسخة التالفة للأبد ⇒ كل شغل المحل بيروح بلا إنقاذ.
@@ -582,15 +608,12 @@ export function loadData(): AppData {
       // بيطلّعوا أرقام/روابط مختلفة لنفس البيانات، والتواريخ المستحيلة على
       // مخطط مطابق ما كانتش بتتبلّغ أصلاً (U-042). التطبيع idempotent:
       // اللي اتصلّح واتكتب ما بيتصلّحش تاني، وتقاريره بتتصفّر لوحدها.
-      const shape: any = { ...parsed };
-      for (const k of ['customers', 'representatives', 'products', 'invoices', 'collections', 'returns',
-        'stockReceipts', 'representativeReturns', 'payments', 'stockMovements', 'openingStockDocs',
-        'inventoryLayers', 'auditLogs']) {
-        if (!Array.isArray(shape[k])) shape[k] = [];
-      }
-      if (!shape.settings || typeof shape.settings !== 'object' || Array.isArray(shape.settings)) shape.settings = { ...defaultSettings };
-      if (!shape.license || typeof shape.license !== 'object' || Array.isArray(shape.license)) shape.license = { ...defaultLicense };
-      memoryCache = normalizeData(shape, { surfaceInvalidDates: false });
+      // E999/M-037 (وجه متبقٍّ): التحويل المسبق هنا (قسم مش قائمة ⇒ [])
+      // كان بيعدّي على حجر `normalizeData` — القسم التالف يختفي من المرآة
+      // بلا نسخة إنقاذ ولا تحذير ولا وقف كتابة، وأول كتابة تلقائية تدهسه.
+      // الخام بيروح للتطبيع زي ما هو، والحجر هناك هو نقطة القرار الواحدة
+      // لكل المسارات (مرآة/قاعدة/استيراد).
+      memoryCache = normalizeData(parsed, { surfaceInvalidDates: false });
       noteNewerSchema(parsed);
       if (schemaMigrated) (memoryCache as any).schemaVersion = SCHEMA_VERSION;
       // الكتابة على القرص مرة واحدة لو التطبيع/الترحيل غيّر المحتوى فعلاً،
@@ -601,7 +624,8 @@ export function loadData(): AppData {
         contentChanged = contentChanged
           || canonicalJson(parsed) !== canonicalJson(memoryCache);
       } catch { /* مقارنة فاشلة: نكتب احتياطاً لو فيه ترحيل */ }
-      if (contentChanged) {
+      // B1/M-037: صفوف محجورة لسه بلا إقرار — القرص ما يتكتبش فوقه تلقائياً
+      if (contentChanged && !quarantinePendingAck) {
         memoryCache = sealIfWasSealed(memoryCache);
         try {
           localStorage.setItem(STORAGE_KEY, mirrorJson(memoryCache));
@@ -616,7 +640,20 @@ export function loadData(): AppData {
       setSessionBaselineExact(memoryCache);
       return memoryCache;
     }
-  } catch { /* تلف/قراءة: نسخة الإنقاذ والتحذير اتعملوا في parseStoredJson */ }
+  } catch (loadErr) {
+    // B1/M-041: catch عام كان بيفتح محل فاضي بصمت لو التطبيع رمى لسبب
+    // غير تلف JSON. دلوقتي: خام موجود ولسه ما اتعملوش إنقاذ ⇒ إنقاذ +
+    // تحذير صريح، ومفيش حفظ تلقائي فوق التالف قبل إقرار/استرجاع.
+    if (rawForRescue && !rescuedKeyThisLoad) {
+      try { rescueCorruptRaw(rawForRescue); } catch { /* التحذير تحت */ }
+    }
+    if (!lastIntegrityNotice) {
+      lastIntegrityNotice =
+        'تعذّر قراءة البيانات المحفوظة (' + String((loadErr as any)?.message || loadErr) + ') — '
+        + 'البرنامج فتح فاضي ونسخة الإنقاذ محفوظة على الجهاز. استرجع آخر نسخة احتياطية من الإعدادات.';
+    }
+    quarantinePendingAck = true;
+  }
 
   const data = getDefaultData();
   memoryCache = data;
@@ -654,6 +691,8 @@ function migrationChangedData(): boolean {
 /** كتب الترحيل على القرص مرة واحدة. بيرجع true لو حصلت كتابة. */
 export async function flushMigrationToDisk(): Promise<boolean> {
   if (!migrationChangedData() || !memoryCache) return false;
+  // B1/M-037: لا كتابة تلقائية فوق بيانات فيها صفوف محجورة قبل الإقرار
+  if (quarantinePendingAck) return false;
   // U-006: الختم بيتعاد على المحتوى المترحّل (لو كان مختوم)، بلا تقديم
   // savedAt/revision وبلا غسل unverified.
   memoryCache = sealIfWasSealed(memoryCache);
@@ -683,9 +722,13 @@ export async function flushMigrationToDisk(): Promise<boolean> {
 }
 
 function countRecords(d: AppData): number {
+  // B1/M-029: المصروفات (والمرتجعات/المدفوعات) بيانات محل حقيقية — ملف
+  // مصروفات بس كان بيتحسب فاضي فيترفض/يندهس كأنه صفر.
   return (d.customers?.length || 0) + (d.products?.length || 0) + (d.invoices?.length || 0)
     + (d.representatives?.length || 0) + (d.stockReceipts?.length || 0) + (d.collections?.length || 0)
-    + (d.openingStockDocs?.length || 0);
+    + (d.openingStockDocs?.length || 0) + ((d as any).expenses?.length || 0)
+    + (d.returns?.length || 0) + (d.payments?.length || 0)
+    + (d.representativeReturns?.length || 0);
 }
 
 /**
@@ -854,18 +897,118 @@ function sanitizeLoadedData(data: AppData): AppData {
   return clean;
 }
 
+/**
+ * B1/M-037 + M-041: صف تالف (null/مش كائن) أو قسم مش قائمة كان بيعدّي
+ * التحميل ويتكتب تاني على القرص، أو يرمي في catch صامت فيفتح محل فاضي.
+ * دلوقتي: الصفوف التالفة بتتحجر — الخام كله بيتحفظ في نسخة إنقاذ
+ * مجرّدة الأسرار، تحذير صريح بعددها وأقسامها، والبرنامج بيشتغل بالسليم
+ * بس. وإعادة الكتابة التلقائية على القرص بتقف لحد إقرار (تجاهل اللافتة
+ * أو حفظ صريح من المستخدم أو استيراد) عشان التالف ما يندهسش بصمت.
+ * الإنقاذ هنا على **تلف مؤكد** بس (صف/قسم بشكل مستحيل)، مش على أي اختلاف.
+ */
+export interface QuarantineReport { count: number; sections: string[]; rescueKey: string | null }
+let lastQuarantineReport: QuarantineReport | null = null;
+let quarantinePendingAck = false;
+let lastQuarantineSignature = '';
+export function getLastQuarantineReport(): QuarantineReport | null { return lastQuarantineReport; }
+export function isQuarantinePendingAck(): boolean { return quarantinePendingAck; }
+
+const DATA_SECTIONS = ['customers', 'representatives', 'products', 'invoices', 'collections',
+  'returns', 'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
+  'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses'] as const;
+
+function quarantineInvalidRows(d: any): any {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return d;
+  let count = 0;
+  const sections: string[] = [];
+  const out: any = { ...d };
+  for (const key of DATA_SECTIONS) {
+    const v = (d as any)[key];
+    if (v === undefined) continue;
+    if (!Array.isArray(v)) {
+      count += 1; sections.push(key); out[key] = [];
+      continue;
+    }
+    const bad = v.filter((row: any) => !row || typeof row !== 'object' || Array.isArray(row)).length;
+    if (bad > 0) {
+      count += bad; sections.push(key);
+      out[key] = v.filter((row: any) => row && typeof row === 'object' && !Array.isArray(row));
+    }
+  }
+  // E999/M-037: إعدادات/ترخيص بشكل مستحيل (نص/قائمة/رقم) نفس تلف القسم —
+  // كان بيتبدّل بالافتراضي بصمت في مسار المرآة فيضيع كود التفعيل/كلمة
+  // سر الأرباح بلا إنقاذ. بيتحجر بنفس الطريق، والتطبيع بيكمّل الافتراضي.
+  for (const key of ['settings', 'license'] as const) {
+    const v = (d as any)[key];
+    if (v === undefined) continue;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) {
+      count += 1; sections.push(key); out[key] = {};
+    }
+  }
+  if (!count) return d;
+  // نفس التلف بالحرف ما يتعملوش نسخة إنقاذ جديدة كل تحميل/تطبيع
+  let signature = '';
+  try { signature = canonicalJson(d); } catch { signature = String(count) + sections.join(','); }
+  let rescueKey: string | null = lastQuarantineReport?.rescueKey || null;
+  if (signature !== lastQuarantineSignature) {
+    lastQuarantineSignature = signature;
+    rescueKey = null;
+    try {
+      const protectedRaw = scrubCorruptRawText(JSON.stringify(d));
+      rescueKey = CORRUPT_RESCUE_PREFIX + new Date().toISOString().replace(/[:.]/g, '-');
+      try {
+        if (localStorage.getItem(rescueKey) != null) rescueKey = `${rescueKey}-${Math.floor(Math.random() * 1e6)}`;
+      } catch { /* ignore */ }
+      try { localStorage.setItem(rescueKey, protectedRaw); }
+      catch { pruneAuxiliaryBackups(); localStorage.setItem(rescueKey, protectedRaw); }
+      const key = rescueKey;
+      void protectInternalBackupJson(protectedRaw).then((envelope) => {
+        try {
+          if (envelope !== protectedRaw && localStorage.getItem(key) === protectedRaw) {
+            localStorage.setItem(key, envelope);
+          }
+        } catch { /* المجرّد الصريح باقي */ }
+      }).catch(() => { /* المجرّد الصريح باقي */ });
+      lastCorruptRescueKey = rescueKey;
+      pruneAuxiliaryBackups(rescueKey);
+    } catch { rescueKey = null; }
+  }
+  lastQuarantineReport = { count, sections, rescueKey };
+  quarantinePendingAck = true;
+  lastIntegrityNotice =
+    `فيه ${count} صف تالف في البيانات المحفوظة (${sections.join('، ')}) — اتحجرت في نسخة إنقاذ`
+    + (rescueKey ? ` باسم «${rescueKey}»` : ' (ما قدرناش نكتب نسخة الإنقاذ — فضّي مساحة)')
+    + ' والبرنامج شغال بالصفوف السليمة بس. راجع نسختك الاحتياطية قبل ما تعتمد على الأرقام.';
+  return out;
+}
+
 export function normalizeData(
   d: any,
   options?: { surfaceInvalidDates?: boolean }
 ): AppData {
+  d = quarantineInvalidRows(d);
   const base = getDefaultData();
   // `deviceState` غلاف ملف التصدير بس (حالة جهاز جانبية) — مش جزء من
   // بيانات المحل المخزَّنة، فما يدخلش القاعدة ولا يفضل يتنسخ في كل حفظة.
   const { deviceState: _exportOnlyDeviceState, ...rest } = (d || {}) as any;
+  // E999/M-037: بعد الحجر، أي قسم لسه مش قائمة معناه غايب أصلاً (بيانات
+  // قديمة) — بيكمّل فاضي هنا في المسار المشترك، مش تحويل مسبق في مسار
+  // المرآة كان بيخفي التلف عن الحجر. `undefined` صريح في الخام كان
+  // بيدهس افتراضي الأساس بالانتشار فيوصل للشاشات مش قائمة.
+  const section = (k: string) => (Array.isArray(d?.[k]) ? d[k] : []);
   const merged = {
     ...base,
     ...rest,
-    openingStockDocs: (d?.openingStockDocs || []).map((doc: any) => ({
+    customers: section('customers'),
+    representatives: section('representatives'),
+    products: section('products'),
+    invoices: section('invoices'),
+    collections: section('collections'),
+    returns: section('returns'),
+    stockReceipts: section('stockReceipts'),
+    payments: section('payments'),
+    auditLogs: section('auditLogs'),
+    openingStockDocs: section('openingStockDocs').map((doc: any) => ({
       ...doc,
       lines: doc?.lines || [],
       adjustments: doc?.adjustments || []
@@ -874,7 +1017,11 @@ export function normalizeData(
     representativeReturns: d?.representativeReturns || [],
     expenses: Array.isArray(d?.expenses) ? d.expenses : [],
     stockMovements: d?.stockMovements || [],
-    settings: { ...defaultSettings, ...(d?.settings || {}) },
+    // E998: شعار بمصدر غير مقبول (javascript:/http:/نص) كان بيعدي الاستيراد
+    // ويفضل حي في الإعدادات والتصدير الجاي — يتشال هنا في مسار التحميل
+    // المشترك، ونفس قرار pdf.ts (sanitizeLogoSource) بلا قاعدة تانية.
+    settings: { ...defaultSettings, ...(d?.settings || {}),
+      logo: sanitizeLogoSource(d?.settings?.logo) || undefined },
     license: { ...defaultLicense, ...(d?.license || {}) },
     trialStart: d?.trialStart || base.trialStart,
     // مهم: لو البيانات القديمة مفيهاش الحقل، نسيبه غايب عشان تاخد ١٠ مش ٣٠
@@ -889,7 +1036,7 @@ export function normalizeData(
   // لنفس العميل (الشاشة غير الخام). الترحيل هنا في المسار المشترك لكل التحميلات.
   // R21c: تزامن المتبقي عند التحميل كمان، عشان ملف قديم ما يفضلش شايل رقم قديم
   // لحد أول حفظة (كان الأثر صفر لأن مفيش شاشة بتقراه، لكن مصدر واحد أنضف).
-  const out = sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged)))));
+  const out = sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyReceiptPayments(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged))))));
   // U-042: التاريخ المستحيل بيبقى زي ما هو (مفيش تخمين) بس لازم يوصل
   // للمستخدم على كل مسار تحميل — تقرير المرآة بيتعرض من loadData، وتقرير
   // القاعدة كان بيضيع لأن لافتة التواريخ بتتاخد قبل loadDataAsync. هنا
@@ -1407,6 +1554,10 @@ function syncInvoiceRemaining(data: AppData): AppData {
     inv.remaining = Math.round(
       invoiceRemaining(inv as any, (data as any).collections, (data as any).returns) * 100
     ) / 100;
+    // M-022: overpaidGap مرآة توافق بس — بيتحسب من المصدر الواحد قبل كل
+    // كتابة/تصدير، فمرتجع بعد سداد كامل يظهر في الملف زي الشاشة.
+    const gap = invoiceOverpaid(inv as any, (data as any).collections, (data as any).returns);
+    if (gap > 0.005) (inv as any).overpaidGap = gap; else delete (inv as any).overpaidGap;
     // AGP-102 (P-050 / U-053): `paid` مايفضلش رقمًا مضلّلًا في أي كتابة أو تصدير.
     // المرآة الموثقة/المرحّلة بتتصفّر، لكن مبلغ قديم مستقل لسه ما اترحّلش
     // مايتمسحش بصمت (كان بيضيع) — بيبقى لحد ما migrateLegacyPaidField
@@ -1425,7 +1576,7 @@ export function getCurrentRevision(): number {
   return Math.max(fromCache, Number(sessionBaselineRevision) || 0);
 }
 
-export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowTamperedWrite?: boolean; allowStaleWrite?: boolean }): boolean {
+export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowTamperedWrite?: boolean; allowStaleWrite?: boolean; requireLocalMirror?: boolean }): boolean {
   installStorageListener();
   // E975 (عيب ٢): قرص مشفّر ما بيتفكش — حفظ عادي ممنوع (لا مرآة ولا
   // قاعدة) لحد استيراد/استرجاع متعمَّد allowStaleWrite من شاشة الإنقاذ.
@@ -1465,23 +1616,33 @@ export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowT
   // فوق ما بتتخطاش.
   let diskRevision = 0;
   let diskSavedAt = 0;
+  let diskToken = '';
   try {
     const rawDisk = localStorage.getItem(STORAGE_KEY);
     if (rawDisk) {
       const diskObj = JSON.parse(rawDisk) || {};
       diskSavedAt = Date.parse(diskObj.savedAt || '') || 0;
       diskRevision = Number(diskObj.revision) || 0;
+      diskToken = String(diskObj.writeToken || '');
       if (!options?.allowStaleWrite) {
         const mineSavedAt = Date.now();
         // D-12 (r49): الكاتب اللي معاه **نسخة أقدم** من اللي على القرص ما يكتبش.
-        // المقاس على r48: أساس c1 ⇒ كاتب أ ضاف c2 وحفظ (true) ⇒ كاتب ب بنسخة
-        // **قبل أ** ضاف c3 وحفظ (true) ⇒ القرص c1+c3 و**c2 ضاع** بلا تحذير.
         if (diskRevision > sessionBaselineRevision) {
           noteSaveFailure(SAVE_REFUSED_MESSAGE);
           return false;
         }
         const incomingRevision = Number((data as any)?.revision) || 0;
         if (incomingRevision > 0 && diskRevision > incomingRevision) {
+          noteSaveFailure(SAVE_REFUSED_MESSAGE);
+          return false;
+        }
+        // B1/M-038: توكن قرص مختلف عن أساسنا = كاتب تاني، حتى لو نفس
+        // المللي ونفس revision. (قرص قديم بلا توكن بيعدّي على القواعد
+        // اللي فوق، وأول حفظة بتزرع توكن.)
+        // مرآة متأخرة (فشل كتابتها والقاعدة هي الأصل) توكنها أقدم من
+        // الأساس ووقتها أقدم — دي مش كاتب تاني، دي نسختنا اللي ما اتكتبتش.
+        if (diskToken && sessionBaselineToken && diskToken !== sessionBaselineToken
+          && diskSavedAt >= sessionBaselineSavedAt) {
           noteSaveFailure(SAVE_REFUSED_MESSAGE);
           return false;
         }
@@ -1492,14 +1653,64 @@ export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowT
       }
     }
   } catch { /* قراءة فاشلة: نكمل الحفظ العادي */ }
-  // D-07 (r49): على سطح المكتب، القاعدة بترد **قبل** أي كتابة. لو رفضت،
-  // مفيش مرآة محلية ومفيش «تم الحفظ» — يا الاتنين يا ولا واحد.
-  // (المقاس على r48: القاعدة رجّعت SQLITE_REFUSED، saveData رجّعت true،
-  // والمرآة اتكتبت بالعميل الجديد ⇒ الطرفين مختلفين وصفر تحذير.)
-  if (isElectron() && typeof (window as any)?.electronAPI?.dbSaveSync === 'function') {
+  // B1/M-052: الحمولة بتتنسخ قبل أي ختم — كائن المتصل ما يتلمسش
+  // (savedAt/revision/token) قبل نجاح الكتابة، وmemoryCache/الأساس ما
+  // بيتحركوش على كتابة فاشلة. بعد النجاح بس بنرجّع الختم للمتصل عشان
+  // عقود المتجر (revision الحالي) تفضل زي ما هي.
+  let payload: any;
+  try {
+    payload = typeof (globalThis as any).structuredClone === 'function'
+      ? (globalThis as any).structuredClone(data)
+      : JSON.parse(JSON.stringify(data));
+  } catch {
+    try { payload = JSON.parse(JSON.stringify(data)); }
+    catch { payload = { ...(data as any) }; }
+  }
+  syncInvoiceRemaining(payload);
+  // E998: سطر تدقيق اتكتب بعد آخر حفظة (addAudit بيحفظ لوحده) كان بيتمسح
+  // بالحفظة اللي بعدها لو المتصل شايل auditLogs أقدم من الكاش — مقاس:
+  // فاتورة فوق المخزون سطر إنشائها ضاع وبقي سطر النقص بس. الاتحاد بالمعرّف
+  // بيحفظ سطور الكاش، ما عدا الاستيراد/المسح المتعمدين (استبدال مقصود).
+  if (!options?.allowStaleWrite && !options?.allowEmpty
+      && Array.isArray(memoryCache?.auditLogs) && memoryCache.auditLogs.length) {
+    const seen = new Set<string>();
+    const union: any[] = [];
+    for (const row of [...memoryCache.auditLogs, ...(Array.isArray(payload.auditLogs) ? payload.auditLogs : [])]) {
+      const id = String(row?.id || '');
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      union.push(row);
+    }
+    payload.auditLogs = union;
+  }
+  const nowMs = Date.now();
+  payload.savedAt = new Date(
+    options?.allowStaleWrite && diskSavedAt >= nowMs ? diskSavedAt + 1 : nowMs
+  ).toISOString();
+  payload.revision = (Math.max(
+    Number(payload.revision) || 0,
+    sessionBaselineRevision,
+    options?.allowStaleWrite ? diskRevision : 0
+  ) + 1);
+  payload.writeToken = newWriteToken();
+  payload.schemaVersion = preservedSchemaVersion(payload);
+  let sealed: any = payload;
+  try {
+    sealed = integrityUnverified ? { ...payload, integrityHash: 'unverified' } : withIntegrity(payload);
+  } catch { sealed = payload; }
+
+  // D-07 (r49): على سطح المكتب، القاعدة بترد **قبل** أي كتابة مرآة.
+  // B1/M-024: القاعدة (هاتف/سطح مكتب) هي الأصل والنجاح؛ المرآة المحلية
+  // فشلها تحذير لا rollback — كان الفشل بيرجّع الذاكرة للقطة القديمة
+  // والكتابة المؤجلة شايلة الجديد للقاعدة، فالحفظة اللي بعدها تدهسه.
+  const electronSync = isElectron() && typeof (window as any)?.electronAPI?.dbSaveSync === 'function';
+  const electronAsync = isElectron() && !electronSync;
+  const nativePhone = isCapacitorNative();
+  let dbConfirmed = false;
+  if (electronSync) {
     let dbRes: any = null;
     try {
-      dbRes = (window as any).electronAPI.dbSaveSync(withDeviceStateForDesktop(data), { ...(options || {}), baselineSavedAt: sessionBaselineSavedAt });
+      dbRes = (window as any).electronAPI.dbSaveSync(withDeviceStateForDesktop(sealed), { ...(options || {}), baselineSavedAt: sessionBaselineSavedAt });
     } catch (e) {
       dbRes = { success: false, error: String((e as any)?.message || e) };
     }
@@ -1508,58 +1719,50 @@ export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowT
       noteSaveFailure('قاعدة البيانات رفضت الحفظ (' + why + '). مفيش حاجة اتكتبت — لا في القاعدة ولا في النسخة المحلية.');
       return false;
     }
+    dbConfirmed = true;
   }
-  // R21: التزامن بعد فحص «الحالة الفاضية» — قبل كده كان بيعدّل الكائن اللي
-  // جاي لـsaveData في مكانه قبل الفحص.
-  syncInvoiceRemaining(data);
-  // الاستعادة المتعمَّدة لازم تنزل **فوق** اللي على القرص في الوقت والإصدار،
-  // وإلا النسخة المستعادة تبقى «أقدم» من اللي دهستها والجلسات التانية
-  // تكتب فوقها أو تترفض غلط.
-  const nowMs = Date.now();
-  data.savedAt = new Date(
-    options?.allowStaleWrite && diskSavedAt >= nowMs ? diskSavedAt + 1 : nowMs
-  ).toISOString();
-  (data as any).revision = (Math.max(
-    Number((data as any).revision) || 0,
-    sessionBaselineRevision,
-    options?.allowStaleWrite ? diskRevision : 0
-  ) + 1);
-  (data as any).schemaVersion = preservedSchemaVersion(data);
-  // PH-12: بصمة سلامة على كل كتابة من البرنامج.
-  // في try: لو أي حاجة في الحساب فشلت (JSON مقفول/غير قابل للتسلسل)، الحفظ
-  // يكمّل بلا بصمة بدل ما يرمي — saveData عقدها إنها بترجع قيمة مش استثناء.
-  let sealed: any = data;
-  try {
-    // R15: بيانات معدَّلة ⇒ تفضل معلَّمة «unverified»، مفيش ختم جديد عليها
-    sealed = integrityUnverified ? { ...(data as any), integrityHash: 'unverified' } : withIntegrity(data);
-  } catch { sealed = data; }
-  memoryCache = sealed;
-  // E975: شاهد الهوية بيتبع أحدث بيانات كاملة في الذاكرة
-  rememberLicenseWitness(sealed.license);
+  const dbIsSource = dbConfirmed || electronAsync || nativePhone;
 
-  // Always mirror to localStorage immediately (backup)
   let localFailed = false;
   try {
     localStorage.setItem(STORAGE_KEY, mirrorJson(sealed));
   } catch (e) {
     localFailed = true;
-    noteSaveFailure('تعذّر حفظ النسخة المحلية (مساحة التخزين ممتلئة أو مقفولة). البيانات في الذاكرة بس.');
+    noteSaveFailure(dbIsSource
+      ? 'تعذّر حفظ النسخة المحلية (مساحة ممتلئة) — الحفظ ماشي على قاعدة البيانات، فضّي مساحة.'
+      : 'تعذّر حفظ النسخة المحلية (مساحة التخزين ممتلئة أو مقفولة). البيانات في الذاكرة بس.');
   }
-  // الأساس بيتقدّم بعد كتابة **ناجحة** بس — الكتابة الفاشلة كانت بتقدّم الأساس
-  // فيرفض كل حفظ بعدها بحجة «نسخة أحدث على القرص».
-  if (!localFailed) noteSessionBaseline(sealed);
+  if (localFailed && (!dbIsSource || options?.requireLocalMirror)) {
+    // ويب بلا قاعدة: المرآة هي المخزن الوحيد — فشلها فشل حفظ حقيقي،
+    // والكاش/الأساس/كائن المتصل ما اتلمسوش (B1/M-048/M-052).
+    return false;
+  }
+  // نجاح (مرآة، أو قاعدة هي الأصل والمرآة تحذير): الكاش والأساس بيتحركوا
+  memoryCache = sealed;
+  rememberLicenseWitness(sealed.license);
+  noteSessionBaseline(sealed);
+  externalChangeNotice = null;
+  // حفظ صريح بعد تحذير الحجر = إقرار (B1/M-037)
+  quarantinePendingAck = false;
+  // الختم بيرجع للمتصل بعد النجاح بس
+  try {
+    (data as any).savedAt = sealed.savedAt;
+    (data as any).revision = sealed.revision;
+    (data as any).writeToken = sealed.writeToken;
+    (data as any).schemaVersion = sealed.schemaVersion;
+  } catch { /* كائن مجمّد: الكاش هو الأصل */ }
 
-  if (isElectron() && typeof (window as any)?.electronAPI?.dbSaveSync !== 'function') {
+  if (electronAsync) {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       try {
         if (integrityUnverified && !(options as any)?.allowTamperedWrite) {
-        const msg = 'الحفظ متوقف — قاعدة البيانات اتغيّرت من برّه. استرجع نسخة سليمة من الإعدادات (مفيش فقد).';
-        noteSaveFailure(msg);
-        lastIntegrityNotice = msg;
-        return false;
-      }
-      const res = await (window as any).electronAPI.dbSave(withDeviceStateForDesktop(memoryCache), { ...(options || {}), baselineSavedAt: sessionBaselineSavedAt });
+          const msg = 'الحفظ متوقف — قاعدة البيانات اتغيّرت من برّه. استرجع نسخة سليمة من الإعدادات (مفيش فقد).';
+          noteSaveFailure(msg);
+          lastIntegrityNotice = msg;
+          return false;
+        }
+        const res = await (window as any).electronAPI.dbSave(withDeviceStateForDesktop(memoryCache), { ...(options || {}), baselineSavedAt: sessionBaselineSavedAt });
         if (res && res.success === false) {
           noteSaveFailure('قاعدة البيانات رفضت الحفظ: ' + String(res.error || 'سبب غير معروف'));
         } else {
@@ -1569,16 +1772,14 @@ export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowT
         noteSaveFailure('فشل حفظ قاعدة البيانات: ' + String((e as any)?.message || e));
       }
     }, 150);
-  } else if (isCapacitorNative()) {
-    // AGP-180 + U-004: كتابة مؤجَّلة ١٥٠ مللي بمنتظرين ما بيتيتّموش —
-    // حفظ تاني أو flush بيحسم الكل بنتيجة الكتابة المدمجة.
+  } else if (nativePhone) {
+    // AGP-180 + U-004: كتابة مؤجَّلة ١٥٠ مللي بمنتظرين ما بيتيتّموش.
+    // B1/M-024: بتتجدول دايماً على الهاتف — حتى لو المرآة فشلت، لأن
+    // القاعدة هي اللي هتحفظ الشغل، والذاكرة ما رجعتش للقديم فالحفظة
+    // اللي بعدها بتبني على الجديد مش بتدهسه.
     schedulePhoneWrite(options);
   }
-  if (!localFailed) externalChangeNotice = null;
-  // الرد بقى صادق: لو النسخة المحلية فشلت، المتصل لازم يعرف (كان بيرجع true
-  // والفشل متسجّل في lastSaveFailure بس). مسار الهاتف/الإلكترون غير المتزامن
-  // بيفضل بيبلّغ عبر noteSaveFailure/onSaveFailure.
-  return !localFailed;
+  return true;
 }
 
 /**
@@ -1693,6 +1894,82 @@ export async function flushToSqlite(
   });
 }
 
+/** B1/M-049: سقف سجل التدقيق — الأقدم بيترحّل لأرشيف قبل أي قص */
+export const AUDIT_LOG_CAP = 5000;
+export const AUDIT_ARCHIVE_KEY = 'agri-plus-audit-archive';
+/**
+ * E999/M-049 (وجه متبقٍّ): الأرشيف نفسه كان بلا سقف — بيكبر في
+ * localStorage للأبد وينافس مرآة البيانات على الحصة، ويسافر كاملاً في
+ * كل تصدير شامل. دلوقتي الأرشيف محدوّد بأحدث `AUDIT_ARCHIVE_CAP` سطر،
+ * وأي قص فوقه بيتسجّل بعدّاد صريح (`droppedCount` + أحدث تاريخ اتقص)
+ * محفوظ **في نفس حمولة الأرشيف** (كتابة واحدة ذرّية: مفيش قص بلا سجل
+ * ولا سجل بلا قص) وبيسافر في `deviceState` مع التصدير الشامل.
+ * الشكل القديم (قائمة صريحة) بيُقرأ زي ما هو بعدّاد صفر.
+ */
+export const AUDIT_ARCHIVE_CAP = 2000;
+export interface AuditArchiveState {
+  entries: any[];
+  /** كم سطر أرشيف اتقص فوق السقف لحد دلوقتي (تراكمي، ما بينقصش) */
+  droppedCount: number;
+  /** طابع أحدث سطر اتقص — حدود اللي راح معروفة مش مجهولة */
+  droppedThrough: string | null;
+  lastDroppedAt: string | null;
+}
+export function readAuditArchiveState(): AuditArchiveState {
+  const empty: AuditArchiveState = { entries: [], droppedCount: 0, droppedThrough: null, lastDroppedAt: null };
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUDIT_ARCHIVE_KEY) || '[]');
+    if (Array.isArray(raw)) return { ...empty, entries: raw };
+    if (raw && typeof raw === 'object') {
+      return {
+        entries: Array.isArray(raw.entries) ? raw.entries : [],
+        droppedCount: Math.max(0, Math.floor(Number(raw.droppedCount) || 0)),
+        droppedThrough: typeof raw.droppedThrough === 'string' ? raw.droppedThrough : null,
+        lastDroppedAt: typeof raw.lastDroppedAt === 'string' ? raw.lastDroppedAt : null
+      };
+    }
+    return empty;
+  } catch { return empty; }
+}
+export function readAuditArchive(): any[] {
+  return readAuditArchiveState().entries;
+}
+
+/** الأحدث الأول بطابع السطر؛ بلا طابع = الأقدم (بيتقص الأول)، والتعادل بترتيب الدخول */
+function sortAuditNewestFirst(entries: any[]): any[] {
+  return entries
+    .map((e, i) => ({ e, i, t: Date.parse(String(e?.timestamp || '')) || 0 }))
+    .sort((a, b) => (b.t - a.t) || (a.i - b.i))
+    .map(x => x.e);
+}
+
+/**
+ * كتابة الأرشيف محدوّداً بالسقف في كتابة واحدة. بيرمي لو التخزين رفض
+ * (المتصل بيقرر: `addAudit` ما بيقصّش السجل الأساسي وقتها).
+ * `droppedFloor` = أرضية عدّاد جاية من ملف مستورد — العدّاد ما بينزلش.
+ */
+export function writeAuditArchiveBounded(
+  entries: any[], droppedFloor = 0, droppedThroughFloor?: string | null
+): AuditArchiveState {
+  const prev = readAuditArchiveState();
+  const sorted = sortAuditNewestFirst(entries.filter(e => e && typeof e === 'object'));
+  const kept = sorted.slice(0, AUDIT_ARCHIVE_CAP);
+  const droppedNow = sorted.slice(AUDIT_ARCHIVE_CAP);
+  // أفق القص ما بيرجعش لورا: الأكبر بين المحلي والمستورد واللي اتقص دلوقتي
+  const horizons = [prev.droppedThrough, droppedThroughFloor,
+    droppedNow.length ? String(droppedNow[0]?.timestamp || '') : null]
+    .filter((h): h is string => Boolean(h))
+    .sort((a, b) => (Date.parse(a) || 0) - (Date.parse(b) || 0));
+  const state: AuditArchiveState = {
+    entries: kept,
+    droppedCount: Math.max(prev.droppedCount, Math.floor(Number(droppedFloor) || 0)) + droppedNow.length,
+    droppedThrough: horizons.length ? horizons[horizons.length - 1] : null,
+    lastDroppedAt: droppedNow.length ? new Date().toISOString() : prev.lastDroppedAt
+  };
+  localStorage.setItem(AUDIT_ARCHIVE_KEY, JSON.stringify(state));
+  return state;
+}
+
 export function addAudit(
   action: string,
   entity: string,
@@ -1701,6 +1978,7 @@ export function addAudit(
   meta?: { amount?: number | null; party?: string; direction?: 'in' | 'out'; effectDate?: string }
 ): boolean {
   const data = loadData();
+  if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
   data.auditLogs.unshift({
     id: generateId(),
     action,
@@ -1715,6 +1993,18 @@ export function addAudit(
     // A-12: تاريخ الأثر (تاريخ الحركة نفسها) جنب وقت التسجيل
     ...(meta?.effectDate ? { effectDate: String(meta.effectDate) } : {})
   });
+  // B1/M-049: السجل كان بيكبر بلا حد فيضخّم كل حفظة/نسخة. فوق السقف:
+  // الأقدم بيترحّل للأرشيف الأول (وبيسافر في deviceState مع التصدير
+  // الشامل)، ولو الأرشفة فشلت مفيش قص — الفقد الصامت ممنوع.
+  if (data.auditLogs.length > AUDIT_LOG_CAP) {
+    const excess = data.auditLogs.slice(AUDIT_LOG_CAP);
+    try {
+      // E999/M-049: الأرشيف نفسه محدوّد — القص فوق سقفه بعدّاد صريح
+      // في نفس الكتابة، مش نمو بلا حد في localStorage.
+      writeAuditArchiveBounded([...excess, ...readAuditArchive()]);
+      data.auditLogs = data.auditLogs.slice(0, AUDIT_LOG_CAP);
+    } catch { /* أرشفة فاشلة: السجل يفضل كاملاً */ }
+  }
   // U-020: كتابة التدقيق نفسها بتتفحص — النجاح مش مفترض
   return saveData(data);
 }
@@ -1765,6 +2055,14 @@ export interface ExportDeviceState {
   lockMarker?: { enabled: boolean; pinFingerprint: string; at: number } | null;
   /** U-017: أرضية وقت موثوقة من بيان موقّع */
   trustedTimeFloor?: number;
+  /** B1/M-049: أرشيف سجل التدقيق المرحّل فوق السقف (محدوّد بأحدث AUDIT_ARCHIVE_CAP) */
+  auditArchive?: unknown[];
+  /** E999/M-049: كم سطر أرشيف اتقص فوق سقف الأرشيف — الفقد مسجّل ويسافر */
+  auditArchiveDropped?: number;
+  /** E999/M-049: طابع أحدث سطر أرشيف اتقص (أفق الاحتفاظ) */
+  auditArchiveDroppedThrough?: string | null;
+  /** B1/M-050: فئات مصروفات مخصصة بلا مصروف مسجل بعد */
+  expenseCustomCategories?: string[];
 }
 
 function readLocalJson(key: string): any {
@@ -1833,6 +2131,33 @@ export function collectDeviceState(): ExportDeviceState {
   if (lockMarker && typeof lockMarker.enabled === 'boolean') ds.lockMarker = lockMarker;
   const floor = Number(readLocalRaw('agri-trusted-time-floor'));
   if (Number.isFinite(floor) && floor > 0) ds.trustedTimeFloor = floor;
+  // E999/M-049: أرشيف قديم فوق السقف (قبل الحد) بيتقلّم عند أول تصدير —
+  // القرص والملف الاتنين محدوّدين، والقص بعدّاده. لو الكتابة فشلت
+  // (حصة) الملف لسه شايل المحدوّد + العدّاد، فالفقد مش صامت.
+  let auditState = readAuditArchiveState();
+  if (auditState.entries.length > AUDIT_ARCHIVE_CAP) {
+    try {
+      auditState = writeAuditArchiveBounded(auditState.entries);
+    } catch {
+      const sorted = sortAuditNewestFirst(auditState.entries);
+      auditState = {
+        entries: sorted.slice(0, AUDIT_ARCHIVE_CAP),
+        droppedCount: auditState.droppedCount + (sorted.length - AUDIT_ARCHIVE_CAP),
+        droppedThrough: String(sorted[AUDIT_ARCHIVE_CAP]?.timestamp || '') || auditState.droppedThrough,
+        lastDroppedAt: auditState.lastDroppedAt
+      };
+    }
+  }
+  if (auditState.entries.length) ds.auditArchive = auditState.entries;
+  if (auditState.droppedCount > 0) {
+    ds.auditArchiveDropped = auditState.droppedCount;
+    ds.auditArchiveDroppedThrough = auditState.droppedThrough;
+  }
+  // B1/M-050: الفئات المخصصة غير المستعملة تسافر مع التصدير الشامل
+  const expenseCats = readLocalJson('agri-expense-custom-categories');
+  if (Array.isArray(expenseCats)) {
+    ds.expenseCustomCategories = expenseCats.filter((c: any) => typeof c === 'string' && c.trim());
+  }
   return ds;
 }
 
@@ -1867,11 +2192,8 @@ export async function applyDeviceState(ds: any): Promise<void> {
     });
   }
   if (ds.lockAttempts && typeof ds.lockAttempts === 'object') {
-    const cur = readLocalJson('agri-lock-attempts') || {};
-    setRaw('agri-lock-attempts', JSON.stringify({
-      fails: Math.max(Number(cur.fails) || 0, Number(ds.lockAttempts.fails) || 0),
-      lockedUntil: Math.max(Number(cur.lockedUntil) || 0, Number(ds.lockAttempts.lockedUntil) || 0)
-    }));
+    // B3/M-072: الدمج بالأشد في كل المرايا (vault + مختوم)، مش الكاش بس
+    try { await mergeLockAttempts(ds.lockAttempts); } catch { /* الكاش اتكتب في الدمج */ }
   }
   const highest = Number(ds.updateHighestSeen);
   if (Number.isFinite(highest) && highest > 0) {
@@ -1888,6 +2210,38 @@ export async function applyDeviceState(ds: any): Promise<void> {
   if (Number.isFinite(importedFloor) && importedFloor > 0) {
     const curFloor = Number(readLocalRaw('agri-trusted-time-floor')) || 0;
     if (importedFloor > curFloor) setRaw('agri-trusted-time-floor', String(importedFloor));
+  }
+  if ((Array.isArray(ds.auditArchive) && ds.auditArchive.length)
+    || Number(ds.auditArchiveDropped) > 0) {
+    // اتحاد بالمعرّف — استيراد أقدم ما يمسحش أرشيف أحدث. E999/M-049:
+    // الاتحاد نفسه محدوّد بسقف الأرشيف، وعدّاد القص بيندمج بالأكبر
+    // (إعادة استيراد نفس الملف ما تضخّمش العدّاد) + أي قص جديد من
+    // الاتحاد. سطور مستوردة عند/قبل أفق قص سابق ومش موجودة محلياً
+    // ما بترجعش للحياة عشان تتقص وتتعدّ تاني — الأفق نفسه هو السجل.
+    const curState = readAuditArchiveState();
+    const seen = new Set(curState.entries.map((r: any) => String(r?.id || '')));
+    const horizon = Date.parse(String(curState.droppedThrough || '')) || 0;
+    const incoming = (Array.isArray(ds.auditArchive) ? ds.auditArchive : [])
+      .filter((r: any) => r && typeof r === 'object' && !seen.has(String(r.id || '')))
+      .filter((r: any) => {
+        const t = Date.parse(String(r?.timestamp || '')) || 0;
+        return !(horizon > 0 && t > 0 && t <= horizon);
+      });
+    try {
+      writeAuditArchiveBounded(
+        [...curState.entries, ...incoming],
+        Number(ds.auditArchiveDropped) || 0,
+        typeof ds.auditArchiveDroppedThrough === 'string' ? ds.auditArchiveDroppedThrough : null
+      );
+    } catch { /* تخزين مقفول: الأرشيف المحلي زي ما هو، والملف شايل سجله */ }
+  }
+  if (Array.isArray(ds.expenseCustomCategories)) {
+    const curCats = readLocalJson('agri-expense-custom-categories');
+    const union = [...new Set([
+      ...(Array.isArray(curCats) ? curCats : []),
+      ...ds.expenseCustomCategories
+    ].filter((c: any) => typeof c === 'string' && c.trim()).map((c: string) => c.trim()))];
+    setRaw('agri-expense-custom-categories', JSON.stringify(union));
   }
   if (ds.lockMarker && typeof ds.lockMarker.enabled === 'boolean' && ds.lockMarker.enabled) {
     const curMarker = readLocalJson('agri-lock-marker');
@@ -1916,6 +2270,10 @@ export async function buildCompleteBackupAsync(data: AppData): Promise<AppData> 
     const out = await readTransferredOut();
     if (out && !out.cleared) ds.licenseTransferredOut = out;
   } catch { /* الكاش كفاية */ }
+  // B3/M-072: محاولات القفل الأشد من كل المرايا (vault/مختوم)، مش
+  // localStorage بس — مسح الكاش ما يضعّفش اللي بيتصدّر. تجزئة PIN
+  // نفسها في الإعدادات وبتسافر مع الشامل زي ما هي.
+  try { ds.lockAttempts = await mergeLockAttempts(ds.lockAttempts); } catch { /* الكاش كفاية */ }
   return buildCompleteBackup(data, ds);
 }
 
@@ -1928,11 +2286,22 @@ export function stripSecretsForExport(data: AppData): AppData {
   return buildCompleteBackup(data);
 }
 
+/**
+ * M-056 (قرار المالك ١٨ ديسمبر ٢٠٢٦): انتهاء الترخيص/التجربة **لا يقفل
+ * التصدير** — بيانات العميل مش محبوسة. قفل استخدام البرنامج نفسه يفضل
+ * زي ما هو في مساراته، واستيراد الإنقاذ شغال.
+ */
+export function assertExportAllowed(): void {
+  // التصدير مفتوح دائمًا بقرار المالك؛ الدالة باقية لنقطة فحص واحدة.
+}
+
 export function exportToJSON(): string {
+  assertExportAllowed();
   return JSON.stringify(buildCompleteBackup(loadData()), null, 2);
 }
 
 export async function exportToJSONAsync(): Promise<string> {
+  assertExportAllowed();
   if (isElectron()) {
     const res = await (window as any).electronAPI.dbExportJson();
     if (res?.success && res.data) {
@@ -2061,10 +2430,14 @@ export function pruneSafetyBackups(kind: 'pre-import' | 'pre-wipe'): string[] {
   const left = safetyBackupKeys(kind);
   let total = left.reduce((sum, k) => sum + String(safetyBackupIo.getItem(k) || '').length, 0);
   const budget = safetyBackupBudget();
+  // B1/M-051: الباقي الفعلي بيتتبع هنا — removed بيشمل محذوف سقف العدد
+  // فطرحه من left كان بيوقف تقليم الحجم بدري فوق الميزانية.
+  let remaining = left.length;
   for (const k of left) {
-    if (total <= budget || left.length - removed.length <= 1) break;
+    if (total <= budget || remaining <= 1) break;
     total -= String(safetyBackupIo.getItem(k) || '').length;
     drop(k);
+    remaining -= 1;
   }
   return removed;
 }
@@ -2164,7 +2537,9 @@ export const IMPORT_SECTION_LABELS: Record<string, string> = {
   inventoryLayers: 'طبقات تكلفة المخزون', openingStockDocs: 'مستندات أول المدة',
   // R27 (D-05): القسمين دول كانوا بره العدّ، فملف من غيرهم كان بيتستورد
   // «بنجاح» ويمسحهم بصمت (مرتجعات المندوبين + سجل التعديلات).
-  representativeReturns: 'مرتجعات المندوبين', auditLogs: 'سجل التعديلات'
+  representativeReturns: 'مرتجعات المندوبين', auditLogs: 'سجل التعديلات',
+  // B1/M-029: المصروفات كانت بره العدّ والمعاينة — ملف مصروفات بس يترفض فاضي
+  expenses: 'مصروفات'
 };
 
 export interface ImportCounts {
@@ -2174,7 +2549,7 @@ export interface ImportCounts {
   // R10: الطبقات ومستندات أول المدة كانت بره العدّ، فنص التأكيد ماكانش بيذكرها
   // وقيمة المخزون تقع لصفر بعد استيراد ملف بلا طبقات من غير ما حد ينتبه.
   inventoryLayers: number; openingStockDocs: number;
-  representativeReturns: number; auditLogs: number;
+  representativeReturns: number; auditLogs: number; expenses: number;
 }
 
 function countImport(d: any): ImportCounts {
@@ -2191,7 +2566,8 @@ function countImport(d: any): ImportCounts {
     inventoryLayers: d.inventoryLayers?.length || 0,
     openingStockDocs: d.openingStockDocs?.length || 0,
     representativeReturns: d.representativeReturns?.length || 0,
-    auditLogs: d.auditLogs?.length || 0
+    auditLogs: d.auditLogs?.length || 0,
+    expenses: d.expenses?.length || 0
   };
 }
 
@@ -2206,11 +2582,13 @@ export function previewImportFromJSON(json: string): { success: boolean; message
     if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
       return { success: false, message: 'ملف غير صالح' };
     }
-    if (!Array.isArray(incoming.customers)) {
-      return { success: false, message: 'ملف غير صالح: لا يحتوي قائمة عملاء' };
+    // B1/M-029: عملاء غائبون = يفضلوا زي ما هما؛ الحاضر الغلط مرفوض
+    if (incoming.customers !== undefined && !Array.isArray(incoming.customers)) {
+      return { success: false, message: 'ملف غير صالح: قائمة العملاء مش قائمة' };
     }
     const arrayFields = ['products', 'invoices', 'representatives', 'collections', 'returns',
-      'stockReceipts', 'payments', 'stockMovements', 'inventoryLayers', 'representativeReturns', 'auditLogs'];
+      'stockReceipts', 'payments', 'stockMovements', 'inventoryLayers', 'representativeReturns', 'auditLogs',
+      'expenses', 'openingStockDocs'];
     for (const f of arrayFields) {
       if (incoming[f] != null && !Array.isArray(incoming[f])) {
         return { success: false, message: `ملف غير صالح: الحقل ${f} ليس قائمة` };
@@ -2255,9 +2633,11 @@ export function describeImportPreview(incoming: ImportCounts, current: ImportCou
     return `• ${label[k]}: في الملف ${incoming[k]} — عندك حالياً ${current[k]}`;
   });
   const kept = present ? keys.filter(k => !present.includes(k) && current[k] > 0).length : 0;
-  return 'الملف ده هيستبدل بياناتك بالكامل:\n' + lines.join('\n') +
+  // B1/M-026/M-047: العنوان بيوصف اللي بيحصل فعلاً — الموجود بيستبدل،
+  // والغائب بيفضل (D-05)، مش «استبدال بالكامل» الكاذب.
+  return 'الأقسام الموجودة في الملف هتستبدل اللي عندك، والغائبة هتفضل زي ما هي:\n' + lines.join('\n') +
     (kept ? `\n\nℹ️ ${kept} قسم مش موجود في الملف — هيفضل زي ما هو عندك (مش هيتشال).` : '') +
-    '\n\nهنأخذ نسخة احتياطية تلقائية قبل الاستبدال. هل تريد المتابعة؟';
+    '\n\nهنأخذ نسخة احتياطية تلقائية قبل الاستيراد. هل تريد المتابعة؟';
 }
 
 /** الأقسام اللي الملف ما بيحتويهاش وعند المستخدم بيانات فيها — لازم إقرار صريح */
@@ -2304,54 +2684,78 @@ export async function resolveImportedLicense(
     return { license: currentLicense, note: '' };
   }
   const code = String(incomingLicense.licenseCode || '').trim();
+  // B1/M-027 + M-036: الاستيراد ما يلغيش تفعيل الجهاز الحالي أبداً —
+  // لا بكود غير صالح، ولا بملف غير مفعَّل بلا كود، ولا بفشل تحقق.
+  // الكود المستورد اللي ما اتفعّلش بيتحفظ معلّقاً للتفعيل الصريح من
+  // الإعدادات (مسار النقل بعدّاده)، بلا تغيير machineId/انتهاء الحالي.
   if (!code) {
     if (incomingLicense.activated) {
       return { license: currentLicense, note: 'الملف بيقول «مفعَّل» بلا كود تفعيل، فترخيص الجهاز الحالي فضل زي ما هو (مفيش تفعيل بلا كود موقَّع).' };
     }
-    // ترخيص غير مفعَّل صراحة في ملف شامل: بيترجع زي ما هو
+    // ملف غير مفعَّل بلا كود: ترخيص الجهاز يفضل زي ما هو (كان بيستبدله
+    // فيلغي تفعيل محل دافع بمجرد استيراد نسخة تجريبية/مجرّدة)
     return {
-      license: {
-        activated: false,
-        type: incomingLicense.type === 'yearly' || incomingLicense.type === 'permanent' ? incomingLicense.type : 'trial',
-        machineId: String(incomingLicense.machineId || ''),
-        expiresAt: incomingLicense.expiresAt,
-        activatedAt: incomingLicense.activatedAt
-      },
-      note: ''
+      license: currentLicense,
+      note: currentLicense.activated ? 'الملف بلا كود تفعيل — تفعيل الجهاز الحالي فضل زي ما هو.' : ''
     };
   }
-  const base: LicenseInfo = {
-    activated: false,
-    type: incomingLicense.type === 'yearly' ? 'yearly' : incomingLicense.type === 'permanent' ? 'permanent' : 'trial',
-    machineId: String(incomingLicense.machineId || ''),
-    expiresAt: incomingLicense.expiresAt,
-    activatedAt: incomingLicense.activatedAt,
-    licenseCode: code
-  };
+  const pendingNote = (why: string) =>
+    'كود التفعيل اللي في الملف اتحفظ معلّقاً ومش مفعَّل تلقائياً (' + why + ')'
+    + (currentLicense.activated ? ' — تفعيل الجهاز الحالي ما اتغيّرش.' : '.')
+    + ' للتفعيل: الإعدادات ← الترخيص ← «استعمال الكود المعلّق» — النقل هيتحسب على حد النقلات زي أي نقل.';
   try {
-    const deviceId = await currentDeviceId(currentLicense.machineId || base.machineId || '');
+    const deviceId = await currentDeviceId(currentLicense.machineId || String(incomingLicense.machineId || ''));
     const res = await verify(code, deviceId);
     if (res.valid) {
       return {
         license: {
-          ...base,
           activated: true,
-          type: res.type || base.type,
-          machineId: res.payload?.machineId || base.machineId || deviceId,
-          expiresAt: res.expiresAt ?? base.expiresAt
+          type: (res.type || incomingLicense.type || 'trial') as LicenseInfo['type'],
+          machineId: res.payload?.machineId || String(incomingLicense.machineId || '') || deviceId,
+          expiresAt: res.expiresAt ?? incomingLicense.expiresAt,
+          activatedAt: incomingLicense.activatedAt,
+          licenseCode: code
         },
         note: 'كود التفعيل اللي في الملف اتحقق على الجهاز ده، والترخيص مفعَّل.'
       };
     }
+    // كود غير صالح على الجهاز ده (جهاز تاني/منتهي/توقيع): الحالي يفضل،
+    // والمستورد معلّق. لو مفيش تفعيل حالي أصلاً، الكود بيتحفظ في مكانه
+    // المعتاد غير مفعَّل زي قبل كده (استرجاع على جهاز جديد).
+    if (currentLicense.activated || currentLicense.licenseCode) {
+      return {
+        license: { ...currentLicense, pendingLicenseCode: code },
+        note: pendingNote(res.message)
+      };
+    }
     return {
-      license: base,
-      note: 'كود التفعيل اتنقل مع الملف واتحفظ، لكنه مش مفعَّل تلقائياً على الجهاز ده (' + res.message + '). '
-        + 'للتفعيل: الإعدادات ← الترخيص، وادخل نفس الكود — النقل هيتسجّل ويتحسب على حد النقلات زي أي نقل.'
+      license: {
+        activated: false,
+        type: incomingLicense.type === 'yearly' ? 'yearly' : incomingLicense.type === 'permanent' ? 'permanent' : 'trial',
+        machineId: String(incomingLicense.machineId || ''),
+        expiresAt: incomingLicense.expiresAt,
+        activatedAt: incomingLicense.activatedAt,
+        licenseCode: code
+      },
+      note: pendingNote(res.message)
     };
   } catch {
+    if (currentLicense.activated || currentLicense.licenseCode) {
+      return {
+        license: { ...currentLicense, pendingLicenseCode: code },
+        note: pendingNote('تعذّر التحقق دلوقتي')
+      };
+    }
     return {
-      license: base,
-      note: 'كود التفعيل اتنقل مع الملف واتحفظ، لكن تعذّر التحقق منه دلوقتي فمش مفعَّل — أعد فتح البرنامج أو فعّله من الإعدادات.'
+      license: {
+        activated: false,
+        type: incomingLicense.type === 'yearly' ? 'yearly' : incomingLicense.type === 'permanent' ? 'permanent' : 'trial',
+        machineId: String(incomingLicense.machineId || ''),
+        expiresAt: incomingLicense.expiresAt,
+        activatedAt: incomingLicense.activatedAt,
+        licenseCode: code
+      },
+      note: pendingNote('تعذّر التحقق دلوقتي')
     };
   }
 }
@@ -2460,7 +2864,14 @@ export async function importFromJSON(json: string, options?: { allowEmpty?: bool
         ...(Array.isArray((incoming as any).settings) || (incoming as any).settings == null
           ? {}
           : Object.fromEntries(Object.entries((incoming as any).settings)
-            .filter(([, v]) => v !== undefined)))
+            .filter(([, v]) => v !== undefined))),
+        // E998: إعدادات الملف الخام كانت بتتخطى تطبيع الشعار — مصدر غير
+        // مقبول يتشال، مش يفضل حي بعد الاستيراد
+        logo: sanitizeLogoSource(
+          (incoming as any).settings && !Array.isArray((incoming as any).settings)
+            && (incoming as any).settings.logo !== undefined
+            ? (incoming as any).settings.logo
+            : current.settings?.logo) || undefined
       },
       savedAt: undefined
     };
@@ -2481,7 +2892,8 @@ export async function importFromJSON(json: string, options?: { allowEmpty?: bool
       try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
     })();
     const baselineBeforeImport = {
-      savedAt: sessionBaselineSavedAt, revision: sessionBaselineRevision
+      savedAt: sessionBaselineSavedAt, revision: sessionBaselineRevision,
+      token: sessionBaselineToken
     };
     const wasUnverified = integrityUnverified;
     const rollbackImport = async (mirrorAfterImport: string | null): Promise<boolean> => {
@@ -2497,6 +2909,7 @@ export async function importFromJSON(json: string, options?: { allowEmpty?: bool
       if (cacheBeforeImport) memoryCache = cacheBeforeImport;
       sessionBaselineSavedAt = baselineBeforeImport.savedAt;
       sessionBaselineRevision = baselineBeforeImport.revision;
+      sessionBaselineToken = baselineBeforeImport.token;
       if (wasUnverified) integrityUnverified = true;
       return true;
     };
@@ -2517,7 +2930,7 @@ export async function importFromJSON(json: string, options?: { allowEmpty?: bool
     // D-03 (المراجع): العلم unverified كان بيفضل للأبد حتى بعد استيراد نسخة سليمة.
     // الملف عدّى التحقق فوق ⇒ بنصفّر العلم قبل الختم عشان البيانات الجديدة تتختم صح.
     clearIntegrityUnverified();
-    const savedImport = saveData(sanitized, { allowEmpty: true, allowStaleWrite: true });
+    const savedImport = saveData(sanitized, { allowEmpty: true, allowStaleWrite: true, requireLocalMirror: true });
     const mirrorAfterImport = (() => {
       try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
     })();
@@ -2577,7 +2990,7 @@ export async function importFromJSON(json: string, options?: { allowEmpty?: bool
               x?.id && !beforeIds.has(x.id) && !importedIds.has(x.id));
             if (extras.length) { merged[key] = [...(merged[key] || []), ...extras]; added += extras.length; }
           }
-          const reSaved = saveData(merged, { allowEmpty: true, allowStaleWrite: true });
+          const reSaved = saveData(merged, { allowEmpty: true, allowStaleWrite: true, requireLocalMirror: true });
           const reOk = reSaved && (!isCapacitorNative() || await awaitPendingPhoneWrite());
           if (!reOk) {
             return {

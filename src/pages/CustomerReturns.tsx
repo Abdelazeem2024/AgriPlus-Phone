@@ -1,8 +1,9 @@
 import { activeReturns, cancelledReturnLabel } from '../lib/returns';
+import { matchesSearch } from '../lib/searchNormalize';
 import { useState, useRef } from 'react';
 import { Plus, Search, Trash2, RotateCcw } from 'lucide-react';
 import { useApp } from '../store/AppContext';
-import { formatCurrency, formatDate , localDateString, MIN_QUANTITY} from '../lib/utils';
+import { formatCurrency, formatDate , localDateString, MIN_QUANTITY, getDisplayCurrency} from '../lib/utils';
 import type { InvoiceItem } from '../types';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { buildReturnSave, availableRoomForLine, returnedByLine } from '../lib/returnPricing';
@@ -38,19 +39,20 @@ export default function CustomerReturns() {
   const [qty, setQty] = useState(1);
 
   const returnsList = data.returns.filter(r =>
-    r.customerName.includes(search) || r.notes.includes(search)
+    matchesSearch(search, r.customerName, r.notes)
   ).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const customerInvoices = data.invoices.filter(i => i.customerId === customerId);
   const selectedInvoice = data.invoices.find(i => i.id === invoiceId);
 
   const filteredProducts = activeProducts(data).filter(p =>
-    p.name.includes(productSearch) || p.tradeName.includes(productSearch)
+    matchesSearch(productSearch, p.name, p.tradeName)
   ).slice(0, 8);
 
   const addItem = () => {
     const product = data.products.find(p => p.id === selectedProductId);
-    if (!product || qty <= 0) return;
+    if (!product) { appAlert('اختر صنفاً من نتائج البحث'); return; }
+    if (!(qty > 0)) { appAlert('أدخل كمية أكبر من صفر.'); return; }
     // AGP-190 (r53): الشاشة كانت بتدمج بنفس `productId` وتاخد سعر **أول** سطر
     // وسقفه. فاتورة بسطرين لنفس الصنف (5@100 و3@90) كانت بتتحوّل لسطر واحد
     // «× 1 — 100.00» وسقف ٥ بدل ٨. البند بقى مربوط بسطر الفاتورة (lineIndex):
@@ -197,7 +199,6 @@ export default function CustomerReturns() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-bold">مرتجعات العملاء</h2>
-          <p className="text-sm text-slate-500">إرجاع بضاعة من العميل — يعيد الكمية للمخزون ويخصم من رصيد العميل</p>
         </div>
         <button onClick={() => setShowForm(true)} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Plus className="w-4 h-4" /> تسجيل مرتجع عميل
@@ -295,7 +296,7 @@ export default function CustomerReturns() {
                               return;
                             }
                             const ok = cancelReturn(r.id, cancelDraft.reason, { cashReturned: cancelDraft.cashReturned });
-                            if (ok) setCancelDraft(null);
+                            if (ok === true) setCancelDraft(null);
                           }}
                           className="px-2 py-1 text-xs rounded-lg bg-danger text-white">تأكيد الإلغاء</button>
                         <button onClick={() => setCancelDraft(null)}
@@ -317,11 +318,10 @@ export default function CustomerReturns() {
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" onClick={() => setShowForm(false)}>
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={handleSubmit}
             className="bg-surface rounded-2xl p-6 w-full max-w-lg shadow-xl space-y-4 my-8">
             <h3 className="text-lg font-bold">تسجيل مرتجع من عميل</h3>
-            <p className="text-xs text-slate-500">سيتم إعادة الكمية إلى المخزون وخصم القيمة من رصيد العميل</p>
 
             <div>
               <label className="text-sm font-medium mb-1 block">العميل *</label>
@@ -358,8 +358,8 @@ export default function CustomerReturns() {
                     });
                     const newTotal = unlinked.reduce((sum: number, it: any) => sum + (Number(it.total) || 0), 0);
                     if (!appConfirm(
-                      `فك الربط بالفاتورة هيعيد تسعير البنود بسعر بيع اليوم: القيمة من ${total.toFixed(2)} إلى ${newTotal.toFixed(2)} ج.م` +
-                      (refundAmount > 0 ? `، والمبلغ المسترد النقدي هيفضل ${refundAmount.toFixed(2)} ج.م (هيتفحص سقفه عند الحفظ)` : '') +
+                      `فك الربط بالفاتورة هيعيد تسعير البنود بسعر بيع اليوم: القيمة من ${total.toFixed(2)} إلى ${newTotal.toFixed(2)} ${getDisplayCurrency()}` +
+                      (refundAmount > 0 ? `، والمبلغ المسترد النقدي هيفضل ${refundAmount.toFixed(2)} ${getDisplayCurrency()} (هيتفحص سقفه عند الحفظ)` : '') +
                       `.\n\nموافق يعني فك الربط بالسعر الجديد.`
                     )) return;
                     setInvoiceId(next);

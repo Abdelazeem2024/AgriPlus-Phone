@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { Plus, Search, Trash2, PackagePlus, ClipboardList, Pencil } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../store/AppContext';
@@ -6,11 +7,17 @@ import { formatCurrency, formatDate , localDateString, MIN_QUANTITY} from '../li
 import { appAlert, appConfirm } from '../lib/dialogs';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { activeProducts, activeRepresentatives } from '../lib/activeLists';
+import { useProfitGateLocked, PROFIT_MASKED_VALUE } from '../lib/profitGate';
 
 type Line = { productId: string; productName: string; quantity: number; unitCost: number };
 
 export default function StockReceipts() {
   const { data, addStockReceipt, deleteStockReceipt, updateStockReceipt } = useApp();
+  // E999/M-002: تكلفة الشراء (وحدة/سطر/إجمالي فاتورة) على نفس بوابة
+  // الأرباح — مقنّعة طول ما الجلسة مقفولة، والإدخال نفسه شغال (خانة
+  // سعر الشراء مقنّعة بس قابلة للكتابة، والتعبئة من سعر الصنف ما بتبانش).
+  const profitLocked = useProfitGateLocked(data.settings);
+  const cost = (v: number) => (profitLocked ? PROFIT_MASKED_VALUE : formatCurrency(v));
   const [search, setSearch] = useState('');
   const [show, setShow] = useState(false);
   const [repId, setRepId] = useState('');
@@ -26,12 +33,12 @@ export default function StockReceipts() {
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const list = (data.stockReceipts || [])
-    .filter(r => r.representativeName.includes(search) || (r.notes || '').includes(search))
+    .filter(r => matchesSearch(search, r.representativeName, r.notes))
     .sort((a, b) => b.date.localeCompare(a.date));
 
   // B-16: الموقوف مايظهرش في قائمة الاختيار
   const filteredProducts = activeProducts(data).filter(p =>
-    p.name.includes(productSearch) || p.company.includes(productSearch)
+    matchesSearch(productSearch, p.name, p.tradeName, p.company)
   ).slice(0, 8);
 
   const linesTotal = items.reduce((s, i) => s + i.quantity * i.unitCost, 0);
@@ -124,7 +131,7 @@ export default function StockReceipts() {
       paidAmount
     } as any;
     const saved = editingId ? updateStockReceipt(editingId, payload) : addStockReceipt(payload);
-    if (!saved) return; // المتجر رفض (تكلفة/تاريخ/مبلغ) ورسالته ظاهرة
+    if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا // المتجر رفض (تكلفة/تاريخ/مبلغ) ورسالته ظاهرة
     setShow(false);
     reset();
   };
@@ -134,7 +141,6 @@ export default function StockReceipts() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-bold">فواتير الشراء (استلام ودفع)</h2>
-          <p className="text-sm text-slate-500">استلام أصناف من المندوب + تسجيل المبلغ المسدد في نفس الفاتورة</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* زر دائم: بضاعة أول المدة مستند منفصل، وموجود هنا لأن رسالة نقص
@@ -175,13 +181,13 @@ export default function StockReceipts() {
               <tr key={r.id} className="border-t border-slate-100 dark:border-slate-700">
                 <td className="p-4 font-medium"><span className="flex items-center gap-2"><PackagePlus className="w-4 h-4 text-secondary" />{r.representativeName}</span></td>
                 <td className="p-4">{formatDate(r.date)}</td>
-                <td className="p-4 text-xs max-w-[220px]">{r.items.map(i => `${i.productName} (${i.quantity}×${i.unitCost || 0})`).join('، ')}</td>
-                <td className="p-4 font-bold">{formatCurrency(r.totalValue || 0)}</td>
+                <td className="p-4 text-xs max-w-[220px]">{r.items.map(i => `${i.productName} (${i.quantity}×${profitLocked ? PROFIT_MASKED_VALUE : (i.unitCost || 0)})`).join('، ')}</td>
+                <td className="p-4 font-bold">{cost(r.totalValue || 0)}</td>
                 <td className="p-4 text-green-600">{formatCurrency(r.paidAmount || 0)}</td>
                 <td className="p-4 text-xs">
                   {/* R17: حقول التنبيه لازم تظهر — حقل محدش بيقراه = فلوس مش ظاهرة */}
                   {Number((r as any).overpaidGap) > 0.005 && (
-                    <div className="text-amber-600">دفعة زيادة {formatCurrency(Number((r as any).overpaidGap))}</div>
+                    <div className="text-amber-600">دفعة زيادة {cost(Number((r as any).overpaidGap))}</div>
                   )}
                   {Number((r as any).costUnknownQty) > 0.005 && (
                     <div className="text-orange-600">تكلفة غير معروفة: {Number((r as any).costUnknownQty)} وحدة</div>
@@ -191,8 +197,8 @@ export default function StockReceipts() {
                   )}
                 </td>
                 <td className="p-4">
-                  <button onClick={() => openEdit(r)} title="تعديل الاستلام (تصحيح تكلفة/كمية/مندوب/تاريخ)" className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"><Pencil className="w-4 h-4" /></button>
-                  <button onClick={() => deleteStockReceipt(r.id)} className="p-1.5 rounded-lg hover:bg-red-50"><Trash2 className="w-4 h-4 text-danger" /></button>
+                  <button onClick={() => openEdit(r)} title="تعديل الاستلام (تصحيح تكلفة/كمية/مندوب/تاريخ)" className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"><Pencil className="w-4 h-4" /></button>
+                  <button onClick={() => deleteStockReceipt(r.id)} className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50"><Trash2 className="w-4 h-4 text-danger" /></button>
                 </td>
               </tr>
             ))}
@@ -202,7 +208,7 @@ export default function StockReceipts() {
       </div>
 
       {show && (
-        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" onClick={() => setShow(false)}>
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={submit} className="bg-surface rounded-2xl p-6 w-full max-w-2xl shadow-xl space-y-4 my-6">
             <h3 className="text-lg font-bold">{editingId ? 'تعديل فاتورة شراء (تصحيح تكلفة/كمية)' : 'فاتورة شراء جديدة (استلام + دفع)'}</h3>
 
@@ -245,7 +251,7 @@ export default function StockReceipts() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <NumberInput min={MIN_QUANTITY} value={qty} onChange={setQty}
                   placeholder="عدد العبوات" className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-sm outline-none" />
-                <NumberInput min={0} step={0.01} value={unitCost} onChange={setUnitCost}
+                <NumberInput min={0} step={0.01} value={unitCost} onChange={setUnitCost} masked={profitLocked}
                   placeholder="سعر شراء العبوة" className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-sm outline-none" />
                 <button type="button" onClick={addLine} className="bg-secondary text-white rounded-xl text-sm font-medium flex items-center justify-center gap-1">
                   <Plus className="w-4 h-4" /> إضافة
@@ -269,8 +275,8 @@ export default function StockReceipts() {
                       <tr key={`${i.productId}-${idx}`} className="border-t border-slate-100 dark:border-slate-700">
                         <td className="p-2">{i.productName}</td>
                         <td className="p-2">{i.quantity}</td>
-                        <td className="p-2">{formatCurrency(i.unitCost)}</td>
-                        <td className="p-2 font-medium">{formatCurrency(i.quantity * i.unitCost)}</td>
+                        <td className="p-2">{cost(i.unitCost)}</td>
+                        <td className="p-2 font-medium">{cost(i.quantity * i.unitCost)}</td>
                         <td className="p-2">
                           <button type="button" onClick={() => setItems(items.filter((_, j) => j !== idx))} className="text-danger text-xs">حذف</button>
                         </td>
@@ -280,7 +286,7 @@ export default function StockReceipts() {
                   <tfoot>
                     <tr className="font-bold border-t">
                       <td className="p-2" colSpan={3}>إجمالي الأصناف</td>
-                      <td className="p-2 text-secondary">{formatCurrency(linesTotal)}</td>
+                      <td className="p-2 text-secondary">{cost(linesTotal)}</td>
                       <td></td>
                     </tr>
                   </tfoot>

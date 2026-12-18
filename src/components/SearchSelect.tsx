@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useLayoutEffect } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { createPortal } from 'react-dom';
 
 export type SearchOption = { id: string; label: string; sub?: string };
@@ -85,7 +86,7 @@ export default function SearchSelect({ value, display, options, placeholder, onP
   }, [open]);
 
   const filtered = options.filter(o =>
-    !query || o.label.includes(query) || (o.sub || '').includes(query)
+    matchesSearch(query, o.label, o.sub)
   ).slice(0, maxResults);
 
   useEffect(() => { setActiveIndex(-1); }, [query, open]);

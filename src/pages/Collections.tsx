@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { Plus, Search, Trash2, Wallet } from 'lucide-react';
 import { useApp } from '../store/AppContext';
-import { formatCurrency, formatDate , localDateString } from '../lib/utils';
+import { formatCurrency, formatDate , localDateString, formatBalance } from '../lib/utils';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { customerBalance } from '../lib/statement';
@@ -11,18 +12,23 @@ import { activeCustomers } from '../lib/activeLists';
 
 export default function Collections() {
   const { data, addCollection, deleteCollection } = useApp();
+  // M-083: تحويل من فاتورة بلا أصناف — النموذج مفتوح معبأ
+  // (من حالة التنقل مباشرة عشان الشاشة تشتغل بره Router في الحراس)
+  const prefill = (() => { try { return (window.history.state as any)?.usr?.prefillCollection; } catch { return undefined; } })();
   const [search, setSearch] = useState('');
-  const [show, setShow] = useState(false);
-  const [customerId, setCustomerId] = useState('');
-  const [amount, setAmount] = useState(0);
-  const [date, setDate] = useState(localDateString());
+  const [show, setShow] = useState(!!prefill);
+  const [customerId, setCustomerId] = useState(prefill?.customerId || '');
+  // M-017: بحث منتقي العميل مطبّع (همزات/ة/ى/أرقام هاتف)
+  const [customerSearch, setCustomerSearch] = useState(() => data.customers.find(c => c.id === prefill?.customerId)?.name || '');
+  const [amount, setAmount] = useState(Number(prefill?.amount) || 0);
+  const [date, setDate] = useState(prefill?.date || localDateString());
   const [notes, setNotes] = useState('');
   // R28: اختيار صريح — توزيع تلقائي على الفواتير، ولا دفعة مقدمة (رصيد دائن)
   const [mode, setMode] = useState<'auto' | 'advance' | 'invoice'>('auto');
   const [invoiceId, setInvoiceId] = useState('');
 
   const list = data.collections
-    .filter(c => c.customerName.includes(search) || c.notes.includes(search))
+    .filter(c => matchesSearch(search, c.customerName, c.notes))
     .sort((a, b) => b.date.localeCompare(a.date));
 
   const submit = (e: React.FormEvent) => {
@@ -57,7 +63,7 @@ export default function Collections() {
     const saved = addCollection(
       { customerId, customerName: customer.name, amount, date, notes, ...(mode === 'invoice' ? { invoiceId } : {}) } as any,
       { asAdvance: mode === 'advance' });
-    if (!saved) return;
+    if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShow(false);
     setCustomerId('');
     setAmount(0);
@@ -113,7 +119,7 @@ export default function Collections() {
                 <td className="p-4 font-bold text-secondary">{formatCurrency(c.amount)}</td>
                 <td className="p-4 text-slate-500">{c.notes || '—'}</td>
                 <td className="p-4">
-                  <button onClick={() => deleteCollection(c.id)} className="p-1.5 rounded-lg hover:bg-red-50">
+                  <button onClick={() => deleteCollection(c.id)} className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50">
                     <Trash2 className="w-4 h-4 text-danger" />
                   </button>
                 </td>
@@ -125,13 +131,19 @@ export default function Collections() {
       </div>
 
       {show && (
-        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" onClick={() => setShow(false)}>
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={submit} className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 my-6">
             <h3 className="text-lg font-bold">تسجيل تحصيل</h3>
+            <input value={customerSearch} onChange={e => setCustomerSearch(e.target.value)}
+              placeholder="ابحث عن العميل بالاسم أو الهاتف..."
+              data-testid="collections-customer-search"
+              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
             <select required value={customerId} onChange={e => setCustomerId(e.target.value)}
               className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary">
               <option value="">اختر العميل</option>
-              {activeCustomers(data).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              {activeCustomers(data)
+                .filter(c => matchesSearch(customerSearch, c.name, c.phone))
+                .map(c => <option key={c.id} value={c.id}>{c.name}{c.phone ? ` — ${c.phone}` : ''}</option>)}
             </select>
             <NumberInput min={0.01} step={0.01} required value={amount} onChange={setAmount}
               placeholder="المبلغ" className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
@@ -163,7 +175,9 @@ export default function Collections() {
               const openingRem = openingBalanceRemaining(cust as any, data.collections);
               return (
                 <p className="text-xs text-slate-500">
-                  رصيد العميل: {formatCurrency(Math.abs(bal))} {bal > 0.005 ? 'مديونية عليه' : bal < -0.005 ? 'رصيد دائن له' : 'مسدد'}
+                  {/* M-010/M-017: رصيد قبل/بعد من نفس دالة الرصيد، بتسمية صريحة */}
+                  رصيد العميل قبل الدفعة: {formatBalance(bal, { debit: 'مديونية عليه', credit: 'رصيد دائن له', zero: 'مسدد' })}
+                  {amount > 0 ? ` — وبعد الدفعة: ${formatBalance(Math.round((bal - amount) * 100) / 100, { debit: 'مديونية عليه', credit: 'رصيد دائن له', zero: 'مسدد' })}` : ''}
                   {openingRem > 0.005 ? ` — منها افتتاحي متبقي ${formatCurrency(openingRem)}` : ''}
                   {bal < -0.005 && mode !== 'advance' ? ' — التحصيل على الفواتير هيكبّر الرصيد الدائن وهيطلب تأكيد.' : ''}
                 </p>

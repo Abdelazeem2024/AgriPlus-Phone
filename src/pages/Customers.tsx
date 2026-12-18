@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { matchesSearch } from '../lib/searchNormalize';
 import { useState, useEffect } from 'react';
 import { Plus, Search, Pencil, Trash2, Phone, MapPin, FileText } from 'lucide-react';
 import { useApp } from '../store/AppContext';
@@ -17,7 +18,7 @@ export default function Customers() {
   const [form, setForm] = useState<{ name: string; phone: string; address: string; region: string; notes: string; status: 'active' | 'inactive'; openingBalance: number; openingBalanceDate: string }>({ name: '', phone: '', address: '', region: '', notes: '', status: 'active', openingBalance: 0, openingBalanceDate: localDateString() });
 
   const filtered = data.customers.filter(c =>
-    c.name.includes(search) || c.phone.includes(search) || c.region.includes(search)
+    matchesSearch(search, c.name, c.phone, c.region)
   );
 
   useEffect(() => { setVisibleCount(50); }, [search]);
@@ -42,7 +43,7 @@ export default function Customers() {
     // E976: الاسم الفارغ كان بيترفض صامت (النموذج يفضل مفتوح بلا سبب)
     if (!form.name.trim()) { appAlert('أدخل اسم العميل'); return; }
     const saved = editing ? updateCustomer(editing.id, form) : addCustomer(form);
-    if (!saved) return;
+    if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShowForm(false);
   };
 
@@ -106,11 +107,11 @@ export default function Customers() {
                 </td>
                 <td className="p-4">
                   <div className="flex gap-2">
-                    <Link to={`/customers/${c.id}/statement`} title="كشف حساب" className="p-1.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/30">
+                    <Link to={`/customers/${c.id}/statement`} title="كشف حساب" className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/30">
                       <FileText className="w-4 h-4 text-blue-500" />
                     </Link>
-                    <button onClick={() => openEdit(c)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"><Pencil className="w-4 h-4 text-slate-500" /></button>
-                    <button onClick={() => handleDelete(c.id)} className="p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30"><Trash2 className="w-4 h-4 text-danger" /></button>
+                    <button onClick={() => openEdit(c)} className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"><Pencil className="w-4 h-4 text-slate-500" /></button>
+                    <button onClick={() => handleDelete(c.id)} className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30"><Trash2 className="w-4 h-4 text-danger" /></button>
                   </div>
                 </td>
               </tr>
@@ -131,7 +132,7 @@ export default function Customers() {
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" onClick={() => setShowForm(false)}>
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={handleSubmit} className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 my-6">
             <h3 className="text-lg font-bold">{editing ? 'تعديل عميل' : 'إضافة عميل جديد'}</h3>
             <input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="اسم العميل *" className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />

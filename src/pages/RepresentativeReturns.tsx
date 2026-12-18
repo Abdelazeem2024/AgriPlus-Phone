@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { Plus, Search, Trash2, RotateCcw } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate , localDateString, MIN_QUANTITY} from '../lib/utils';
@@ -30,11 +31,11 @@ export default function RepresentativeReturns() {
   const [qty, setQty] = useState(1);
 
   const returnsList = (data.representativeReturns || []).filter(r =>
-    r.representativeName.includes(search) || r.notes.includes(search)
+    matchesSearch(search, r.representativeName, r.notes)
   ).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const filteredProducts = activeProducts(data).filter(p =>
-    p.name.includes(productSearch) || p.tradeName.includes(productSearch)
+    matchesSearch(productSearch, p.name, p.tradeName)
   ).slice(0, 8);
 
   const addItem = () => {
@@ -91,7 +92,7 @@ export default function RepresentativeReturns() {
       date,
       notes
     });
-    if (!saved) return;
+    if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShowForm(false);
     setRepId('');
     setItems([]);
@@ -103,7 +104,6 @@ export default function RepresentativeReturns() {
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-2xl font-bold">مرتجعات المندوبين</h2>
-          <p className="text-sm text-slate-500">إرجاع بضاعة إلى مندوب الشركة — يخصم من رصيده ومن المخزون</p>
         </div>
         <button onClick={() => setShowForm(true)} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Plus className="w-4 h-4" /> تسجيل مرتجع مندوب
@@ -155,7 +155,7 @@ export default function RepresentativeReturns() {
                 <td className="p-4 text-slate-500">{r.notes || '—'}</td>
                 <td className="p-4">
                   <button onClick={() => appConfirm('حذف هذا المرتجع؟') && deleteRepresentativeReturn(r.id)}
-                    className="p-1.5 rounded-lg hover:bg-red-50">
+                    className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50">
                     <Trash2 className="w-4 h-4 text-danger" />
                   </button>
                 </td>
@@ -167,11 +167,10 @@ export default function RepresentativeReturns() {
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" onClick={() => setShowForm(false)}>
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={handleSubmit}
             className="bg-surface rounded-2xl p-6 w-full max-w-lg shadow-xl space-y-4 my-8">
             <h3 className="text-lg font-bold">تسجيل مرتجع إلى مندوب</h3>
-            <p className="text-xs text-slate-500">سيتم خصم الكمية من المخزون وخصم القيمة من رصيد المندوب</p>
 
             <div>
               <label className="text-sm font-medium mb-1 block">المندوب *</label>

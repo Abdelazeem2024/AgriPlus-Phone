@@ -112,6 +112,25 @@ export async function writePreUpdateBackup(data: any): Promise<UpdateBackupResul
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const key = `${UPDATE_BACKUP_PREFIX}${stamp}`;
 
+  // B1/M-042: التقليم **قبل** الكتابة — النسخ القديمة كانت بتنافس
+  // الجديدة على حصة localStorage فالجديدة تفشل والقديمة تفضل.
+  // بنقلّم لحد MAX-1 عشان الجديدة تدخل ضمن السقف، وملفات Data زيها.
+  try {
+    const keys = updateBackupIo.keys()
+      .filter((k: string) => k.startsWith(UPDATE_BACKUP_PREFIX) && k !== `${UPDATE_BACKUP_PREFIX}latest`)
+      .sort();
+    for (const old of keys.slice(0, Math.max(0, keys.length - (MAX_UPDATE_BACKUPS - 1)))) {
+      try { updateBackupIo.removeItem(old); } catch { /* ignore */ }
+    }
+  } catch { /* التقليم المسبق مش شرط للكتابة */ }
+  try {
+    const names = (await updateBackupIo.listFiles())
+      .filter((n: string) => n.startsWith(UPDATE_BACKUP_PREFIX) && n.endsWith('.json'))
+      .sort();
+    for (const old of names.slice(0, Math.max(0, names.length - (MAX_UPDATE_BACKUPS - 1)))) {
+      try { await updateBackupIo.deleteFile(old); } catch { /* ignore */ }
+    }
+  } catch { /* مفيش ملفات/بلا مساحة تطبيق */ }
   // U-046: كتابة + قراءة تحقق حرف بحرف في كل مكان — «اتكتبت» بلا قراءة مش إثبات
   let localOk = false;
   try {

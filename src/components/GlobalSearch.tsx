@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Search, Sparkles, User, Package, FileText, UserCheck } from 'lucide-react';
 import { useApp } from '../store/AppContext';
-import { normalizeArabic, matchIntent } from '../lib/aiEngine';
+import { matchIntent } from '../lib/aiEngine';
+import { matchesSearch } from '../lib/searchNormalize';
+import { formatQuantity } from '../lib/utils';
 
 /**
  * شريط بحث حي حقيقي (كان سابقاً مجرد صندوق نصي بلا أي وظيفة) — يبحث فوراً
@@ -66,7 +68,6 @@ export default function GlobalSearch() {
   const results: ResultItem[] = (() => {
     const q = query.trim();
     if (q.length < 2) return [];
-    const nq = normalizeArabic(q);
     const items: ResultItem[] = [];
 
     // اكتشاف سؤال طبيعي — نعرضه أولاً دائماً إن وُجد
@@ -76,25 +77,25 @@ export default function GlobalSearch() {
     }
 
     for (const c of data.customers) {
-      if (normalizeArabic(c.name).includes(nq) || (c.phone && c.phone.includes(q))) {
+      if (matchesSearch(q, c.name, c.phone)) {
         items.push({ kind: 'customer', id: c.id, label: c.name, sub: c.phone || 'عميل' });
         if (items.filter(i => i.kind === 'customer').length >= 4) break;
       }
     }
     for (const p of data.products) {
-      if (normalizeArabic(p.name).includes(nq)) {
-        items.push({ kind: 'product', id: p.id, label: p.name, sub: `مخزون: ${p.currentStock}` });
+      if (matchesSearch(q, p.name, p.tradeName, p.company)) {
+        items.push({ kind: 'product', id: p.id, label: p.name, sub: `مخزون: ${formatQuantity(p.currentStock)}` });
         if (items.filter(i => i.kind === 'product').length >= 4) break;
       }
     }
     for (const r of data.representatives) {
-      if (normalizeArabic(r.name).includes(nq)) {
+      if (matchesSearch(q, r.name, r.phone, r.company)) {
         items.push({ kind: 'representative', id: r.id, label: r.name, sub: 'مندوب' });
         if (items.filter(i => i.kind === 'representative').length >= 3) break;
       }
     }
     for (const inv of data.invoices) {
-      if (String(inv.number).includes(q)) {
+      if (matchesSearch(q, inv.number, inv.customerName)) {
         items.push({ kind: 'invoice', id: inv.id, label: `فاتورة رقم ${inv.number}`, sub: inv.customerName });
         if (items.filter(i => i.kind === 'invoice').length >= 3) break;
       }

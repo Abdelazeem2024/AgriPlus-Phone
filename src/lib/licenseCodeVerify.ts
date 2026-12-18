@@ -10,10 +10,12 @@
  * مقبول، وهل حمولته الموقّعة بتقول إنه لهذه الهوية؟ التطبيق الكامل للترخيص
  * (النوع/الصلاحية/التبنّي) لسه في `mobileLicense.ts` — ده مدخل مستقل عشان
  * `mobileDeviceId` يستخدمه من غير استيراد دائري.
+ * B3/M-060: بيقرا نفس `ACCEPTED_PRODUCTS` (شجرة + محقون) اللي بيقراها
+ * المتحقق الكامل — مصدر واحد في licenseKeys.ts.
  */
 import { verifyAsync } from '@noble/ed25519';
-import { INJECTED_KEY, INJECTED_PRODUCT_ID } from './licenseKeys';
-import { TREE_PRODUCTS, type AcceptedProduct } from './treeProducts';
+import { ACCEPTED_PRODUCTS } from './licenseKeys';
+import type { AcceptedProduct } from './treeProducts';
 
 export const LICENSE_CODE_PREFIX = 'AGRI2';
 export const LICENSE_PRODUCT_ID = 'PROD-002';
@@ -65,7 +67,7 @@ export async function verifyCodeBindsToDevice(
   const products: AcceptedProduct[] = override?.products
     || (override?.publicKeyHex
       ? [{ productId: override.productId || LICENSE_PRODUCT_ID, publicKeyHex: override.publicKeyHex, label: 'اختبار' }]
-      : TREE_PRODUCTS);
+      : ACCEPTED_PRODUCTS);
 
   let matched: AcceptedProduct | null = null;
   try {

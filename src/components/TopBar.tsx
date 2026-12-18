@@ -9,7 +9,7 @@ interface TopBarProps {
 }
 
 export default function TopBar({ onOpenMobileNav }: TopBarProps) {
-  const { darkMode, toggleDarkMode, trialDaysLeft, licenseValid } = useApp();
+  const { darkMode, toggleDarkMode, trialDaysLeft, data } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
   const isHome = location.pathname === '/';
@@ -39,9 +39,12 @@ export default function TopBar({ onOpenMobileNav }: TopBarProps) {
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-        {!licenseValid && (
-          <span className="hidden sm:inline text-xs bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200 px-3 py-1 rounded-full font-medium">
-            متبقي {trialDaysLeft} أيام تجريبية
+        {/* B3/M-057 + قائمة المالك: أثناء التجربة licenseValid=true أصلاً،
+            فالشارة القديمة ما كانتش بتظهر أبداً وكانت مخفية على الموبايل.
+            دلوقتي: «متبقي X يوم تجريبي» أعلى الشاشة وظاهرة على الموبايل. */}
+        {!data.license?.activated && trialDaysLeft > 0 && (
+          <span data-testid="trial-days-left" className="inline text-xs bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200 px-2 sm:px-3 py-1 rounded-full font-medium whitespace-nowrap">
+            متبقي {trialDaysLeft} يوم تجريبي
           </span>
         )}
 

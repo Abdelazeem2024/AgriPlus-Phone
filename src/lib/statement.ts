@@ -1,5 +1,5 @@
 import { activeReturns } from './returns';
-import { legacyPaidOnInvoice } from './invoicePayments';
+import { legacyPaidOnInvoice, invoiceOverpaid } from './invoicePayments';
 import { statementPeriod } from './repBalance';
 /**
  * بناء كشف حساب العميل — دالة واحدة بيستخدمها كشف الحساب والمساعد،
@@ -149,6 +149,9 @@ export function buildCustomerStatement(
       Math.max(0, Number(inv.discount) || 0),
       Math.max(0, grossItems - invTotal));
     const showDiscount = mode === 'detailed' && invDiscount > 0.00001;
+    // M-022: الدفعة الزيادة محسوبة من المصدر الواحد — الحقل المخزن
+    // للتوافق بس، ومرتجع بعد سداد كامل كان ما بيظهرش في الكشف.
+    const overpaidGap = invoiceOverpaid(inv, data.collections, data.returns);
     rows.push({
       date: inv.date,
       desc: mode === 'detailed' ? `فاتورة ${inv.number}` : `فاتورة بيع ${inv.number}`,
@@ -156,9 +159,9 @@ export function buildCustomerStatement(
       debit: showDiscount ? invTotal + invDiscount : inv.total,
       credit: 0,
       detail: mode === 'detailed'
-        ? `الأصناف: ${itemsDetail} | إجمالي: ${inv.total}` + (Number(inv.overpaidGap) > 0.005 ? ` | دفعة زيادة ${Number(inv.overpaidGap)} رصيد دائن للعميل` : '')
-        : (Number(inv.overpaidGap) > 0.005 ? `دفعة زيادة ${Number(inv.overpaidGap)} رصيد دائن للعميل` : undefined),
-      overpaidGap: Number(inv.overpaidGap) > 0.005 ? Number(inv.overpaidGap) : undefined,
+        ? `الأصناف: ${itemsDetail} | إجمالي: ${inv.total}` + (overpaidGap > 0.005 ? ` | دفعة زيادة ${overpaidGap} رصيد دائن للعميل` : '')
+        : (overpaidGap > 0.005 ? `دفعة زيادة ${overpaidGap} رصيد دائن للعميل` : undefined),
+      overpaidGap: overpaidGap > 0.005 ? overpaidGap : undefined,
       sort: statementSortKey(inv.date, inv.createdAt, 'invoice'),
       orphanId: orphanCustomerRecord(inv, data)
     });

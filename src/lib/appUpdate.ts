@@ -410,7 +410,8 @@ export const updateStorageIo = {
  * بدل ما يستنى دقايق.
  */
 export const downloadPolicy = {
-  /** سقف إجمالي للتنزيل كله (بالمحاولات والاستئناف) */
+  /** B3/M-061: حد أدنى للمهلة الإجمالية — الفعلية بتتحسب من حجم الملف
+   *  (downloadTotalMsForSize) ما لم تُمرَّر totalMs صريحة في السياسة */
   totalMs: 120000,
   /** أقصى سكون بين بايتين — السيرفر المعلّق بيتقطع هنا */
   stallMs: 20000,
@@ -425,6 +426,20 @@ export const downloadPolicy = {
 
 /** AGP-183: سقف ومهلة لقراءة ملف المفتاح العام (كان `fetch` بلا مهلة ولا سقف) */
 export const pubkeyPolicy = { timeoutMs: 15000, maxBytes: 8 * 1024 };
+
+/**
+ * B3/M-061: مهلة التنزيل الإجمالية من حجم الملف، مش ١٢٠ ثانية ثابتة
+ * لأي حجم (حزمة ~٩٠MB كانت محتاجة ~٦Mbit/ث مستمرة فتفشل على شبكة
+ * محل ضعيفة رغم إنها شغالة). الحساب: ٦٠ ثانية أساس + الحجم على
+ * سرعة دنيا معقولة ٢٥٦KB/ث، بحد أدنى ١٢٠ ثانية وسقف ٣٠ دقيقة.
+ * مهلة السكون (stallMs) لسه بتقطع الاتصال الميت بسرعة، فالمهلة
+ * الطويلة دي للتنزيل البطيء الشغال بس.
+ */
+export function downloadTotalMsForSize(sizeBytes: number): number {
+  const size = Math.max(0, Number(sizeBytes) || 0);
+  const scaled = 60_000 + Math.ceil(size / (256 * 1024)) * 1000;
+  return Math.min(30 * 60 * 1000, Math.max(downloadPolicy.totalMs, scaled));
+}
 
 export interface ByteDownloadOk { ok: true; bytes: Uint8Array; attempts: number; resumed: boolean }
 export interface ByteDownloadFail { ok: false; reason: string; attempts: number; received: number }
@@ -460,6 +475,10 @@ export async function downloadBytes(
   } = {}
 ): Promise<ByteDownloadResult> {
   const policy = { ...downloadPolicy, ...(opts.policy || {}) };
+  // B3/M-061: بلا totalMs صريحة، المهلة من حجم الملف المتوقع
+  if (!opts.policy || typeof opts.policy.totalMs !== 'number') {
+    policy.totalMs = downloadTotalMsForSize(expectedSize);
+  }
   const startedAt = Date.now();
   let received = new Uint8Array(0);
   let receivedLen = 0;
@@ -474,7 +493,7 @@ export async function downloadBytes(
 
   while (attempts < maxAttempts) {
     const leftMs = policy.totalMs - (Date.now() - startedAt);
-    if (leftMs <= 0) { lastReason = 'انتهت المهلة الإجمالية للتنزيل'; break; }
+    if (leftMs <= 0) { lastReason = 'انتهت مهلة التنزيل — الشبكة بطيئة أو انقطعت (دي مش مشكلة بصمة ملف). جرّب تاني على شبكة أقوى.'; break; }
     attempts++;
     const controller = new AbortController();
     let stalled = false;
@@ -483,7 +502,11 @@ export async function downloadBytes(
       if (stallTimer) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => { stalled = true; try { controller.abort(); } catch { /* */ } }, policy.stallMs);
     };
-    const totalTimer: any = setTimeout(() => { try { controller.abort(); } catch { /* */ } }, leftMs);
+    let totalTimedOut = false;
+    const totalTimer: any = setTimeout(() => {
+      totalTimedOut = true;
+      try { controller.abort(); } catch { /* */ }
+    }, leftMs);
     const attemptChunks: Uint8Array[] = [];
     const emit = async (chunk: Uint8Array) => {
       if (opts.sink) { await opts.sink.onChunk(chunk); receivedLen += chunk.length; }
@@ -599,9 +622,11 @@ export async function downloadBytes(
     } catch (e: any) {
       // اللي وصل قبل القطع بيتحفظ، والمحاولة الجاية بتكمل منه بـRange
       if (attemptChunks.length) { received = concatBytes([received, ...attemptChunks]); receivedLen = received.length; }
-      lastReason = stalled
-        ? `السيرفر ما بعتش أي بايت لمدة ${policy.stallMs} مللي — اتقطع`
-        : 'فشل تنزيل التحديث: ' + String(e?.message || e);
+      lastReason = totalTimedOut
+        ? 'انتهت مهلة التنزيل — الشبكة بطيئة أو انقطعت (دي مش مشكلة بصمة ملف). جرّب تاني على شبكة أقوى.'
+        : stalled
+          ? `الشبكة وقفت: ما وصلش أي بايت لمدة ${policy.stallMs >= 1000 ? Math.round(policy.stallMs / 1000) + ' ثانية' : policy.stallMs + ' مللي'} — اتقطع التنزيل (مش مشكلة بصمة). جرّب تاني.`
+          : 'فشل تنزيل التحديث (شبكة): ' + String(e?.message || e);
     } finally {
       clearTimeout(stallTimer);
       clearTimeout(totalTimer);
@@ -1222,15 +1247,21 @@ export async function runUpdateCheckWithSchedule(opts: {
 /** U-045: الفحص اليدوي من الإعدادات بيمر على نفس قفل الفحص الواحد —
  *  ضغطة يدوية أثناء فحص مجدول ماتفتحش تنزيل/فحص تاني متوازي. */
 export async function runManualUpdateCheck(
-  opts: { currentVersionCode: number; onProgress?: (received: number, total: number) => void }
+  opts: { currentVersionCode: number; autoInstall?: boolean; onProgress?: (received: number, total: number) => void }
 ): Promise<CheckOutcome> {
   if (inFlightCheck) {
     const running = await inFlightCheck;
-    if (running.outcome) return running.outcome;
+    // B5/F-04: فحص مجدول (بلا تثبيت) خلص بـ«فيه تحديث» والمستخدم وافق
+    // على التثبيت ⇒ ما نرجّعش نتيجته؛ نبدأ مسار تنزيل/تثبيت حقيقي.
+    if (running.outcome
+      && !(opts.autoInstall !== false && running.outcome.state === 'available')) {
+      return running.outcome;
+    }
   }
   const run = (async (): Promise<{ outcome: CheckOutcome | null; marked: boolean }> => {
     const outcome = await checkForUpdate({
-      currentVersionCode: opts.currentVersionCode, autoInstall: true, onProgress: opts.onProgress
+      currentVersionCode: opts.currentVersionCode,
+      autoInstall: opts.autoInstall !== false, onProgress: opts.onProgress
     });
     return { outcome, marked: false };
   })();

@@ -72,7 +72,7 @@ export default function Expenses() {
     }
     const input = { category: effectiveCategory, amount, date, note };
     const ok = editing ? updateExpense(editing.id, input) : addExpense(input);
-    if (ok) {
+    if (ok === true) {
       if (category === NEW_CATEGORY) {
         const next = [...customCategories, effectiveCategory];
         setCustomCategories(next);

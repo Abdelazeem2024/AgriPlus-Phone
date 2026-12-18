@@ -12,6 +12,9 @@ type Props = {
   step?: number;
   className?: string;
   disabled?: boolean;
+  /** E999/M-002: قيمة مقنّعة على الشاشة (تكلفة مقفولة بكلمة سر الأرباح) —
+   *  الإدخال شغال زي ما هو، الرقم المحفوظ/المكتوب ما بيبانش */
+  masked?: boolean;
 };
 
 /**
@@ -61,7 +64,7 @@ export function invalidMoneyText(): string | null {
   return m ? m[1] : (raw.trim() || 'نص غير رقمي');
 }
 
-export default function NumberInput({ value, onChange, onInvalid, placeholder, required, min, step, className, disabled }: Props) {
+export default function NumberInput({ value, onChange, onInvalid, placeholder, required, min, step, className, disabled, masked }: Props) {
   const [text, setText] = useState(value === 0 ? '' : String(value));
   const [invalid, setInvalid] = useState<string | null>(null);
 
@@ -79,7 +82,9 @@ export default function NumberInput({ value, onChange, onInvalid, placeholder, r
     <>
       <input
         data-num-input="1"
-        type="text"
+        data-masked={masked ? '1' : undefined}
+        type={masked ? 'password' : 'text'}
+        autoComplete={masked ? 'off' : undefined}
         inputMode="decimal"
         value={text}
         placeholder={placeholder}
@@ -143,7 +148,9 @@ export default function NumberInput({ value, onChange, onInvalid, placeholder, r
       {invalid ? (
         <span role="alert" data-num-invalid="1" className="block text-xs text-red-600 dark:text-red-400 mt-1">
           {isAmbiguousNumberText(invalid)
-            ? `«${invalid}» ملتبس: ممكن ${String(invalid).replace(/[,.]/g, '')} وممكن ${String(invalid).replace(',', '.')} — اكتبه بوضوح (بلا فواصل أو بفاصلة عشرية صريحة) قبل الحفظ.`
+            // M-023: رسالة قصيرة بمثالين صريحين — الرفض نفسه حماية مقصودة
+            // (الفاصلة عشرية في مصر) ومش هيتغيّر لقراءة آلاف.
+            ? `«${invalid}» ملتبس — اكتب ${String(invalid).replace(/[,.]/g, '')} أو ${String(invalid).replace(',', '.')} قبل الحفظ.`
             : /^-?\d*\.?\d*$/.test(String(invalid)) && Number(invalid) <= 0
               ? `الكمية لازم تكون أكبر من صفر — «${invalid}» مش مقبول.`
               : `«${invalid}» مش رقم — اكتب المبلغ بالأرقام (عربي أو إنجليزي) أو سيب الخانة فاضية.`}

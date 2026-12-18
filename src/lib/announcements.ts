@@ -16,6 +16,9 @@ export interface Announcement {
   title: string;
   body: string;
   date: string;
+  /** صورة الإعلان (قائمة المالك): رابط https داخل الحمولة الموقّعة نفسها،
+   *  مش رابط خارج التوقيع — تبديل الصورة بيكسر التوقيع. */
+  imageUrl?: string;
 }
 
 export interface AnnouncementFeed {
@@ -55,21 +58,44 @@ export function announcementsEnabled(): boolean {
 
 /** الحمولة الموقّعة — نفس الصيغة في أداة توقيع الشركة tools/sign-announcements.mjs */
 export function announcementPayload(feed: Omit<AnnouncementFeed, 'signature'>): string {
-  const items = feed.items.map(i => [i.id, i.title, i.body, i.date].join('|')).join('\n');
+  // imageUrl بيتدخل الحمولة بس لو موجود، فملفات موقّعة قديمة بلا صورة
+  // بتفضل تتحقق بنفس توقيعها، وأي صورة مضافة/مبدّلة بتكسر التوقيع.
+  const items = feed.items.map(i => {
+    const parts = [i.id, i.title, i.body, i.date];
+    if (i.imageUrl) parts.push(i.imageUrl);
+    return parts.join('|');
+  }).join('\n');
   return [ANNOUNCE_PRODUCT, feed.publishedAt, feed.expiresAt, items].join('\n');
 }
 
 function sanitizeItems(raw: unknown): Announcement[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_ITEMS) return null;
   const out: Announcement[] = [];
+  const seenIds = new Set<string>();
   for (const it of raw) {
     if (!it || typeof it !== 'object') return null;
-    const { id, title, body, date } = it as any;
+    const { id, title, body, date, imageUrl } = it as any;
     if (typeof id !== 'string' || !id || id.length > 80) return null;
     if (typeof title !== 'string' || !title || title.length > 200) return null;
     if (typeof body !== 'string' || body.length > 2000) return null;
     if (typeof date !== 'string' || date.length > 40) return null;
-    out.push({ id, title, body, date });
+    // E998: الحمولة الموقّعة بتفصل الحقول بـ| والعناصر بسطر جديد. حقل فيه
+    // | بيخلي نفس الحمولة تتقرا بحدود حقول تانية (عنوان/نص/صورة يتبدلوا
+    // من غير ما التوقيع يقع) — فالـ| وحروف التحكم ممنوعة في الحقول،
+    // والسطر الجديد مسموح في النص بس. كده حدود الحقول وحيدة والتوقيع
+    // بيربط كل حقل بمكانه، والملفات الموقّعة القديمة السليمة بتفضل تعدي.
+    if ([id, title, body, date].some((v: string) => v.includes('|'))) return null;
+    if (/[\u0000-\u001f\u007f]/.test(id + title + date)) return null;
+    if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(body)) return null;
+    if (seenIds.has(id)) return null;
+    seenIds.add(id);
+    if (imageUrl !== undefined && imageUrl !== null && imageUrl !== '') {
+      if (typeof imageUrl !== 'string' || imageUrl.length > 500
+        || !/^https:\/\/[^\s|]+$/i.test(imageUrl)) return null;
+      out.push({ id, title, body, date, imageUrl });
+    } else {
+      out.push({ id, title, body, date });
+    }
   }
   return out;
 }
@@ -110,8 +136,21 @@ function readJson<T>(key: string, fallback: T): T {
   } catch { return fallback; }
 }
 
-export function cachedAnnouncements(): Announcement[] {
-  const items = sanitizeItems(readJson<unknown>(CACHE_KEY, []));
+/**
+ * B3/M-062: الكاش بيحفظ **الملف الموقّع كله**، وقبل أي عرض بيتعاد
+ * التحقق من توقيعه وصلاحيته — قبل كده الكاش كان عناصر بفحص شكل بس،
+ * فإعلان منتهي/محقون محلياً يظهر كرسالة شركة. كاش قديم بصيغة عناصر
+ * بس (بلا توقيع) ما بيتحققش فبيترمي، والجلب الجاي بيملاه موقّعاً.
+ */
+export async function verifiedCachedAnnouncements(
+  pubkeyHex?: string,
+  nowMs: number = Date.now()
+): Promise<Announcement[]> {
+  const key = pubkeyHex || announcementsConfig()?.pubkeyHex;
+  if (!key) return [];
+  const feed = readJson<unknown>(CACHE_KEY, null);
+  if (!feed || typeof feed !== 'object' || Array.isArray(feed)) return [];
+  const items = await verifyAnnouncementFeed(feed, key, nowMs);
   return items || [];
 }
 
@@ -127,9 +166,9 @@ export function markAnnouncementsRead(ids: string[]): void {
   } catch { /* ignore */ }
 }
 
-export function unreadAnnouncementCount(): number {
+export async function unreadAnnouncementCount(): Promise<number> {
   const read = new Set(readAnnouncementIds());
-  return cachedAnnouncements().filter(i => !read.has(i.id)).length;
+  return (await verifiedCachedAnnouncements()).filter(i => !read.has(i.id)).length;
 }
 
 /**
@@ -138,10 +177,12 @@ export function unreadAnnouncementCount(): number {
  */
 export async function refreshAnnouncements(force = false): Promise<Announcement[]> {
   const cfg = announcementsConfig();
-  if (!cfg) return cachedAnnouncements();
+  if (!cfg) return [];
   const now = Date.now();
   const last = Number(readJson<number>(LAST_CHECK_KEY, 0)) || 0;
-  if (!force && now - last < ANNOUNCE_MIN_INTERVAL_MS) return cachedAnnouncements();
+  if (!force && now - last < ANNOUNCE_MIN_INTERVAL_MS) {
+    return verifiedCachedAnnouncements(cfg.pubkeyHex, now);
+  }
   try { localStorage.setItem(LAST_CHECK_KEY, JSON.stringify(now)); } catch { /* ignore */ }
   try {
     const controller = new AbortController();
@@ -150,14 +191,16 @@ export async function refreshAnnouncements(force = false): Promise<Announcement[
       cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer',
       signal: controller.signal
     }).finally(() => clearTimeout(timer));
-    if (!res.ok) return cachedAnnouncements();
+    if (!res.ok) return verifiedCachedAnnouncements(cfg.pubkeyHex, now);
     const text = await res.text();
-    if (text.length > MAX_BYTES) return cachedAnnouncements();
-    const items = await verifyAnnouncementFeed(JSON.parse(text), cfg.pubkeyHex, now);
-    if (!items) return cachedAnnouncements();
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify(items)); } catch { /* ignore */ }
+    if (text.length > MAX_BYTES) return verifiedCachedAnnouncements(cfg.pubkeyHex, now);
+    const parsed = JSON.parse(text);
+    const items = await verifyAnnouncementFeed(parsed, cfg.pubkeyHex, now);
+    if (!items) return verifiedCachedAnnouncements(cfg.pubkeyHex, now);
+    // الكاش = الملف الموقّع كله عشان إعادة التحقق قبل العرض (M-062)
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify(parsed)); } catch { /* ignore */ }
     return items;
   } catch {
-    return cachedAnnouncements();
+    return verifiedCachedAnnouncements(cfg.pubkeyHex, now);
   }
 }

@@ -9,7 +9,7 @@ import { isCapacitorNative } from '../db/capacitorDb';
 import { Encoding } from '@capacitor/filesystem';
 import { sanitizeExportFilename, writeAndShareExportFile } from './shareIo';
 import { appAlert } from './dialogs';
-import { localDateString } from './utils';
+import { localDateString, formatDate, formatQuantity } from './utils';
 import { sanitizeLogoSource } from './imageSources';
 
 export function rtl(text: string | number | null | undefined): string {
@@ -76,6 +76,8 @@ function buildReportHtml(opts: PrintReportOptions, autoPrint: boolean): string {
   th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: right; }
   th { background: #059669; color: #fff; font-weight: 600; }
   tr:nth-child(even) { background: #f8fafc; }
+  thead { display: table-header-group; }
+  tr { page-break-inside: avoid; }
   .footer { margin-top: 16px; font-size: 11px; color: #64748b; text-align: center; }
   @media print {
     body { padding: 0; }
@@ -94,7 +96,7 @@ function buildReportHtml(opts: PrintReportOptions, autoPrint: boolean): string {
     <thead><tr>${thead}</tr></thead>
     <tbody>${tbody || '<tr><td colspan="99">لا توجد بيانات</td></tr>'}</tbody>
   </table>
-  <div class="footer">${escapeHtml(opts.footerNote || 'Agri Plus — ' + new Date().toLocaleString('ar-EG'))}</div>
+  <div class="footer">${escapeHtml(opts.footerNote || (company || 'أجري بلس') + ' — ' + new Date().toLocaleString('ar-EG'))}</div>
   ${autoPrint ? `<script>
     window.onload = function() {
       setTimeout(function() { window.print(); }, 250);
@@ -118,9 +120,10 @@ function buildReportHtml(opts: PrintReportOptions, autoPrint: boolean): string {
  */
 
 /** نقطة حقن تحميل الخط — الحارس بيبدّلها بقراءة ملف، زي shareIo بالظبط */
-export const pdfFontIo = {
-  loadBase64: async (): Promise<string> => {
-    const mod: any = await import('../assets/fonts/NotoNaskhArabic-Regular.ttf');
+async function loadFontAsset(bold: boolean): Promise<string> {
+  const mod: any = bold
+    ? await import('../assets/fonts/NotoNaskhArabic-Bold.ttf')
+    : await import('../assets/fonts/NotoNaskhArabic-Regular.ttf');
     const url = mod?.default || mod;
     const res = await fetch(url);
     if (!res.ok) throw new Error('تعذّر تحميل خط التقرير');
@@ -130,7 +133,12 @@ export const pdfFontIo = {
       bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
     }
     return btoa(bin);
-  }
+}
+
+export const pdfFontIo = {
+  loadBase64: () => loadFontAsset(false),
+  // M-076: وزن عريض حقيقي (Noto Naskh Arabic Bold، OFL، مصغّر ٨٥ك.ب)
+  loadBoldBase64: () => loadFontAsset(true)
 };
 
 let arabicFontPromise: Promise<string> | null = null;
@@ -142,6 +150,40 @@ function loadArabicFontBase64(): Promise<string> {
     });
   }
   return arabicFontPromise;
+}
+
+let arabicBoldPromise: Promise<string | null> | null = null;
+function loadArabicBoldBase64(): Promise<string | null> {
+  if (!arabicBoldPromise) {
+    // فشل العريض ما يوقفش التقرير — يرجع للعادي
+    arabicBoldPromise = pdfFontIo.loadBoldBase64().catch(() => null);
+  }
+  return arabicBoldPromise;
+}
+
+/** خلية فلوس/رقم: عرضها الكامل محمي وما بتتقطعش على سطرين (M-063) */
+export function isMoneyCell(text: string): boolean {
+  const t = String(text ?? '').trim();
+  if (!t) return false;
+  if (/ج\.م|ر\.س|د\.ك|جنيه/.test(t) && /[0-9٠-٩]/.test(t)) return true;
+  return /^[\u2066\u2069+-]?[0-9٠-٩][0-9٠-٩.,٫٬\s]*$/.test(t);
+}
+
+/**
+ * M-063: توزيع عروض الأعمدة بحد أدنى محمي — عمود التفاصيل بيضغط،
+ * وأعمدة الفلوس ما بتنزلش عن عرض أوسع مبلغ فيها.
+ */
+export function allocateColumnWidths(desired: number[], mins: number[], availW: number): number[] {
+  const n = desired.length;
+  if (!n) return [];
+  const desiredSum = desired.reduce((a, b) => a + b, 0);
+  if (desiredSum <= availW) return desired.map(w => (availW * w) / desiredSum);
+  const minSum = mins.reduce((a, b) => a + b, 0);
+  if (minSum >= availW) return mins.map(w => (availW * w) / minSum);
+  const extra = availW - minSum;
+  const flex = desired.map((w, i) => Math.max(0, w - mins[i]));
+  const flexSum = flex.reduce((a, b) => a + b, 0) || 1;
+  return mins.map((m, i) => m + (extra * flex[i]) / flexSum);
 }
 
 type TextSegment = { t: 'ar' | 'ltr' | 'neu'; s: string };
@@ -270,6 +312,7 @@ export async function buildArabicPdfBase64(
   opts: PrintReportOptions & { orientation?: 'portrait' | 'landscape' }
 ): Promise<ArabicPdfResult> {
   const fontBase64 = await loadArabicFontBase64();
+  const boldBase64 = await loadArabicBoldBase64();
   const headers = (opts.headers?.length ? opts.headers : ['']).map(h => String(h ?? ''));
   const rows = (opts.rows || []).map(r => headers.map((_, i) => String(r?.[i] ?? '')));
   const orientation = opts.orientation || (headers.length >= 7 ? 'landscape' : 'portrait');
@@ -278,28 +321,49 @@ export async function buildArabicPdfBase64(
     const doc = new jsPDF({ orientation, unit: 'mm', format: 'a4' });
     doc.addFileToVFS('NotoNaskhArabic-Regular.ttf', fontBase64);
     doc.addFont('NotoNaskhArabic-Regular.ttf', 'NotoNaskhArabic', 'normal');
-    // مفيش وزن عريض للخط — نفس الملف بيتسجّل bold عشان العناوين ما تقعش
-    // على خط بديل مشوّه (اتقاس: autotable كان بيطلب bold فبيطلع رموز)
-    doc.addFont('NotoNaskhArabic-Regular.ttf', 'NotoNaskhArabic', 'bold');
+    // M-076: وزن عريض حقيقي للعناوين؛ لو تحميله فشل، العادي بديل آمن
+    if (boldBase64) {
+      doc.addFileToVFS('NotoNaskhArabic-Bold.ttf', boldBase64);
+      doc.addFont('NotoNaskhArabic-Bold.ttf', 'NotoNaskhArabic', 'bold');
+    } else {
+      doc.addFont('NotoNaskhArabic-Regular.ttf', 'NotoNaskhArabic', 'bold');
+    }
 
     const pageW = doc.internal.pageSize.getWidth();
     const pageH = doc.internal.pageSize.getHeight();
     const margin = 12;
     const availW = pageW - margin * 2;
-    const tableSize = headers.length >= 7 ? 9.5 : 10.5;
-    const lineH = tableSize * 0.46;
     const cellPadX = 1.8;
     const cellPadY = 1.4;
-
-    // عرض كل عمود على قد أوسع محتوى فيه (بعيّنة)، وبعدين توزيع المتاح تناسبيًا
     const sample = rows.slice(0, 300);
-    const desired = headers.map((h, i) => {
-      let w = rtlTextWidth(doc, h, tableSize, true);
-      for (const r of sample) w = Math.max(w, Math.min(rtlTextWidth(doc, r[i], tableSize), 58));
-      return Math.max(w + cellPadX * 2 + 1, 13);
-    });
-    const desiredSum = desired.reduce((a, b) => a + b, 0);
-    const colW = desired.map(w => (availW * w) / desiredSum);
+    // M-063: حد أدنى محمي لأعمدة الفلوس/التاريخ، والتفاصيل هي اللي تضغط.
+    // لو الحدود ما وسعتش، الخط بيصغر درجة بدل ما المبلغ يتقطع سطرين.
+    const measure = (size: number) => {
+      const desired: number[] = [];
+      const mins: number[] = [];
+      headers.forEach((h, i) => {
+        let w = rtlTextWidth(doc, h, size, true);
+        let moneyW = 0;
+        for (const r of sample) {
+          const cw = rtlTextWidth(doc, r[i], size);
+          w = Math.max(w, Math.min(cw, 58));
+          if (isMoneyCell(r[i])) moneyW = Math.max(moneyW, cw);
+        }
+        desired.push(Math.max(w + cellPadX * 2 + 1, 13));
+        mins.push(moneyW > 0
+          ? Math.max(moneyW, rtlTextWidth(doc, h, size, true)) + cellPadX * 2 + 1
+          : 13);
+      });
+      return { desired, mins };
+    };
+    let tableSize = headers.length >= 7 ? 9.5 : 10.5;
+    let { desired, mins } = measure(tableSize);
+    while (mins.reduce((a, b) => a + b, 0) > availW && tableSize > 8) {
+      tableSize -= 0.5;
+      ({ desired, mins } = measure(tableSize));
+    }
+    const lineH = tableSize * 0.46;
+    const colW = allocateColumnWidths(desired, mins, availW);
     // أول عمود في البيانات هو الأيمن في الورقة (RTL)
     const colRight: number[] = [];
     {
@@ -309,52 +373,85 @@ export async function buildArabicPdfBase64(
 
     let page = 1;
     const drawFooter = () => {
-      // تاريخ التذييل ISO لاتيني: صيغة ar-EG الكاملة بتتلخبط مقاطعها في jsPDF
-      const note = opts.footerNote || `Agri Plus — ${localDateString()}`;
+      // M-075: تذييل عربي — اسم المحل وتاريخ عربي بنفس صيغة التقرير
+      const note = opts.footerNote || `${opts.companyName || 'أجري بلس'} — ${formatDate(new Date())}`;
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.2);
       doc.line(margin, pageH - 14, pageW - margin, pageH - 14);
       const noteLines = wrapRtlText(doc, note, availW - 30, 8.5).slice(0, 2);
       noteLines.forEach((l, i) => drawRtlText(doc, l, pageW - margin, pageH - 10 + i * 3.8, 8.5, false, [100, 116, 139]));
-      const pageLabel = totalPages ? `صفحة ${page} من ${totalPages}` : `صفحة ${page}`;
+      const pageLabel = totalPages ? `صفحة ${formatQuantity(page)} من ${formatQuantity(totalPages)}` : `صفحة ${formatQuantity(page)}`;
       drawRtlText(doc, pageLabel, margin + rtlTextWidth(doc, pageLabel, 8.5), pageH - 10, 8.5, false, [100, 116, 139]);
     };
 
     let y = margin;
-    // ── الترويسة (أول صفحة بس) ──
-    const logo = safeImageSrc(opts.companyLogo);
-    if (logo && (['png','jpeg','jpg'].some(ext => logo.toLowerCase().startsWith('data:' + 'image/' + ext + ';base64,')))) {
-      try {
-        const props = doc.getImageProperties(logo);
-        const h = Math.min(20, (30 * props.height) / Math.max(props.width, 1));
-        const w = (h * props.width) / Math.max(props.height, 1);
-        doc.addImage(logo, logo.toLowerCase().includes('png') ? 'PNG' : 'JPEG', (pageW - w) / 2, y, w, h);
-        y += h + 3;
-      } catch { /* شعار تالف ما يوقفش التقرير */ }
-    }
-    if (opts.companyName) {
-      y += 6;
-      drawCenteredRtlText(doc, opts.companyName, pageW / 2, y, 16, true);
-      y += 2;
-    }
-    const subLines: string[] = [];
-    if (opts.companyPhone) subLines.push(opts.companyPhone.startsWith('هاتف') ? opts.companyPhone : `هاتف: ${opts.companyPhone}`);
-    if (opts.subtitle && opts.subtitle !== opts.companyPhone) subLines.push(opts.subtitle);
-    for (const sub of subLines) {
-      for (const l of wrapRtlText(doc, sub, availW, 11)) {
-        y += 5.2;
-        drawCenteredRtlText(doc, l, pageW / 2, y, 11, false, [51, 65, 85]);
+    // M-066: ترويسة في كل صفحة — الأولى كاملة (شعار/محل/عنوان)،
+    // واللي بعدها مختصرة باسم المحل والعنوان والفترة عشان أي ورقة
+    // لوحدها تتعرف هي بتاعة مين وإيه.
+    const drawPageHeader = (first: boolean) => {
+      y = margin;
+      if (!first) {
+        if (opts.companyName) {
+          y += 5;
+          drawCenteredRtlText(doc, opts.companyName, pageW / 2, y, 12, true);
+          y += 1.5;
+        }
+        for (const l of wrapRtlText(doc, opts.title || 'تقرير', availW, 11, true).slice(0, 2)) {
+          y += 5;
+          drawCenteredRtlText(doc, l, pageW / 2, y, 11, true, [5, 150, 105]);
+        }
+        const sub = [opts.companyPhone ? (opts.companyPhone.startsWith('هاتف') ? opts.companyPhone : `هاتف: ${opts.companyPhone}`) : '',
+          (opts.subtitle && opts.subtitle !== opts.companyPhone) ? opts.subtitle : ''].filter(Boolean).join(' | ');
+        if (sub) {
+          for (const l of wrapRtlText(doc, sub, availW, 9.5).slice(0, 2)) {
+            y += 4.6;
+            drawCenteredRtlText(doc, l, pageW / 2, y, 9.5, false, [51, 65, 85]);
+          }
+        }
+        y += 3;
+        doc.setDrawColor(5, 150, 105);
+        doc.setLineWidth(0.6);
+        doc.line(margin, y, pageW - margin, y);
+        y += 4;
+        return;
       }
-    }
-    y += 7.5;
-    for (const l of wrapRtlText(doc, opts.title || 'تقرير', availW, 14, true)) {
-      drawCenteredRtlText(doc, l, pageW / 2, y, 14, true, [5, 150, 105]);
-      y += 6.5;
-    }
-    doc.setDrawColor(5, 150, 105);
-    doc.setLineWidth(0.6);
-    doc.line(margin, y, pageW - margin, y);
-    y += 4;
+      // ── الترويسة الكاملة (أول صفحة) ──
+      const logo = safeImageSrc(opts.companyLogo);
+      if (logo && (['png','jpeg','jpg'].some(ext => logo.toLowerCase().startsWith('data:' + 'image/' + ext + ';base64,')))) {
+        try {
+          const props = doc.getImageProperties(logo);
+          const h = Math.min(20, (30 * props.height) / Math.max(props.width, 1));
+          const w = (h * props.width) / Math.max(props.height, 1);
+          doc.addImage(logo, logo.toLowerCase().includes('png') ? 'PNG' : 'JPEG', (pageW - w) / 2, y, w, h);
+          y += h + 3;
+        } catch { /* شعار تالف ما يوقفش التقرير */ }
+      }
+      if (opts.companyName) {
+        y += 6;
+        drawCenteredRtlText(doc, opts.companyName, pageW / 2, y, 16, true);
+        y += 2;
+      }
+      const subLines: string[] = [];
+      if (opts.companyPhone) subLines.push(opts.companyPhone.startsWith('هاتف') ? opts.companyPhone : `هاتف: ${opts.companyPhone}`);
+      if (opts.subtitle && opts.subtitle !== opts.companyPhone) subLines.push(opts.subtitle);
+      for (const sub of subLines) {
+        for (const l of wrapRtlText(doc, sub, availW, 11)) {
+          y += 5.2;
+          drawCenteredRtlText(doc, l, pageW / 2, y, 11, false, [51, 65, 85]);
+        }
+      }
+      y += 7.5;
+      for (const l of wrapRtlText(doc, opts.title || 'تقرير', availW, 14, true)) {
+        drawCenteredRtlText(doc, l, pageW / 2, y, 14, true, [5, 150, 105]);
+        y += 6.5;
+      }
+      doc.setDrawColor(5, 150, 105);
+      doc.setLineWidth(0.6);
+      doc.line(margin, y, pageW - margin, y);
+      y += 4;
+
+    };
+    drawPageHeader(true);
 
     const drawHeaderRow = () => {
       const wrapped = headers.map((h, i) => wrapRtlText(doc, h, colW[i] - cellPadX * 2, tableSize, true));
@@ -370,15 +467,23 @@ export async function buildArabicPdfBase64(
     };
 
     drawHeaderRow();
-    const bodyRows = rows.length ? rows : [headers.map((_, i) => (i === 0 ? 'لا توجد بيانات' : ''))];
-    bodyRows.forEach((row, ri) => {
+    if (!rows.length) {
+      // M-074: «لا توجد بيانات» ممتدة على عرض الجدول كله ومتوسطة
+      const h = lineH + cellPadY * 2;
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.15);
+      doc.rect(margin, y, availW, h, 'S');
+      drawCenteredRtlText(doc, 'لا توجد بيانات', pageW / 2, y + cellPadY + lineH * 0.82, tableSize, false, [100, 116, 139]);
+      y += h;
+    }
+    rows.forEach((row, ri) => {
       const wrapped = row.map((c, i) => wrapRtlText(doc, c, colW[i] - cellPadX * 2, tableSize));
       const h = Math.max(...wrapped.map(l => l.length)) * lineH + cellPadY * 2;
       if (y + h > pageH - 17) {
         drawFooter();
         doc.addPage();
         page++;
-        y = margin;
+        drawPageHeader(false);
         drawHeaderRow();
       }
       if (ri % 2 === 1) {
@@ -426,11 +531,11 @@ export function printRtlReport(opts: PrintReportOptions) {
     // WebView، وملف HTML باسم PDF كان وعدًا كاذبًا على الزرار.
     exportReportMobile(opts).then(res => {
       if (!res.success && !res.canceled) {
-        alert('تعذّر تصدير التقرير: ' + (res.message || 'خطأ غير معروف'));
+        appAlert('تعذّر تصدير التقرير: ' + (res.message || 'خطأ غير معروف'));
       }
     }).catch(err => {
       console.error('Mobile report export failed', err);
-      alert('تعذّر تصدير التقرير: ' + (err?.message || 'خطأ غير معروف'));
+      appAlert('تعذّر تصدير التقرير: ' + (err?.message || 'خطأ غير معروف'));
     });
     return;
   }
@@ -438,7 +543,7 @@ export function printRtlReport(opts: PrintReportOptions) {
   const html = buildReportHtml(opts, true);
   const w = window.open('', '_blank');
   if (!w) {
-    alert('اسمح بالنوافذ المنبثقة لتصدير التقرير');
+    appAlert('اسمح بالنوافذ المنبثقة لتصدير التقرير');
     return;
   }
   w.document.open();
@@ -454,7 +559,24 @@ export function printRtlReport(opts: PrintReportOptions) {
  * ولو توليد الـPDF نفسه فشل، البديل HTML بتسمية صادقة في الرسالة، وبنفس
  * سقوط الكاش لو كتابة المستندات اترفضت (E974).
  */
+// M-082: قفل ضد الدوسة المزدوجة — تصدير واحد في المرة
+let exportInFlight = false;
+export function isReportExportInFlight(): boolean { return exportInFlight; }
+
 async function exportReportMobile(
+  opts: PrintReportOptions,
+  fileName?: string
+): Promise<{ success: boolean; canceled?: boolean; message?: string; format?: 'pdf' | 'html' }> {
+  if (exportInFlight) return { success: false, canceled: true, message: 'جاري التصدير' };
+  exportInFlight = true;
+  try {
+    return await exportReportMobileInner(opts, fileName);
+  } finally {
+    exportInFlight = false;
+  }
+}
+
+async function exportReportMobileInner(
   opts: PrintReportOptions,
   fileName?: string
 ): Promise<{ success: boolean; canceled?: boolean; message?: string; format?: 'pdf' | 'html' }> {

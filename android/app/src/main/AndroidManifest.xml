@@ -57,7 +57,11 @@
          U-047: إزالة صريحة لأي إذن تدمجه بلجنات (camera/file-picker) في
          المانيفست المدمج، عشان الأدنى يبقى فعلياً في الـAPK مش في المصدر بس. -->
     <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <!-- B1/M-033: قراءة التخزين لأندرويد ١٠ وأقدم بس — بلجن Filesystem
+         بيشترطها مع الكتابة لمراسي Documents قبل API 30، وإزالتها كانت
+         بتفشل كل المراسي والنسخة اليومية بصمت على الأجهزة القديمة.
+         على أندرويد ١١+ مش معلنة أصلاً (maxSdkVersion). -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove" />

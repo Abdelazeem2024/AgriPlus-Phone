@@ -351,7 +351,9 @@ export function applyUnknownCostCorrection(data: any, issueId: string, input: Co
       rec.costUnknownQty = Math.max(0, Number(rec.costUnknownQty) - fillQty);
       if (rec.costUnknownQty <= EPS) delete rec.costUnknownQty;
     }
-    affected.layers = fillLayers(next, l => String(l.receiptId || '') === rec.id && l.productId === issue.productId, Number.MAX_SAFE_INTEGER, unitCost, record);
+    // M-001: طبقة المرتجع receiptId=ret-<id> وأصلها originReceiptId=الاستلام —
+    // المطابقة بالأصل كمان، وإلا التصحيح ما يوصلش للوحدات المرتجعة.
+    affected.layers = fillLayers(next, l => (String(l.receiptId || '') === rec.id || String(l.originReceiptId || '') === rec.id) && l.productId === issue.productId, Number.MAX_SAFE_INTEGER, unitCost, record);
     Object.assign(affected, { ...affected, ...fillSourceSlices(next, rec.id, issue.productId, unitCost, record) });
   } else if (issue.kind === 'opening') {
     const doc = (next.openingStockDocs || []).find((d: any) => d.id === issue.docId);
@@ -361,15 +363,17 @@ export function applyUnknownCostCorrection(data: any, issueId: string, input: Co
     line.costKnown = true;
     line.costCorrection = record;
     if (Number(doc.approvedUnknownLines) > 0) doc.approvedUnknownLines = Math.max(0, Number(doc.approvedUnknownLines) - 1);
-    affected.layers = fillLayers(next, l => String(l.receiptId || '') === doc.id && l.productId === issue.productId, Number.MAX_SAFE_INTEGER, unitCost, record);
+    affected.layers = fillLayers(next, l => (String(l.receiptId || '') === doc.id || String(l.originReceiptId || '') === doc.id) && l.productId === issue.productId, Number.MAX_SAFE_INTEGER, unitCost, record);
     Object.assign(affected, { ...affected, ...fillSourceSlices(next, doc.id, issue.productId, unitCost, record) });
   } else if (issue.kind === 'layer') {
     const layer = (next.inventoryLayers || []).find((l: any) => String(l.id) === issue.docId);
     if (!layer) return { ok: false, message: 'الطبقة مش موجودة.' };
     // طبقة مصدرها استلام/أول مدة مجهول: التصحيح على المصدر عشان الرصيد يتفق
-    const receipt = (next.stockReceipts || []).find((r: any) => r.id === layer.receiptId);
+    // M-001: طبقة مرتجعة أصلها استلام/أول مدة — التصحيح على الأصل.
+    const originId = String(layer.originReceiptId || layer.receiptId || '');
+    const receipt = (next.stockReceipts || []).find((r: any) => r.id === originId);
     const receiptIdx = receipt ? (receipt.items || []).findIndex((it: any) => it.productId === issue.productId && !(Number(it.unitCost) > 0)) : -1;
-    const opening = (next.openingStockDocs || []).find((d: any) => d.id === layer.receiptId);
+    const opening = (next.openingStockDocs || []).find((d: any) => d.id === originId);
     const openingIdx = opening ? (opening.lines || []).findIndex((ln: any) => ln.productId === issue.productId && (ln.costKnown === false || !(Number(ln.unitCost) > 0))) : -1;
     if (receipt && receiptIdx >= 0) {
       return applyUnknownCostCorrection(data, `receipt:${receipt.id}:${receiptIdx}`, { ...input, quantity: undefined });

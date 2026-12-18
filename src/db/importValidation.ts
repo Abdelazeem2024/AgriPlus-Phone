@@ -73,7 +73,27 @@ function needNonNegative(problems: ImportProblem[], row: any, path: string, fiel
 
 function needNumber(problems: ImportProblem[], row: any, path: string, field: string, label: string) {
   const v = row?.[field];
-  if (v == null) return; // الحقل الغائب مش خطأ هنا — بيتعامل معاه الافتراضي
+  // B1/M-032: null الصريح في حقل فلوس/كمية مش «غائب» — كان بيعدّي
+  // ويتصفّر بصمت في الحسابات (رصيد افتتاحي/إجمالي فاتورة يختفي).
+  // الرفض صريح وبيسمّي الحقل؛ الغائب فعلاً (ملف قديم) لسه مقبول هنا،
+  // والح fields المطلوبة غيابها بيترفض في needRequiredMoney تحت.
+  // الاستثناء الوحيد تكلفة مجهولة صريحة ودي بتعدّي على needRequiredNonNegative
+  // بـallowNull مش هنا.
+  if (v === null) {
+    problems.push({ path: `${path}.${field}`, message: `${label}: القيمة null — حقل فلوس فاضي بيتصفّر بصمت، مرفوض` });
+    return;
+  }
+  if (v === undefined) return;
+  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} «${String(v)}» مش ${MONEY}` });
+}
+
+/** B1/M-032: حقل فلوس مطلوب — غيابه أو null رفض صريح باسمه */
+function needRequiredMoney(problems: ImportProblem[], row: any, path: string, field: string, label: string) {
+  const v = row?.[field];
+  if (v == null || v === '') {
+    problems.push({ path: `${path}.${field}`, message: `${label}: مفيش قيمة — حقل فلوس مطلوب فاضي بيتصفّر بصمت، مرفوض` });
+    return;
+  }
   if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} «${String(v)}» مش ${MONEY}` });
 }
 
@@ -179,8 +199,17 @@ export function validateImportData(input: any): ImportProblem[] {
       return [{ path: '(الملف)', message: importTooLargeMessage(serialized.length) }];
     }
   } catch { /* غير قابل للتسلسل — باقي الفحوصات هتسمّي المشكلة */ }
-  if (!Array.isArray(input.customers)) {
-    return [{ path: 'customers', message: 'الملف لا يحتوي قائمة عملاء' }];
+  // B1/M-029: قسم غائب = يفضل زي ما هو عند الاستيراد (D-05) — ملف
+  // مصروفات بس بلا عملاء صالح. الحاضر بشكل غلط، أو ملف بلا أي قسم، مرفوض.
+  if (input.customers !== undefined && !Array.isArray(input.customers)) {
+    return [{ path: 'customers', message: 'قائمة العملاء في الملف مش قائمة' }];
+  }
+  const anySection = ['customers', 'products', 'invoices', 'representatives', 'collections',
+    'returns', 'stockReceipts', 'payments', 'expenses', 'representativeReturns',
+    'openingStockDocs', 'inventoryLayers', 'stockMovements', 'auditLogs']
+    .some(k => Array.isArray(input[k]));
+  if (!anySection) {
+    return [{ path: '(الملف)', message: 'الملف لا يحتوي أي قسم بيانات' }];
   }
   const d = remappedForValidation(input);
 
@@ -255,7 +284,11 @@ export function validateImportData(input: any): ImportProblem[] {
       if (r?.customerId && !customerIds.has(String(r.customerId))) {
         problems.push({ path: `returns[${i}]`, message: `${rowName(r, i, 'مرتجع')}: العميل «${r.customerId}» مش موجود` });
       }
-      if (r?.invoiceId && !invoiceIds.has(String(r.invoiceId))) {
+      // B1/M-028: مرتجع **ملغي** فاتورته اتحذفت (invoiceDeleted) بيبقى في
+      // السجل بقرار المالك — استرجاع النسخة لازم يقبله. الساري اليتيم
+      // لسه مرفوض، والملغي بلا علم الحذف لسه مرفوض (فساد مش مسار برنامج).
+      if (r?.invoiceId && !invoiceIds.has(String(r.invoiceId))
+        && !(r.cancelledAt && r.invoiceDeleted)) {
         problems.push({ path: `returns[${i}]`, message: `${rowName(r, i, 'مرتجع')}: مربوط بفاتورة مش موجودة «${r.invoiceId}»` });
       }
     });
@@ -266,7 +299,8 @@ export function validateImportData(input: any): ImportProblem[] {
     const label = rowName(inv, i, 'فاتورة');
     needDate(problems, inv, path, label);
     needItems(problems, inv, path, label);
-    for (const f of ['subtotal', 'discount', 'total', 'paid']) needNumber(problems, inv, path, f, `${label}: ${f}`);
+    for (const f of ['subtotal', 'discount', 'paid']) needNumber(problems, inv, path, f, `${label}: ${f}`);
+    needRequiredMoney(problems, inv, path, 'total', `${label}: الإجمالي`);
     for (const f of ['subtotal', 'discount', 'total', 'paid']) needNonNegative(problems, inv, path, f, `${label}: ${f}`);
     (inv?.items || []).forEach((it: any, j: number) => {
       const ip = `${path}.items[${j}]`;
@@ -322,7 +356,8 @@ export function validateImportData(input: any): ImportProblem[] {
     const label = rowName(r, i, 'مرتجع');
     needDate(problems, r, path, label);
     needItems(problems, r, path, label);
-    for (const f of ['total', 'totalCost', 'refundAmount']) needNumber(problems, r, path, f, `${label}: ${f}`);
+    for (const f of ['totalCost', 'refundAmount']) needNumber(problems, r, path, f, `${label}: ${f}`);
+    needRequiredMoney(problems, r, path, 'total', `${label}: الإجمالي`);
     for (const f of ['total', 'totalCost', 'refundAmount']) needNonNegative(problems, r, path, f, `${label}: ${f}`);
     (r?.items || []).forEach((it: any, j: number) => {
       const ip = `${path}.items[${j}]`;
@@ -356,14 +391,14 @@ export function validateImportData(input: any): ImportProblem[] {
   (d.collections || []).forEach((c: any, i: number) => {
     const path = `collections[${i}]`;
     needDate(problems, c, path, rowName(c, i, 'تحصيل'));
-    needNumber(problems, c, path, 'amount', `${rowName(c, i, 'تحصيل')}: المبلغ`);
+    needRequiredMoney(problems, c, path, 'amount', `${rowName(c, i, 'تحصيل')}: المبلغ`);
     needNonNegative(problems, c, path, 'amount', `${rowName(c, i, 'تحصيل')}: المبلغ`);
   });
 
   (d.payments || []).forEach((p: any, i: number) => {
     const path = `payments[${i}]`;
     const label = rowName(p, i, 'دفعة');
-    needNumber(problems, p, path, 'amount', `${label}: المبلغ`);
+    needRequiredMoney(problems, p, path, 'amount', `${label}: المبلغ`);
     // AGP-182 (r57): الدفعة السالبة كانت بتعدّي — دفعة «−٥٠٠» بتقلّل فلوس
     // المندوب بصامت وتخلي كشفه يخالف الواقع. نفس قاعدة التحصيل.
     needNonNegative(problems, p, path, 'amount', `${label}: المبلغ`);
@@ -381,7 +416,7 @@ export function validateImportData(input: any): ImportProblem[] {
     const path = `expenses[${i}]`;
     const label = rowName(e, i, 'مصروف');
     needDate(problems, e, path, label);
-    needNumber(problems, e, path, 'amount', `${label}: المبلغ`);
+    needRequiredMoney(problems, e, path, 'amount', `${label}: المبلغ`);
     if (e && isNumericLike(e.amount) && Number(e.amount) <= 0) {
       problems.push({ path: `${path}.amount`, message: `${label}: المبلغ يجب أن يكون أكبر من صفر` });
     }
@@ -522,7 +557,7 @@ export function validateImportData(input: any): ImportProblem[] {
     needNonNegative(problems, doc, path, 'approvedValue', `${label}: القيمة المعتمدة`);
     needNonNegative(problems, doc, path, 'approvedUnknownLines', `${label}: سطور التكلفة غير المعروفة`);
     const checkOpeningLine = (it: any, ip: string, il: string) => {
-      needNumber(problems, it, ip, 'quantity', `${il}: الكمية`);
+      needRequiredMoney(problems, it, ip, 'quantity', `${il}: الكمية`);
       needRequiredNonNegative(problems, it, ip, 'unitCost', `${il}: التكلفة`, { allowNull: true });
       if (it && it.quantity != null && isNumericLike(it.quantity) && Number(it.quantity) <= 0) {
         problems.push({ path: `${ip}.quantity`, message: `${il}: الكمية يجب أن تكون أكبر من صفر` });

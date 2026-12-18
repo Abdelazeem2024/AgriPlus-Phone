@@ -222,7 +222,11 @@ export function priceReturnItems(
     let knownQty = 0;
     let knownCostTotal = 0;
     if (invItem && Array.isArray((invItem as any).costSlices) && (invItem as any).costSlices.length) {
-      costSlices = sliceCostSlices((invItem as any).costSlices, beforeQty, qty);
+      // M-007 (قرار المالك ١٨ ديسمبر ٢٠٢٦): المرتجع يتخصص للمجهول
+      // التكلفة أولًا، ثم المعروف — ترتيب ثابت للمرتجعات المتتالية.
+      const orderedSlices = [...(invItem as any).costSlices].sort((a: any, b: any) =>
+        ((a.unitCost != null && Number(a.unitCost) > 0) ? 1 : 0) - ((b.unitCost != null && Number(b.unitCost) > 0) ? 1 : 0));
+      costSlices = sliceCostSlices(orderedSlices, beforeQty, qty);
       const sum = summarizeSlices(costSlices as any);
       knownQty = sum.knownQty; knownCostTotal = sum.knownCostTotal;
     } else if (invItem) {
@@ -235,8 +239,13 @@ export function priceReturnItems(
         lineKnownQty = lineQty - shortfall;
         lineKnownTotal = lineKnownQty * Number(invItem.costAtSale);
       }
-      knownQty = lineKnownQty * ratio;
-      knownCostTotal = lineKnownTotal * ratio;
+      // M-007: بلا شرائح كمان المجهول أولًا (مع خصم مرتجع سابق استهلكه).
+      const lineUnknownQty = Math.max(0, lineQty - lineKnownQty);
+      const unknownLeft = Math.max(0, lineUnknownQty - beforeQty);
+      const returnUnknown = Math.min(qty, unknownLeft);
+      knownQty = Math.max(0, qty - returnUnknown);
+      knownCostTotal = lineKnownQty > 0 ? lineKnownTotal * (knownQty / lineKnownQty) : 0;
+      void ratio;
     } else if (Number((item as any).knownQty) > 0 && Number((item as any).knownCostTotal) > 0) {
       knownQty = Math.min(qty, Number((item as any).knownQty));
       knownCostTotal = Number((item as any).knownCostTotal);

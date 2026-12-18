@@ -183,7 +183,7 @@ export default function Rewards() {
           {!licenseValid ? (
             <div className="py-6">
               <p className="text-white/70 text-sm">
-                يظهر كود الدعوة الخاص بك تلقائياً بعد تفعيل البرنامج.
+                يظهر بعد التفعيل.
               </p>
             </div>
           ) : (
@@ -210,7 +210,7 @@ export default function Rewards() {
               </div>
 
               <p className="text-white/50 text-xs max-w-md mx-auto leading-relaxed pt-1">
-                يتم إنشاء كود الدعوة تلقائياً بعد تفعيل البرنامج، وهو كود خاص بمحلك؛ عند أي تشابه نادر يُحسم عند التواصل معنا — ولا تُحتسب الدعوات غير الحقيقية أو المكررة.
+                كود خاص بمحلك. الدعوات الوهمية أو المكررة لا تُحتسب.
               </p>
             </>
           )}
@@ -219,13 +219,13 @@ export default function Rewards() {
 
       {/* شرح النظام */}
       <p className="text-center text-sm text-slate-500 dark:text-slate-400 font-medium">
-        كل دعوة ناجحة تقربك من مكافأة أكبر. شارك كودك الآن وابدأ في جمع التفعيل المجاني.
+        شارك كودك واجمع تفعيلاً مجانياً.
       </p>
 
       {/* التواصل */}
       <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-5 text-center space-y-2 shadow-md">
         <p className="text-sm font-bold text-slate-900">
-          عند دعوة صديق، اطلب منه ذكر هذا الكود عند التواصل معنا — وسنضيف مكافأتك تلقائياً عند تفعيله.
+          صديقك يذكر الكود عند التواصل — مكافأتك تُضاف عند تفعيله.
         </p>
         <div className="flex items-center justify-center gap-2 pt-1">
           <span className="font-mono font-bold text-lg text-slate-900" dir="ltr">{CONTACT_PHONE}</span>
@@ -237,7 +237,7 @@ export default function Rewards() {
 
       {/* ملاحظة أسفل الصفحة */}
       <p className="text-center text-[11px] text-slate-400 dark:text-slate-500 max-w-lg mx-auto leading-relaxed">
-        تُحتسب الدعوة بعد تسجيل العميل الجديد وتفعيل البرنامج، ولا تُحتسب الدعوات الوهمية أو المكررة.
+        تُحتسب بعد تفعيل العميل الجديد.
       </p>
     </div>
   );

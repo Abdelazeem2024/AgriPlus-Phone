@@ -7,9 +7,11 @@ import { formatCurrency, formatDate } from '../lib/utils';
 import { Link } from 'react-router-dom';
 import { valuationSummary, negativeStockLabel } from '../lib/stockValue';
 import { totalExpenses } from '../lib/expenses';
+import { useProfitGateLocked, PROFIT_LOCKED_LABEL } from '../lib/profitGate';
 
 export default function Dashboard() {
   const { data } = useApp();
+  const profitLocked = useProfitGateLocked(data.settings);
 
   // useMemo هنا مهم فعلياً وليس تجميلاً: recentInvoices مثلاً كانت تُنسخ
   // وتُرتَّب مصفوفة الفواتير بأكملها (قد تصل لآلاف السجلات مع تراكم سنوات
@@ -39,7 +41,8 @@ export default function Dashboard() {
     { label: 'إجمالي المصروفات', value: formatCurrency(totalExpensesAll), icon: ReceiptText, color: 'bg-rose-500' },
     {
       label: 'قيمة المخزون (المعروفة)',
-      value: formatCurrency(stockValue.value),
+      // M-002: قيمة المخزون مشتقة من التكلفة — نفس بوابة الأرباح
+      value: profitLocked ? PROFIT_LOCKED_LABEL : formatCurrency(stockValue.value),
       icon: Package,
       color: 'bg-slate-600',
       note: [
@@ -59,7 +62,7 @@ export default function Dashboard() {
     <div className="space-y-6">
       <div>
         <h2 className="text-2xl font-bold text-slate-800 dark:text-white">لوحة التحكم</h2>
-        <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">نظرة عامة على نشاطك اليوم</p>
+        <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">نظرة عامة على المحل — كل الفترات</p>
       </div>
 
       {/* زر/بطاقة الدخول للمساعد الذكي — نقطة الدخول الرئيسية له في البرنامج */}

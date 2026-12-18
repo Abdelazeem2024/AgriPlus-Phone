@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ArrowRight, FileDown } from 'lucide-react';
 import { useApp } from '../store/AppContext';
-import { formatCurrency, formatDate } from '../lib/utils';
+import { formatCurrency, formatDate, formatBalance } from '../lib/utils';
 import { printRtlReport } from '../lib/pdf';
 import { isCapacitorNative } from '../db/capacitorDb';
 import { buildCustomerStatement, customerAmbiguousWarnings, customerPeriodStatement } from '../lib/statement';
@@ -15,6 +15,7 @@ export default function CustomerStatement() {
   const [mode, setMode] = useState<Mode>('summary');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const [exporting, setExporting] = useState(false);
   const customer = data.customers.find(c => c.id === id);
 
   // نفس الدالة اللي المساعد بيحسب بيها الرصيد — مصدر واحد (E24)
@@ -25,6 +26,13 @@ export default function CustomerStatement() {
     [statement, fromDate, toDate]
   );
   const hasPeriod = !!(fromDate || toDate);
+  const invertedPeriod = !!(fromDate && toDate && fromDate > toDate);
+  // M-015: الفترة وهاتف العميل على المطبوع نفسه
+  const periodLabel = hasPeriod
+    ? `الفترة: ${fromDate ? formatDate(fromDate) : 'من البداية'} إلى ${toDate ? formatDate(toDate) : 'لحد النهاردة'}`
+    : 'الفترة: كل الفترات';
+  const printSubtitle = `${periodLabel}${customer?.phone ? ` | هاتف العميل: ${customer.phone}` : ''}`;
+  const balanceLabel = (n: number) => formatBalance(n, { debit: 'مدين', credit: 'دائن', zero: 'مسدد' });
 
   if (!customer) {
     return (
@@ -36,41 +44,50 @@ export default function CustomerStatement() {
   }
 
   const exportPdf = () => {
+    // M-082: دوسة مزدوجة ما تبنيش ملفين
+    if (exporting) return;
+    setExporting(true);
+    setTimeout(() => setExporting(false), 1500);
     if (mode === 'summary') {
       printRtlReport({
-        title: `كشف حساب — ${customer.name} (إجمالي)`,
+        title: `كشف حساب — ${customer.name} (إجمالي) — ${printSubtitle}`,
+        subtitle: printSubtitle,
         companyName: data.settings?.name,
         companyPhone: data.settings?.phone,
         companyLogo: data.settings?.logo,
         headers: ['التاريخ', 'البيان', 'مدين', 'دائن', 'الرصيد'],
         rows: [
-          ...(hasPeriod && period.opening !== 0 ? [['—', 'مُرحَّل', '', '', formatCurrency(period.opening)]] : []),
+          ...(hasPeriod && period.opening !== 0 ? [['—', 'مُرحَّل من قبل الفترة', '', '', balanceLabel(period.opening)]] : []),
           ...period.rows.map(r => [
           r.date ? formatDate(r.date) : '—',
           r.desc,
           r.debit ? formatCurrency(r.debit) : '',
           r.credit ? formatCurrency(r.credit) : '',
-          formatCurrency(r.balance)
-          ])
+          balanceLabel(r.balance)
+          ]),
+          // M-014: إجماليات الفترة + الختامي (المُرحَّل منفصل فوق)
+          ['—', 'إجمالي الفترة', formatCurrency(period.totalDebit), formatCurrency(period.totalCredit), balanceLabel(period.balance)]
         ]
       });
     } else {
       printRtlReport({
-        title: `كشف حساب تفصيلي — ${customer.name}`,
+        title: `كشف حساب تفصيلي — ${customer.name} — ${printSubtitle}`,
+        subtitle: printSubtitle,
         companyName: data.settings?.name,
         companyPhone: data.settings?.phone,
         companyLogo: data.settings?.logo,
         headers: ['التاريخ', 'البيان', 'التفاصيل / الأصناف', 'مدين', 'دائن', 'الرصيد'],
         rows: [
-          ...(hasPeriod && period.opening !== 0 ? [['—', 'مُرحَّل', '', '', '', formatCurrency(period.opening)]] : []),
+          ...(hasPeriod && period.opening !== 0 ? [['—', 'مُرحَّل من قبل الفترة', '', '', '', balanceLabel(period.opening)]] : []),
           ...period.rows.map(r => [
           r.date ? formatDate(r.date) : '—',
           r.desc,
           r.detail || '—',
           r.debit ? formatCurrency(r.debit) : '',
           r.credit ? formatCurrency(r.credit) : '',
-          formatCurrency(r.balance)
-          ])
+          balanceLabel(r.balance)
+          ]),
+          ['—', 'إجمالي الفترة', '', formatCurrency(period.totalDebit), formatCurrency(period.totalCredit), balanceLabel(period.balance)]
         ]
       });
     }
@@ -121,12 +138,15 @@ export default function CustomerStatement() {
             <option value="summary">إجمالي</option>
             <option value="detailed">تفصيلي</option>
           </select>
-          <button onClick={exportPdf} className="flex items-center gap-2 bg-secondary text-white px-4 py-2 rounded-xl text-sm">
-            <FileDown className="w-4 h-4" /> {isCapacitorNative() ? 'تصدير PDF' : 'طباعة / PDF'}
+          <button onClick={exportPdf} disabled={exporting} className="flex items-center gap-2 bg-secondary text-white px-4 py-2 rounded-xl text-sm disabled:opacity-50">
+            <FileDown className="w-4 h-4" /> {exporting ? 'جاري التصدير' : (isCapacitorNative() ? 'تصدير PDF' : 'طباعة / PDF')}
           </button>
         </div>
       </div>
 
+      {invertedPeriod && (
+        <p className="text-sm text-amber-700 dark:text-amber-300">تاريخ «من» بعد تاريخ «إلى» — صحّح الفترة.</p>
+      )}
       {customerAmbiguousWarnings(customer, data) > 0 && (
         <div data-testid="ambiguous-orphan-statement-badge" className="rounded-2xl p-4 border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 text-sm text-amber-800 dark:text-amber-300">
           <p className="font-bold">فيه فاتورة باسمك معرّفها مش موجود ومش قادر أحدد أنها لمين</p>
@@ -140,7 +160,7 @@ export default function CustomerStatement() {
       <div className="bg-surface rounded-2xl p-4 border border-slate-100 dark:border-slate-700 flex justify-between items-center">
         <span className="text-slate-500 dark:text-slate-400">الرصيد الحالي</span>
         <span className={`text-xl font-bold ${period.balance > 0 ? 'text-orange-500' : 'text-secondary'}`}>
-          {formatCurrency(period.balance)}
+          {balanceLabel(period.balance)}
         </span>
       </div>
 
@@ -164,7 +184,7 @@ export default function CustomerStatement() {
                 {mode === 'detailed' && <td className="p-3 text-xs text-slate-400">—</td>}
                 <td className="p-3"></td>
                 <td className="p-3"></td>
-                <td className="p-3 font-bold">{formatCurrency(period.opening)}</td>
+                <td className="p-3 font-bold">{balanceLabel(period.opening)}</td>
               </tr>
             )}
             {period.rows.length === 0 ? (
@@ -188,10 +208,20 @@ export default function CustomerStatement() {
                 {mode === 'detailed' && <td className="p-3 text-xs text-slate-500 dark:text-slate-400 max-w-xs">{r.detail || '—'}</td>}
                 <td className="p-3 text-orange-600 dark:text-orange-400">{r.debit ? formatCurrency(r.debit) : ''}</td>
                 <td className="p-3 text-green-600 dark:text-green-400">{r.credit ? formatCurrency(r.credit) : ''}</td>
-                <td className="p-3 font-bold">{formatCurrency(r.balance)}</td>
+                <td className="p-3 font-bold">{balanceLabel(r.balance)}</td>
               </tr>
             ))}
           </tbody>
+          {period.rows.length > 0 && (
+            <tfoot className="bg-slate-50 dark:bg-slate-800 font-bold">
+              <tr className="border-t-2 border-slate-300 dark:border-slate-600">
+                <td className="p-3" colSpan={mode === 'detailed' ? 3 : 2}>إجمالي الفترة{hasPeriod && period.opening !== 0 ? ' (المُرحَّل منفصل فوق)' : ''}</td>
+                <td className="p-3 text-orange-600 dark:text-orange-400">{formatCurrency(period.totalDebit)}</td>
+                <td className="p-3 text-green-600 dark:text-green-400">{formatCurrency(period.totalCredit)}</td>
+                <td className="p-3">{balanceLabel(period.balance)}</td>
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
     </div>

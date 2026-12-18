@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { Link } from 'react-router-dom';
 import { Plus, Search, Pencil, Trash2, FileText, Phone } from 'lucide-react';
 import { useApp } from '../store/AppContext';
@@ -14,7 +15,7 @@ export default function Representatives() {
   const [form, setForm] = useState({ name: '', phone: '', company: '' });
 
   const filtered = data.representatives.filter(r =>
-    r.name.includes(search) || r.phone.includes(search) || (r.company || '').includes(search)
+    matchesSearch(search, r.name, r.phone, r.company)
   );
 
   // R19: نفس دالة الكشف — مفيش معادلة تانية في الشاشة
@@ -42,7 +43,7 @@ export default function Representatives() {
     const saved = editing
       ? updateRepresentative(editing.id, { ...form, region: editing.region || '', notes: editing.notes || '' })
       : addRepresentative({ ...form, region: '', notes: '' });
-    if (!saved) return;
+    if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShowForm(false);
   };
 
@@ -77,7 +78,7 @@ export default function Representatives() {
             </ul>
             {unlinked.length > 5 && <p className="mt-1 text-xs text-amber-700">و{unlinked.length - 5} غيرهم…</p>}
             <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-              الخطوة: راجع اسم المندوب على السجل — لو الاسم اتكتب غلط صحّحه، ولو المندوب اتحذف رجّعه أو اربط السجل بيه.
+              صحّح الاسم أو اربط السجل بمندوب.
             </p>
           </div>
         );
@@ -123,11 +124,11 @@ export default function Representatives() {
                   </td>
                   <td className="p-4">
                     <div className="flex gap-2">
-                      <Link to={`/representatives/${r.id}/statement`} title="كشف حساب" className="p-1.5 rounded-lg hover:bg-blue-50">
+                      <Link to={`/representatives/${r.id}/statement`} title="كشف حساب" className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-blue-50">
                         <FileText className="w-4 h-4 text-blue-500" />
                       </Link>
-                      <button onClick={() => openEdit(r)} className="p-1.5 rounded-lg hover:bg-slate-100"><Pencil className="w-4 h-4 text-slate-500" /></button>
-                      <button onClick={() => deleteRepresentative(r.id)} className="p-1.5 rounded-lg hover:bg-red-50"><Trash2 className="w-4 h-4 text-danger" /></button>
+                      <button onClick={() => openEdit(r)} className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"><Pencil className="w-4 h-4 text-slate-500" /></button>
+                      <button onClick={() => deleteRepresentative(r.id)} className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50"><Trash2 className="w-4 h-4 text-danger" /></button>
                     </div>
                   </td>
                 </tr>
@@ -139,7 +140,7 @@ export default function Representatives() {
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" onClick={() => setShowForm(false)}>
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={handleSubmit} className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 my-6">
             <h3 className="text-lg font-bold">{editing ? 'تعديل مندوب' : 'إضافة مندوب'}</h3>
             <input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })}

@@ -155,3 +155,17 @@ export function keyFingerprint(hex: string | null): string {
   if (!hex) return 'بدون';
   return hex.slice(0, 12) + '…' + hex.slice(-8);
 }
+
+/**
+ * B3/M-060: القايمة المقبولة فعلياً عند التشغيل — مصدر واحد بيقراه
+ * المتحقق الكامل (`mobileLicense.ts`) ومتحقق ربط الكود بالهوية
+ * (`licenseCodeVerify.ts`) مع بعض. قبل كده التاني كان بيقرا الشجرة بس
+ * ويتجاهل المفتاح المحقون، فعند تدوير مفتاح مستقبلي التفعيل يقبل
+ * والربط يرفض نفس الكود.
+ * مفتاح محقون مختلف بيدخل آخر القايمة بمعرّف منتجه الصريح، وقايمة
+ * الشجرة بتفضل زي ما هي عشان أكواد العملاء القديمة ما تبوظش.
+ */
+export const ACCEPTED_PRODUCTS: AcceptedProduct[] = INJECTED_KEY && INJECTED_PRODUCT_ID
+  ? [...TREE_PRODUCTS.filter(p => p.publicKeyHex.trim().toLowerCase() !== INJECTED_KEY.toLowerCase()),
+     { productId: INJECTED_PRODUCT_ID, publicKeyHex: INJECTED_KEY, label: 'المفتاح المعتمد (محقون وقت البناء)' }]
+  : TREE_PRODUCTS;

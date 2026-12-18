@@ -2,16 +2,32 @@ import { useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import {
-  cachedAnnouncements, markAnnouncementsRead, readAnnouncementIds,
+  markAnnouncementsRead, readAnnouncementIds,
   refreshAnnouncements, type Announcement
 } from '../lib/announcements';
 import { currentVersionCode, lastKnownManifest, wasDismissed } from '../lib/appUpdate';
+
+const SOUNDED_KEY = 'agriplus-notification-sounded-v1';
+function playNotificationSound() {
+  try {
+    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator(); const gain = ctx.createGain();
+    osc.frequency.value = 880; gain.gain.value = 0.08;
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(); osc.stop(ctx.currentTime + 0.25);
+    setTimeout(() => { try { ctx.close(); } catch { /* */ } }, 400);
+  } catch { /* صامت */ }
+}
 
 /** جرس واحد: إشعار التحديث التلقائي + إعلانات الشركة لصاحب المحل. */
 export default function NotificationBell() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<Announcement[]>(() => cachedAnnouncements());
+  // B3/M-062: مفيش عرض من كاش بلا إعادة تحقق توقيع — البداية فاضية
+  // وrefreshAnnouncements بيرجع كاش متحقَّق أو جلب موقّع بس.
+  const [items, setItems] = useState<Announcement[]>([]);
   const [readIds, setReadIds] = useState<string[]>(() => readAnnouncementIds());
   const boxRef = useRef<HTMLDivElement>(null);
 
@@ -26,6 +42,19 @@ export default function NotificationBell() {
     refreshAnnouncements().then(list => { if (alive) setItems(list); }).catch(() => { /* صامت */ });
     return () => { alive = false; };
   }, []);
+
+  // صوت إشعار مرة واحدة لكل إعلان/تحديث جديد، لا يتكرر مع كل فتح.
+  useEffect(() => {
+    const fresh = items.filter(i => !readIds.includes(i.id)).map(i => 'a:' + i.id);
+    if (updateAvailable && manifest) fresh.push('u:' + manifest.versionCode);
+    if (!fresh.length) return;
+    let sounded: string[] = [];
+    try { sounded = JSON.parse(localStorage.getItem(SOUNDED_KEY) || '[]'); } catch { sounded = []; }
+    const unheard = fresh.filter(id => !sounded.includes(id));
+    if (!unheard.length) return;
+    playNotificationSound();
+    try { localStorage.setItem(SOUNDED_KEY, JSON.stringify([...sounded, ...unheard].slice(-200))); } catch { /* */ }
+  }, [items, readIds, updateAvailable, manifest?.versionCode]);
 
   useEffect(() => {
     if (!open) return;
@@ -80,6 +109,10 @@ export default function NotificationBell() {
             )}
             {items.map(item => (
               <div key={item.id} className="px-4 py-3 border-b border-slate-100 dark:border-slate-700 last:border-b-0">
+                {item.imageUrl && (
+                  <img src={item.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
+                    className="w-full rounded-xl mb-2 object-cover max-h-40" />
+                )}
                 <p className="text-sm font-bold">{item.title}</p>
                 {item.body && <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 whitespace-pre-wrap">{item.body}</p>}
                 {item.date && <p className="text-[11px] text-slate-400 mt-1">{item.date}</p>}

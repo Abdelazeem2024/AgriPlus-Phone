@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { Plus, Search, Trash2, Banknote, Pencil } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate , localDateString } from '../lib/utils';
@@ -19,7 +20,7 @@ export default function RepPayments() {
   const [kind, setKind] = useState<'cash' | 'bonus' | 'discount'>('cash');
 
   const list = (data.payments || [])
-    .filter(p => p.representativeName.includes(search) || (p.notes || '').includes(search))
+    .filter(p => matchesSearch(search, p.representativeName, p.notes))
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 
   const resetForm = () => {
@@ -76,8 +77,9 @@ export default function RepPayments() {
           notes,
           kind
         });
-    if (!saved) {
-      appAlert('الحفظ اترفض من قاعدة البيانات — الدفعة مااتسجلتش. جرّب تاني.');
+    if (saved !== true) {
+      // M-006: duplicate تنبيهه ظهر خلاص — مفيش رسالة فشل تانية
+      if (saved === false) appAlert('الحفظ اترفض من قاعدة البيانات — الدفعة مااتسجلتش. جرّب تاني.');
       return;
     }
 
@@ -137,10 +139,10 @@ export default function RepPayments() {
                 <td className="p-4 text-slate-500">{p.notes || '—'}</td>
                 <td className="p-4">
                   <div className="flex gap-2">
-                    <button onClick={() => openEdit(p)} title="تعديل" className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700">
+                    <button onClick={() => openEdit(p)} title="تعديل" className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700">
                       <Pencil className="w-4 h-4 text-slate-500" />
                     </button>
-                    <button onClick={() => deletePayment(p.id)} title="حذف" className="p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30">
+                    <button onClick={() => deletePayment(p.id)} title="حذف" className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30">
                       <Trash2 className="w-4 h-4 text-danger" />
                     </button>
                   </div>
@@ -153,7 +155,7 @@ export default function RepPayments() {
       </div>
 
       {show && (
-        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" onClick={() => { setShow(false); resetForm(); }}>
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto">
           <form onClick={e => e.stopPropagation()} onSubmit={submit} className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 my-6">
             <h3 className="text-lg font-bold">{editing ? 'تعديل دفعة' : 'تسجيل دفعة لمندوب'}</h3>
             <select required value={repId} onChange={e => setRepId(e.target.value)}

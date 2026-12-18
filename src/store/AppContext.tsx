@@ -1,11 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import type { AppData } from '../db/storage';
 import { customerBalance, cashRefundAvailability } from '../lib/statement';
-import { listSafetyBackups, restoreSafetyBackup as restoreSafetyBackupDb, loadData, loadDataAsync, saveData, saveDataToSqlite, flushToSqlite, addAudit, getTrialDaysLeft, isLicenseValid, getStorageMode, getLastLoadWarning, writeSafetyBackup, onSaveFailure, stripSecretsForExport, buildCompleteBackupAsync, restoreMemoryCache, getIntegrityNotice, dismissIntegrityNotice as dismissIntegrityNoticeDb, onDataImported, getLastDateMigrationReport, describeDateMigration, getLastCancelledReturnMigrationReport, getCurrentRevision, getStorageRescueState } from '../db/storage';
+import { listSafetyBackups, restoreSafetyBackup as restoreSafetyBackupDb, loadData, loadDataAsync, saveData, saveDataToSqlite, flushToSqlite, addAudit, getTrialDaysLeft, isLicenseValid, getStorageMode, getLastLoadWarning, writeSafetyBackup, onSaveFailure, stripSecretsForExport, buildCompleteBackupAsync, restoreMemoryCache, getIntegrityNotice, dismissIntegrityNotice as dismissIntegrityNoticeDb, onDataImported, getLastDateMigrationReport, describeDateMigration, getLastCancelledReturnMigrationReport, getCurrentRevision, getStorageRescueState, awaitPendingPhoneWrite } from '../db/storage';
 import { isCapacitorNative } from '../db/capacitorDb';
 import { verifyMobileLicenseCode } from '../lib/mobileLicense';
 import { hasStoredMobileIdentity, adoptMobileDeviceId } from '../lib/mobileDeviceId';
-import { checkLicenseTransfer, peekLicenseMachineId } from '../lib/mobileLicense';
+import { checkLicenseTransfer, peekLicenseMachineId, licenseTransfersUsed } from '../lib/mobileLicense';
 import { applyUnknownCostCorrection, type CostCorrectionInput } from '../lib/unknownCostFix';
 import { issueLicenseTransferToken, redeemLicenseTransferToken, isTransferredOut } from '../lib/licenseTransfer';
 import { autoBackupMobileIfNeeded, shouldRunMobileBackup } from '../lib/mobileExport';
@@ -14,14 +14,14 @@ import type {
   StockReceipt, Payment, RepresentativeReturn, CompanySettings, InventoryLayer,
   OpeningStockDoc, OpeningStockLine, OpeningStockAdjustment, OpeningStockTakeRow, OpeningEntryMode, Expense
 } from '../types';
-import { generateId, generateInvoiceNumber, localDateString, normalizeDateStr, hasTooManyDecimals } from '../lib/utils';
+import { generateId, generateInvoiceNumber, localDateString, normalizeDateStr, hasTooManyDecimals, setDisplayCurrency, getDisplayCurrency } from '../lib/utils';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { validateExpense } from '../lib/expenses';
 import { normalizeNote, legacyPaymentNote, linkedCollectionsFor, linkedReturnsFor } from '../lib/legacyLink';
 import { verifyPassword, isDefaultPassword } from '../lib/password';
 import { priceReturnItems, invoiceLineNets, invoiceLineNetsByIndex, returnedByLine, unlinkedReturnCaps } from '../lib/returnPricing';
 import { consumeLayers, sortLayersFifo, summarizeSlices } from '../lib/layerCost';
-import { belongsToRep, representativeReturnUnknownQty, legacyRepReturnItemUnknown } from '../lib/repBalance';
+import { belongsToRep, representativeReturnUnknownQty, legacyRepReturnItemUnknown, repOpeningRows } from '../lib/repBalance';
 import { saleCostWarnings, shortageMap } from '../lib/saleCostWarnings';
 import { moneyOverLimit, qtyOverLimit, dateInRange, moneyLimitMessage, dateRangeMessage, MAX_QUANTITY } from '../lib/limits';
 import { openingDocNumber, isValidDateString, validateOpeningDoc, validateOpeningDraftMoney, validateOpeningLine, openingTotals, openingSummary, openingContext, UNKNOWN_COST_LABEL, toAsciiDigits } from '../lib/openingStock';
@@ -30,49 +30,52 @@ import { migrateLegacyPaidField, invoicePaidTotal, linkedInvoiceCollections, inv
 import { activeReturns } from '../lib/returns';
 import { allocateCollection, openingBalanceRemaining, roundMoney } from '../lib/collectionAllocation';
 import { normalizeEntityName, entityNameKey, findDuplicateName, duplicateNameWarning, productNumbersError } from '../lib/entityValidation';
+import { DUPLICATE_WRITE, type WriteResult } from '../lib/duplicateWrite';
+import { replayFifoForProducts } from '../lib/fifoReplay';
+import { itemCostDetail } from '../lib/costs';
 
 interface AppContextType {
   data: AppData;
   refresh: () => void;
   // Customers
-  addCustomer: (c: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'>) => boolean;
-  updateCustomer: (id: string, c: Partial<Customer>) => boolean;
-  deleteCustomer: (id: string) => boolean;
+  addCustomer: (c: Omit<Customer, 'id' | 'createdAt' | 'updatedAt'>) => WriteResult;
+  updateCustomer: (id: string, c: Partial<Customer>) => WriteResult;
+  deleteCustomer: (id: string) => WriteResult;
   setCustomerActive: (id: string, active: boolean) => void;
   // Representatives
-  addRepresentative: (r: Omit<Representative, 'id' | 'createdAt' | 'updatedAt'>) => boolean;
-  updateRepresentative: (id: string, r: Partial<Representative>) => boolean;
-  deleteRepresentative: (id: string) => boolean;
+  addRepresentative: (r: Omit<Representative, 'id' | 'createdAt' | 'updatedAt'>) => WriteResult;
+  updateRepresentative: (id: string, r: Partial<Representative>) => WriteResult;
+  deleteRepresentative: (id: string) => WriteResult;
   setRepresentativeActive: (id: string, active: boolean) => void;
   // Products
-  addProduct: (p: Omit<Product, 'id' | 'createdAt' | 'updatedAt' | 'currentStock'>) => boolean;
-  updateProduct: (id: string, p: Partial<Product>) => boolean;
-  deleteProduct: (id: string) => boolean;
+  addProduct: (p: Omit<Product, 'id' | 'createdAt' | 'updatedAt' | 'currentStock'>) => WriteResult;
+  updateProduct: (id: string, p: Partial<Product>) => WriteResult;
+  deleteProduct: (id: string) => WriteResult;
   /** إيقاف/تشغيل صنف (E105) */
   setProductActive: (id: string, active: boolean) => void;
   // Invoices
   /** كشف التلاعب الخفيف: تسجيل إشارة في التدقيق (بدون أي منع) */
   recordIntegritySignal: (kind: string, message: string) => void;
-  addInvoice: (inv: Omit<Invoice, 'id' | 'number' | 'createdAt' | 'updatedAt'>, paidAmount?: number, options?: { requestId?: string; paidDate?: string }) => boolean;
-  updateInvoice: (id: string, inv: Partial<Invoice>, opts?: { paidNow?: number; paidDate?: string }) => boolean;
-  deleteInvoice: (id: string) => boolean;
+  addInvoice: (inv: Omit<Invoice, 'id' | 'number' | 'createdAt' | 'updatedAt'>, paidAmount: number | undefined, options: { requestId: string; paidDate?: string }) => boolean;
+  updateInvoice: (id: string, inv: Partial<Invoice>, opts?: { paidNow?: number; paidDate?: string }) => WriteResult;
+  deleteInvoice: (id: string) => WriteResult;
   // Collections
-  addCollection: (c: Omit<Collection, 'id' | 'createdAt'>, opts?: { asAdvance?: boolean }) => boolean;
-  deleteCollection: (id: string) => boolean;
+  addCollection: (c: Omit<Collection, 'id' | 'createdAt'>, opts?: { asAdvance?: boolean }) => WriteResult;
+  deleteCollection: (id: string) => WriteResult;
   // Expenses
-  addExpense: (e: Omit<Expense, 'id' | 'createdAt'>) => boolean;
-  updateExpense: (id: string, e: Omit<Expense, 'id' | 'createdAt'>) => boolean;
-  deleteExpense: (id: string) => boolean;
+  addExpense: (e: Omit<Expense, 'id' | 'createdAt'>) => WriteResult;
+  updateExpense: (id: string, e: Omit<Expense, 'id' | 'createdAt'>) => WriteResult;
+  deleteExpense: (id: string) => WriteResult;
   // Returns
   addReturn: (r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>, options?: { requestId?: string }) => boolean;
-  deleteReturn: (id: string) => boolean;
+  deleteReturn: (id: string) => WriteResult;
   /** إلغاء مرتجع. لو اتدفع كاش، لازم قرار صريح: العميل رجّع المبلغ؟ (مفيش اختيار بدال المستخدم) */
-  cancelReturn: (id: string, reason: string, opts?: { cashReturned?: boolean }) => boolean;
+  cancelReturn: (id: string, reason: string, opts?: { cashReturned?: boolean }) => WriteResult;
   // Stock Receipts
-  addStockReceipt: (s: Omit<StockReceipt, 'id' | 'createdAt' | 'totalValue'> & { paidAmount?: number }) => boolean;
-  deleteStockReceipt: (id: string, options?: { silent?: boolean }) => boolean;
-  updateStockReceipt: (id: string, s: Omit<StockReceipt, 'id' | 'createdAt' | 'totalValue'>) => boolean;
-  // بضاعة أول المدة (مستند منفصل، مش فاتورة شراء)
+  addStockReceipt: (s: Omit<StockReceipt, 'id' | 'createdAt' | 'totalValue'> & { paidAmount?: number }) => WriteResult;
+  deleteStockReceipt: (id: string, options?: { silent?: boolean }) => WriteResult;
+  updateStockReceipt: (id: string, s: Omit<StockReceipt, 'id' | 'createdAt' | 'totalValue'>) => WriteResult;
+  // بضاعة أول المدة (مستند منفصل مش استلام؛ سطره تحت مندوب = دين على المحل له، F-09)
   createOpeningDoc: (input?: { date?: string; createdBy?: string; entryMode?: OpeningEntryMode; notes?: string; lines?: OpeningStockLine[]; requestId?: string }) => OpeningStockDoc;
   updateOpeningDoc: (id: string, patch: Partial<OpeningStockDoc>) => { ok: boolean; error?: string };
   deleteOpeningDoc: (id: string) => { ok: boolean; error?: string };
@@ -87,12 +90,12 @@ interface AppContextType {
   addOpeningExtraLot: (docId: string, lines: OpeningStockLine[], meta?: { date?: string; createdBy?: string; notes?: string; requestId?: string }) => { ok: boolean; errors: string[] };
   addOpeningStocktake: (docId: string, rows: { productId: string; newQty: number; unitCost?: number | null }[], meta?: { date?: string; createdBy?: string; notes?: string; requestId?: string }) => { ok: boolean; errors: string[] };
   // Payments
-  addPayment: (p: Omit<Payment, 'id' | 'createdAt'>) => boolean;
-  deletePayment: (id: string, options?: { silent?: boolean }) => boolean;
-  updatePayment: (id: string, p: Omit<Payment, 'id' | 'createdAt'>) => boolean;
+  addPayment: (p: Omit<Payment, 'id' | 'createdAt'>) => WriteResult;
+  deletePayment: (id: string, options?: { silent?: boolean }) => WriteResult;
+  updatePayment: (id: string, p: Omit<Payment, 'id' | 'createdAt'>) => WriteResult;
   // Representative Returns (مرتجعات المندوبين)
-  addRepresentativeReturn: (r: Omit<RepresentativeReturn, 'id' | 'createdAt'>) => boolean;
-  deleteRepresentativeReturn: (id: string) => boolean;
+  addRepresentativeReturn: (r: Omit<RepresentativeReturn, 'id' | 'createdAt'>) => WriteResult;
+  deleteRepresentativeReturn: (id: string) => WriteResult;
   // Settings
   updateSettings: (s: Partial<CompanySettings>) => void;
   clearAllData: (password: string, confirmWord?: string) => Promise<boolean>;
@@ -120,7 +123,7 @@ interface AppContextType {
   /** وضع التخزين الحالي */
   storageMode: 'sqlite' | 'capacitor-sqlite' | 'localStorage';
   activateLicense: (code: string, machineId: string) => boolean;
-  activateLicenseSecure: (code: string, machineId: string) => Promise<{ ok: boolean; message: string }>;
+  activateLicenseSecure: (code: string, machineId: string, opts?: { transferAlreadyConfirmed?: boolean }) => Promise<{ ok: boolean; message: string }>;
   /** U-014: إلغاء التفعيل على الهاتف نفسه (كان «متاح على الحاسوب بس») */
   deactivateLicense: () => { ok: boolean; message: string };
   /** U-014: إصدار رمز نقل موقّع — بيعطّل الترخيص على الجهاز ده فورًا */
@@ -128,7 +131,7 @@ interface AppContextType {
   /** U-014: استعمال رمز نقل + كود التفعيل على الجهاز ده (أو الرجوع للأصلي) */
   redeemLicenseTransfer: (token: string, code: string, machineId: string) => Promise<{ ok: boolean; message: string }>;
   /** U-023/029/098: تصحيح يدوي موثّق لتكلفة مجهولة قديمة — بلا تخمين */
-  correctUnknownCost: (issueId: string, input: CostCorrectionInput) => { ok: boolean; message: string };
+  correctUnknownCost: (issueId: string, input: CostCorrectionInput) => { ok: boolean; message: string; duplicate?: boolean };
   // Dark mode
   darkMode: boolean;
   toggleDarkMode: () => void;
@@ -376,6 +379,8 @@ function strictNumber(value: unknown): number | null {
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [data, setData] = useState<AppData>(loadData());
+  // M-089: عملة الإعدادات توصل لكل عرض قبل رسم الأبناء
+  setDisplayCurrency((data as any)?.settings?.currency);
   // أحدث حالة في الذاكرة — persist بيحدّثها فوراً، فالنداءات المتتابعة في نفس
   // اللحظة بتشوف شغل بعضها بدل ما تمسحه.
   const dataRef = useRef<AppData>(data);
@@ -427,6 +432,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     onDataImported((imported) => {
       dataRef.current = imported;
       setData({ ...imported });
+      // B3/M-057: الاستيراد ممكن يبدّل حالة الترخيص/التجربة — إعادة حساب فورية
+      setTrialDaysLeft(getTrialDaysLeft());
+      setLicenseValid(isLicenseValid());
       setStorageWarning(null);
       // E975: استيراد إنقاذ ناجح بيقفل حالة الفشل/الإنقاذ
       setStorageLoadFailed(false);
@@ -512,6 +520,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  // B3/M-057: حالة الترخيص/التجربة كانت بتتحسب عند التحميل بس — جهاز
+  // مفتوح يفضل شغال بعد الانتهاء وعدّاد التجربة ما ينقصش. إعادة حساب
+  // كل دقيقة وعند الرجوع للواجهة (visibility/focus). قبل قلب الحالة
+  // لغير صالحة بنستنى أي كتابة هاتف معلّقة تخلص، فمفيش حفظ بيتقطع.
+  useEffect(() => {
+    let alive = true;
+    let flipping = false;
+    const recompute = async () => {
+      if (!alive || flipping) return;
+      const days = getTrialDaysLeft();
+      const valid = isLicenseValid();
+      setTrialDaysLeft(days);
+      setLicenseValid(prev => {
+        if (prev && !valid && !flipping) {
+          flipping = true;
+          void awaitPendingPhoneWrite().catch(() => false).then(() => {
+            flipping = false;
+            if (alive) setLicenseValid(isLicenseValid());
+          });
+          return prev; // لحد ما الحفظ المعلّق يخلص
+        }
+        return valid;
+      });
+    };
+    const timer = setInterval(() => { void recompute(); }, 60 * 1000);
+    // E998: في Node (الحراس) المؤقّت كان بيمنع العملية تخلص أصلاً لو الحارس
+    // ما فكّش الرسمة — البناء على GitHub يعلّق عند أول حارس كده (e177).
+    // unref موجود في Node بس؛ في المتصفح/الهاتف الرقم مالوش unref فلا أثر.
+    (timer as any)?.unref?.();
+    const onVisible = () => { if (document.visibilityState === 'visible') void recompute(); };
+    const onFocus = () => { void recompute(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
   const refresh = useCallback(() => {
     const d = loadData();
     setData(d);
@@ -533,11 +582,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!shouldRunMobileBackup(dataRef.current.settings, today)) return;
     let cancelled = false;
     (async () => {
-      // النسخة اليومية شاملة زي التصدير اليدوي (قرار المالك: كل حرف وصورة
-      // وكود التفعيل) — ملفها في Documents حساس وما يتشيّرش.
+      // B1/M-040: النسخة اليومية **داخلية** مجرّدة الأسرار ومشفّرة بمفتاح
+      // الجهاز (قرار U-079) — مش شاملة بكود التفعيل؛ الشاملة هي التصدير
+      // اليدوي بس. التعليق القديم كان بيقول العكس.
+      const { ensureDocumentsPermission } = await import('../lib/documentsPermission');
+      await ensureDocumentsPermission().catch(() => false);
       const ok = await autoBackupMobileIfNeeded(JSON.stringify(await buildCompleteBackupAsync(dataRef.current)), today);
       if (!cancelled && ok) {
         updateSettings({ lastMobileBackupDate: today });
+      } else if (!cancelled && !ok) {
+        // B1/M-033: فشل النسخة اليومية ما يتبالعش — على أندرويد قديم
+        // غالباً إذن تخزين، والمحل لازم يعرف إن مفيش نسخة النهارده.
+        appAlert('النسخة اليومية ما اتحفظتش — راجع إذن التخزين ومساحة الجهاز.');
       }
     })();
     return () => { cancelled = true; };
@@ -579,8 +635,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       restoreMemoryCache(snapshot);
       setData({ ...snapshot });
     } else {
-      dataRef.current = merged;
-      setData({ ...merged });
+      // B1/M-052: saveData بيختم نسخة من الحمولة والكاش هو النسخة
+      // المختومة — المتجر لازم يتبع الكاش، وإلا سطر تدقيق اتكتب في
+      // الكاش يندهس بالحفظة اللي بعدها من حالة المتجر الأقدم.
+      const sealedState = loadData();
+      dataRef.current = sealedState;
+      setData({ ...sealedState });
     }
     // لو الحفظ فشل، المستخدم لازم يسمع — حتى من مسار ما بيقرأش القيمة الراجعة.
     // (تنبيه واحد كل دقيقة عشان مايتحولش لإزعاج في حلقة حفظ فاشلة)
@@ -1610,13 +1670,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // U-053: مزامنة واحدة بعد أي تحصيل/حذف — paid ثابت ٠، remaining بيخصم
   // المرتجعات، وoverpaidGap بيتحسب من المصدر الواحد. (كانت المرآة بتتكتب
   // في التحصيل و٠ في «مسدد الآن» وremaining بلا مرتجعات.)
-  const syncInvoicesAfterCollections = (collections: Collection[], onlyIds?: Set<string>) =>
+  const syncInvoicesAfterCollections = (collections: Collection[], onlyIds?: Set<string>, returnsOverride?: any[]) =>
     (dataRef.current.invoices || []).map(inv => {
       if (onlyIds && !onlyIds.has(inv.id)) return inv;
-      const gap = invoiceOverpaid(inv as any, collections, dataRef.current.returns as any);
+      const rets = returnsOverride || dataRef.current.returns;
+      const gap = invoiceOverpaid(inv as any, collections, rets as any);
       const next: any = {
         ...inv, paid: 0,
-        remaining: invoiceRemaining(inv as any, collections, dataRef.current.returns as any)
+        remaining: invoiceRemaining(inv as any, collections, rets as any)
       };
       if (gap > 0.005) next.overpaidGap = gap; else delete next.overpaidGap;
       return next;
@@ -1858,8 +1919,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const parts: string[] = [];
         if (linkedCollections.length) parts.push(`${linkedCollections.length} تحصيل`);
         if (linkedReturns.length) parts.push(`${linkedReturns.length} مرتجع ساري`);
+        // M-020: جملة الحل من parts نفسها — كانت بتذكر المرتجع دايمًا
+        // حتى لو المانع تحصيل بس ومفيش مرتجع أصلًا.
+        const fixes: string[] = [];
+        if (linkedCollections.length) fixes.push('احذف التحصيلات');
+        if (linkedReturns.length) fixes.push('عدّل/الغِ المرتجع الساري');
         appAlert('لا يمكن نقل الفاتورة لعميل آخر: عليها ' + parts.join(' و') +
-          ' مرتبط بالعميل الحالي. احذف التحصيلات أو عدّل المرتجع الساري أولاً. (المرتجع الملغي مايمنعش.)');
+          ' مرتبط بالعميل الحالي. ' + fixes.join(' أو ') + ' أولاً. (المرتجع الملغي مايمنعش.)');
         return false;
       }
     }
@@ -2342,7 +2408,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
 
-    if (!appConfirm('⚠️ حذف الفاتورة\n\nسيتم إعادة كميات الأصناف وتكلفتها إلى المخزون وحذف الفاتورة.\nهل أنت متأكد؟')) return false;
+    // M-003: وحدة مجهولة التكلفة بترجع مجهولة — تتقال صراحة قبل الحذف،
+    // ومش بتتقدم كمعروفة ولا بسعر اليوم.
+    const unknownRestoreQty = (invoice.items || []).reduce((s: number, it: any) =>
+      s + itemCostDetail(it, dataRef.current.products || []).unknownQty, 0);
+    if (!appConfirm('⚠️ حذف الفاتورة\n\nسيتم إعادة كميات الأصناف وتكلفتها إلى المخزون وحذف الفاتورة.'
+      + (unknownRestoreQty > 0.00001
+        ? `\nتنبيه: ${Math.round(unknownRestoreQty * 100) / 100} وحدة تكلفتها غير معروفة — هترجع للمخزون بتكلفة غير معروفة (مش صفر معروف)، والربح عليها يفضل «غير معروف» لحد تصحيح موثّق.`
+        : '')
+      + '\nهل أنت متأكد؟')) return false;
 
     let products = [...dataRef.current.products];
     const movements = [...dataRef.current.stockMovements];
@@ -2391,9 +2465,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // حركات الفاتورة الأصلية تبقى في الدفتر، ونضيف قيوداً عكسية بمرجع مختلف
     // (تاريخ محفوظ — E66). اللي اتصلّح في E104 هو **التقرير**: بيشيل الزوج
     // الملغي من العدّ، فعدد الحركات يطابق المخزون والمبيعات.
+    // B1/M-028: المرتجع الملغي بيفضل في السجل (قرار المالك) لكن بعلم
+    // invoiceDeleted — كان بيبقى مربوطاً بفاتورة غائبة فتصدير المحل
+    // نفسه يترفض عند الاسترجاع.
+    const returnsAfterDelete = (dataRef.current.returns || []).map((r: any) =>
+      r.invoiceId === id && r.cancelledAt ? { ...r, invoiceDeleted: true } : r);
     const savedInvoiceDelete = persist({
       ...data,
       invoices: dataRef.current.invoices.filter(i => i.id !== id),
+      returns: returnsAfterDelete,
       products,
       stockMovements: movements,
       inventoryLayers: layers.filter(l => l.quantity > 0.00001)
@@ -2744,8 +2824,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
         if (cap.requestedValue > cap.maxValue + 0.005) {
           appAlert(
-            `مرتجع بدون فاتورة: قيمة "${cap.name}" في المرتجع ${cap.requestedValue.toFixed(2)} ج.م، `
-            + `وأقصى قيمة تاريخية صافية للكمية دي (بعد خصم فواتيرها، مجموع سطور الصنف) ${cap.maxValue.toFixed(2)} ج.م. `
+            `مرتجع بدون فاتورة: قيمة "${cap.name}" في المرتجع ${cap.requestedValue.toFixed(2)} ${getDisplayCurrency()}، `
+            + `وأقصى قيمة تاريخية صافية للكمية دي (بعد خصم فواتيرها، مجموع سطور الصنف) ${cap.maxValue.toFixed(2)} ${getDisplayCurrency()}. `
             + `السقف سعر الصنف التاريخي نفسه مش سعر اليوم ولا إجمالي مشترياته — الطلب ده محتاج موافقة صاحب المحل.`
           );
           return false;
@@ -2758,7 +2838,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (value > remainingValue + 0.005) {
         appAlert(
           `مرتجع بدون فاتورة بقيمة ${value.toFixed(2)}، ` +
-          `وقيمة مشتريات العميل "${r.customerName}" الصافية المتاحة ${remainingValue.toFixed(2)} ج.م. ` +
+          `وقيمة مشتريات العميل "${r.customerName}" الصافية المتاحة ${remainingValue.toFixed(2)} ${getDisplayCurrency()}. ` +
           `الطلب ده محتاج موافقة صاحب المحل.`
         );
         return false;
@@ -2779,7 +2859,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const noHistory = (r.items || []).filter(it =>
         !custInv.some((inv: any) => (inv.items || []).some((ii: any) => ii.productId === it.productId))
       ).map(it => it.productName);
-      const msg = `مرتجع بدون فاتورة: ${qtyTotal} وحدة بقيمة ${value.toFixed(2)} ج.م` +
+      const msg = `مرتجع بدون فاتورة: ${qtyTotal} وحدة بقيمة ${value.toFixed(2)} ${getDisplayCurrency()}` +
         (cash > 0 ? ` — واسترداد نقدي ${cash.toFixed(2)}.` : '.') +
         `\nالمخزون هيزيد ${qtyTotal}، ورصيد العميل هينزل ${value.toFixed(2)}.` +
         (noHistory.length ? `\nالعميل ده مالوش مشتريات مسجّلة من: ${noHistory.join('، ')}.` : '') +
@@ -2975,9 +3055,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (ret as any).restoredLayerQtyByProduct = restored;
     }
     if (!confirmTrimUnknown(returnTrimNotes)) return false;
+    // M-022: المرتجع بيحرّك الدفعة الزيادة/المتبقي على فاتورته في نفس
+    // الحفظة — كان overpaidGap المخزن يفضل قديم والشاشات ما توريهوش.
+    const returnsAfterAdd = [...dataRef.current.returns, ret];
+    const invoicesAfterReturn = ret.invoiceId
+      ? syncInvoicesAfterCollections(dataRef.current.collections || [],
+          new Set([String(ret.invoiceId)]), returnsAfterAdd as any[])
+      : dataRef.current.invoices;
     const savedReturn = persist({
       ...data,
-      returns: [...dataRef.current.returns, ret],
+      returns: returnsAfterAdd,
+      invoices: invoicesAfterReturn,
       products,
       stockMovements: movements,
       inventoryLayers: layers
@@ -2987,6 +3075,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!savedReturn) return false;
     if (options?.requestId) usedReturnRequestIds.add(options.requestId);
     if (pricingNote) appAlert(pricingNote);
+    // M-003: مرتجع وحداته مجهولة التكلفة — تنبيه صريح، والطبقة رجعت
+    // مجهولة مش بسعر اليوم.
+    {
+      const unknownQty = (pricedItems || []).reduce((s: number, it: any) =>
+        s + itemCostDetail(it, dataRef.current.products || []).unknownQty, 0);
+      if (unknownQty > 0.00001) {
+        appAlert(`تنبيه: ${Math.round(unknownQty * 100) / 100} وحدة من المرتجع تكلفتها غير معروفة — رجعت للمخزون بتكلفة غير معروفة، وقيمة المخزون والربح عليها «غير معروف» لحد تصحيح موثّق من الإعدادات.`);
+      }
+    }
     // A-21: سطر تدقيق بمبلغ المرتجع والطرف والاتجاه (كان ناقص خالص)
     addAudit('create', 'return', ret.id, ret.customerName, { amount: Number(ret.total) || 0, party: ret.customerName, direction: 'out', effectDate: ret.date });
     return true;
@@ -3032,11 +3129,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const prev = needed.get(item.productId);
         needed.set(item.productId, { qty: (prev?.qty || 0) + q, name: prev?.name || item.productName });
       }
+      const recordedRestored = (ret as any).restoredLayerQtyByProduct as Record<string, number> | undefined;
       for (const [productId, need] of needed) {
         const product = dataRef.current.products.find(p => p.id === productId);
         const available = product?.currentStock ?? 0;
-        if (available < need.qty - 0.00001) {
-          appAlert(`لا يمكن إلغاء المرتجع: المخزون الحالي للصنف "${need.name}" هو ${available} أقل من المطلوب ${need.qty} (مجموع سطور المرتجع).`);
+        // E998: مرتجع من بيع فوق المخزون اتقصّت طبقته شبحيًا (المسجل أقل
+        // من الكمية، ممكن صفر) — إلغاؤه بيرجّع الحالة السالبة زي ما كانت
+        // بالضبط، فالمطلوب على الرف هو اللي اترجّع فعلاً بس. بالفحص القديم
+        // (الكمية كلها) المرتجع الغلط ما يتلغيش ولا الفاتورة تتمسح: فخ.
+        const effectiveNeed = recordedRestored
+          ? Math.min(need.qty, Number(recordedRestored[productId]) || 0)
+          : need.qty;
+        if (effectiveNeed > 0.00001 && available < effectiveNeed - 0.00001) {
+          appAlert(`لا يمكن إلغاء المرتجع: المخزون الحالي للصنف "${need.name}" هو ${available} أقل من المطلوب ${effectiveNeed} (مجموع سطور المرتجع).`);
           return false;
         }
       }
@@ -3121,9 +3226,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
     }
 
-    const cancelWrite = persist({
-      ...dataRef.current,
-      returns: dataRef.current.returns.map(r => (
+    const returnsAfterCancel = dataRef.current.returns.map(r => (
         r.id === id
           ? {
               ...r,
@@ -3132,7 +3235,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ...(cashRefund > 0 && opts?.cashReturned === false ? { cashRefundOutstanding: cashRefund } : {})
             }
           : r
-      )),
+      ));
+    const cancelWrite = persist({
+      ...dataRef.current,
+      returns: returnsAfterCancel,
+      // M-022: إلغاء المرتجع بيرجّع الدفعة الزيادة/المتبقي لحالهم
+      invoices: ret.invoiceId
+        ? syncInvoicesAfterCollections(dataRef.current.collections || [],
+            new Set([String(ret.invoiceId)]), returnsAfterCancel as any[])
+        : dataRef.current.invoices,
       products,
       stockMovements: movements,
       inventoryLayers: layers.filter(l => l.quantity > 0.00001)
@@ -3285,8 +3396,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       (s as any).costUnknownQty = unknownCostQty;
       (s as any).paymentAboveKnownTotal = paidAmount > totalValue + 0.00001;
     } else if (totalValue > 0.00001 && paidAmount > totalValue + 0.00001) {
-      appAlert(`المبلغ المسدد (${paidAmount}) أكبر من إجمالي الاستلام (${totalValue}). صحّح المبلغ.`);
-      return false;
+      // M-005 (قرار المالك ١٨ ديسمبر ٢٠٢٦): قبول موثّق في الإضافة والتعديل
+      // معًا — الفرق رصيد دائن للمورد/المندوب، لا رفض ولا قص صامت.
+      const gap = Math.round((paidAmount - totalValue) * 100) / 100;
+      if (!appConfirm(`المبلغ المسدد (${paidAmount}) أكبر من إجمالي الاستلام (${totalValue}).\nالفرق ${gap} هيتسجّل دفعة زيادة رصيد دائن للمورد. هل تريد المتابعة؟`)) return false;
+      (s as any).overpaidGap = gap;
+      (s as any).overpaidNote = `المدفوع ${paidAmount} أكبر من إجمالي الاستلام (${totalValue}) — الفرق ${gap} مسجَّل كدفعة زيادة رصيد دائن للمورد، ما اقصّش.`;
     }
     if (paidAmount < -0.00001) {
       appAlert('المبلغ المسدد ما ينفعش يكون بالسالب.');
@@ -3387,6 +3502,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       payments
     });
     if (!savedReceipt) return false;
+    if (Number((receipt as any).overpaidGap) > 0.005) {
+      addAudit('create', 'stockReceipt', receipt.id, `فرق دفع زيادة ${(receipt as any).overpaidGap} — رصيد دائن للمورد، ما اقصّش بصامت`);
+    }
     addAudit('create', 'stockReceipt', receipt.id, s.representativeName, { amount: totalValue, party: s.representativeName, direction: 'in', effectDate: receipt.date });
     // AGP-115: لو الظبط شال طبقات بتكلفة غير معروفة، القيمة المعروضة نزلت —
     // المستخدم لازم يعرف بالكلام، مش يكتشفها في التقرير بعد أسبوع.
@@ -3510,7 +3628,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const deleteStockReceipt = (id: string, options?: { silent?: boolean }): boolean => {
     const receipt = (dataRef.current.stockReceipts || []).find(r => r.id === id);
     if (!receipt) return false;
-    if (!options?.silent && !appConfirm('⚠️ حذف استلام بضاعة\n\nسيتم خصم الكميات من المخزون وتعديل رصيد المندوب.\nهل أنت متأكد؟')) return false;
+    // M-019: فحص الاستهلاك/المخزون قبل التأكيد — كان التأكيد يظهر الأول
+    // («سيتم خصم الكميات») وبعده العملية تتمنع.
 
     // B4/U-025: الاستهلاك مجمّع لكل صنف (سطرا 6+6 ومتبقٍّ 10 ⇒ مستهلك 2)،
     // وكامل الاستهلاك بلا طبقات يُكتشف بالشرائح/تفسير الرصيد — لا يُخصم من
@@ -3542,6 +3661,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    if (!options?.silent && !appConfirm('⚠️ حذف استلام بضاعة\n\nسيتم خصم الكميات من المخزون وتعديل رصيد المندوب.\nهل أنت متأكد؟')) return false;
+
     let products = [...dataRef.current.products];
     // NEW-01: الحركات الأصلية بتفضل في الدفتر (أثر الاستلام مايتشالش)، والخصم
     // بيتسجّل قيد عكسي بمرجع «-REV» — نفس قاعدة حذف الفاتورة.
@@ -3568,17 +3689,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
     }
 
-    // إزالة الدفعة المرتبطة بالاستلام بمعرّفه فقط.
-    // المطابقة القديمة كانت بجزء من نص الملاحظة، فكانت بتمسح أي دفعة تانية
-    // ملاحظتها تحتوي نفس الحروف (E29). للبيانات القديمة: مطابقة النص الكامل.
-    if (receipt.paidAmount && receipt.paidAmount > 0) {
-      // المقارنة بالنص المطبَّع: مسافة زايدة أو مسافتين كانت بتخلّي الدفعة
-      // القديمة تفضل معلّقة على استلام اتحذف (E29)
-      const legacyNote = normalizeNote(legacyPaymentNote(receipt.id));
-      payments = payments.filter(p => !(p.receiptId === receipt.id
-        || (!p.receiptId && p.representativeId === receipt.representativeId
-            && normalizeNote(p.notes) === legacyNote)));
-    }
+    // B1/M-030: الدفعات المرتبطة بتتمسح **دايماً** — كانت بس لو
+    // paidAmount>0، فدفعة مربوطة من ملف متناقض (paidAmount=0) تفضل
+    // معلّقة وتمنع استرجاع النسخة. المطابقة بالمعرّف، وللقديم بالنص الكامل.
+    const legacyNote = normalizeNote(legacyPaymentNote(receipt.id));
+    const linkedPayments = payments.filter(p => p.receiptId === receipt.id
+      || (!p.receiptId && p.representativeId === receipt.representativeId
+          && normalizeNote(p.notes) === legacyNote));
+    const linkedPaymentsTotal = linkedPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    payments = payments.filter(p => !linkedPayments.includes(p));
+    // B1/M-031: مرتجع مندوب مربوط بالاستلام ده بيفضل في السجل ورصيد
+    // المندوب زي ما هو، بس الربط بيتمسح — كان بيبقى يتيماً يمنع الاسترجاع.
+    const repReturnsAfterDelete = (dataRef.current.representativeReturns || []).map((r: any) =>
+      (r.receiptId === receipt.id || r.stockReceiptId === receipt.id)
+        ? { ...r, receiptId: undefined, stockReceiptId: undefined }
+        : r);
 
     // B4/U-025: آخر سعر شراء يرجع لآخر استلام معروف باقٍ (أو صفر إن لم يبقَ)
     {
@@ -3592,6 +3717,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const savedReceiptDelete = persist({
       ...data,
       stockReceipts: dataRef.current.stockReceipts.filter(r => r.id !== id),
+      representativeReturns: repReturnsAfterDelete,
       products,
       stockMovements: movements,
       inventoryLayers: layers,
@@ -3599,7 +3725,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     // U-020: حذف استلام فشل حفظه كان بيعلن نجاح وبيكتب تدقيق حذف
     if (!savedReceiptDelete) return false;
-    addAudit('delete', 'stockReceipt', id, receipt.representativeName);
+    addAudit('delete', 'stockReceipt', id,
+      receipt.representativeName + (linkedPayments.length
+        ? ` — اتمسحت ${linkedPayments.length} دفعة مرتبطة بمبلغ ${linkedPaymentsTotal}` : ''),
+      linkedPaymentsTotal > 0
+        ? { amount: linkedPaymentsTotal, party: receipt.representativeName, direction: 'out' as const, effectDate: receipt.date }
+        : undefined);
     return true;
   };
 
@@ -3746,7 +3877,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (Number(item.unitCost) > 0) { prev.knownQty += item.quantity; prev.knownValue += item.quantity * item.unitCost; }
       newByProduct.set(item.productId, prev);
     }
-    const rebuiltLayers = layers.filter(l => l.receiptId !== old.id);
+    let rebuiltLayers = layers.filter(l => l.receiptId !== old.id);
     // سطر لكل بند بتكلفته وتاريخ الاستلام المعدَّل، والمستهلك الإجمالي
     // يتوزع على السطور بترتيبها؛ طبقات مرتجع العميل (origin) تتسعّر لاحقًا.
     const consumedLeftByProduct = new Map(grossConsumedByProduct);
@@ -4044,6 +4175,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!confirmTrimUnknown(trimNotes)) return false;
     }
 
+    // M-008: نقل تاريخ الاستلام يعيد FIFO زمنيًا على أصنافه (شرائح البيوع
+    // والمرتجعات وطبقات الرف من إعادة بناء واحدة بثوابت). لو الصنف غير
+    // مؤهل (تسويات/قديم بلا شرائح/كميات لا تتجمع) والنقل بيعدّي بيعًا
+    // مستهلكًا، النقل بيتمنع برسالة بدل توزيع كاذب.
+    let fifoReplayNote = '';
+    if (String(s.date) !== String(old.date || '')) {
+      const productIds = [...new Set([...old.items.map((i: any) => i.productId),
+        ...itemsWithCost.map(i => i.productId)])];
+      const candidate: any = {
+        ...dataRef.current,
+        stockReceipts: dataRef.current.stockReceipts.map(r => r.id === id ? newReceipt : r),
+        invoices: invoicesNext, returns: returnsNext,
+        representativeReturns: repReturnsNext, inventoryLayers: rebuiltLayers, products
+      };
+      const replay = replayFifoForProducts(candidate, productIds,
+        new Map(Object.entries(stockMap).map(([k, v]) => [k, Number(v)])));
+      if (replay.ok) {
+        invoicesNext = replay.invoices as any;
+        returnsNext = replay.returns as any;
+        repReturnsNext = replay.representativeReturns as any;
+        rebuiltLayers = replay.inventoryLayers as any;
+        fifoReplayNote = ' — اتعاد ترتيب تكلفة FIFO على التاريخ الجديد';
+      } else {
+        const lo = String(old.date || '') < String(s.date) ? String(old.date || '') : String(s.date);
+        const hi = String(old.date || '') < String(s.date) ? String(s.date) : String(old.date || '');
+        const crossesSale = (dataRef.current.invoices || []).some((inv: any) =>
+          String(inv.date || '') >= lo && String(inv.date || '') <= hi
+          && (inv.items || []).some((it: any) => productIds.includes(it.productId)
+            && (it.costSlices || []).some((sl: any) => sl.receiptId === old.id)));
+        const crossesAnySale = (dataRef.current.invoices || []).some((inv: any) =>
+          String(inv.date || '') > lo && String(inv.date || '') < hi
+          && (inv.items || []).some((it: any) => productIds.includes(it.productId)));
+        if (crossesSale || crossesAnySale) {
+          appAlert(
+            `مينفعش تنقل تاريخ الاستلام من ${old.date} إلى ${s.date}: النقل بيعدّي بيعًا مسجلًا، `
+            + `وإعادة ترتيب تكلفة FIFO مش آمنة هنا (${replay.reason || 'بيانات لا تتجمع'}). `
+            + 'التاريخ والكميات والتكلفة زي ما هي — صحّح البيع/التسوية الأول أو سيب التاريخ.');
+          return false;
+        }
+        fifoReplayNote = ` — إعادة FIFO ما اتعملتش (${replay.reason || ''}) والنقل لا يعبر بيعًا`;
+      }
+    }
+    let overpaidAuditGap = 0;
     const updateWrite = persist({
       ...data,
       stockReceipts: dataRef.current.stockReceipts.map(r => r.id === id ? newReceipt : r),
@@ -4075,7 +4249,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (overpaidGap <= 0.005) delete (newReceipt as any).overpaidNote;
         if (overpaidGap > 0.005) {
           (newReceipt as any).overpaidNote = `المدفوع ${rawNewPaid} أكبر من إجمالي الاستلام بعد التعديل (${totalValue}) — الفرق ${overpaidGap} مسجَّل كدفعة زيادة، ما اقصّش.`;
-          addAudit('update', 'stockReceipt', id, `فرق دفع زيادة ${overpaidGap} — ما اقصّش بصامت`);
+          // التدقيق بعد نجاح الحفظ — جوّه persist كان بيضيع تحت الكتابة
+          overpaidAuditGap = overpaidGap;
         }
         // R38 (قرار المالك ١٤ ديسمبر): صف الدفعة = **الكاش الفعلي اللي المندوب دفعه،
         // دايماً، بلا قص في أي فرع**. القص (كان بيحصل لما الاستلام مدفوع بالكامل
@@ -4121,14 +4296,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
     // AGP-126: نتيجة persist كانت بتتجاهل ⇒ «تم» كاذبة. النتيجة بترجع.
     if (updateWrite === false) return false;
-    addAudit('update', 'stockReceipt', id, s.representativeName + ' | طبقات التكلفة اتظبطت على الكمية الجديدة');
+    if (overpaidAuditGap > 0.005) {
+      addAudit('update', 'stockReceipt', id, `فرق دفع زيادة ${overpaidAuditGap} — ما اقصّش بصامت`);
+    }
+    addAudit('update', 'stockReceipt', id, s.representativeName + ' | طبقات التكلفة اتظبطت على الكمية الجديدة' + fifoReplayNote);
     return true;
   };
 
   /* ---------------------------------------------------------------- */
   /* بضاعة أول المدة                                                    */
-  /* مستند منفصل: بيدخل الكمية كطبقة تكلفة زي أي استلام، لكنه مش فاتورة  */
-  /* شراء — مفيش مورد مدين ولا رصيد مندوب بيتحرك.                       */
+  /* مستند منفصل: بيدخل الكمية كطبقة تكلفة زي أي استلام، ومش بيتسجّل    */
+  /* كاستلام فمفيش عدّ مزدوج. لكن قرار المالك ١٨ ديسمبر ٢٠٢٦ (F-09):    */
+  /* السطر تحت مندوب شركة = دين على المحل للمندوب/الشركة في رصيده       */
+  /* وكشفه (repBalance مشتق من المستند المعتمد)، والدفعات تقلّله.       */
   /* ---------------------------------------------------------------- */
 
   const openingDocs = (base: AppData): OpeningStockDoc[] => (base.openingStockDocs || []);
@@ -4470,6 +4650,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       seen.add(row.productId);
       const nq = Number(row.newQty);
       if (!Number.isFinite(nq) || nq < 0) errors.push(`«${product.name}»: الرصيد الجديد لازم يكون رقم صفر أو أكبر`);
+      // M-021: تكلفة زيادة بلا زيادة كانت بتتسجل وتختفي بلا أثر و«تم».
+      // الرفض صريح والتوجيه لتصحيح التكلفة المجهولة الموثّق بالمصدر.
+      if (Number.isFinite(nq) && Math.abs(nq - (Number(product.currentStock) || 0)) < 0.00001
+        && row.unitCost != null && Number(row.unitCost) > 0) {
+        errors.push(`«${product.name}»: الكمية ما اتغيرتش (${nq}) فتكلفة الزيادة (${row.unitCost}) مالهاش أثر ومش هتتسجل. لو قصدك تصلّح تكلفة مجهولة، صحّحها من «تصحيح التكلفة المجهولة» في الإعدادات بمصدر موثّق.`);
+      }
       if (row.unitCost != null && (!Number.isFinite(Number(row.unitCost)) || Number(row.unitCost) < 0)) {
         errors.push(`«${product.name}»: التكلفة لا تكون سالبة`);
       }
@@ -4719,6 +4905,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // R31 (A-06): مرتجع مندوب بتاريخ فاسد مايتحفظش
     const repReturnDate = requireDate(r.date, 'مرتجع المندوب');
     if (!repReturnDate) return false;
+    // B1/M-031: ربط باستلام غير موجود مرفوض من الباب — كان بيدخل من
+    // نداء API ويبقى يتيماً يمنع استرجاع النسخة بعد حذف الاستلام.
+    {
+      const receiptRef = (r as any).receiptId ?? (r as any).stockReceiptId;
+      if (receiptRef && !(dataRef.current.stockReceipts || []).some((x: any) => x.id === receiptRef)) {
+        appAlert('مرتجع المندوب مربوط باستلام مش موجود — شيل الربط أو اختار استلامًا صحيحًا.');
+        return false;
+      }
+    }
     // B5/U-036: مرتجع لمندوب موقوف أو بصنف موقوف مرفوض في المتجر
     {
       const rrRep = (dataRef.current.representatives || []).find((x: any) => x.id === r.representativeId);
@@ -4784,6 +4979,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           receivedByProduct.set(it.productId, (receivedByProduct.get(it.productId) || 0) + (Number(it.quantity) || 0));
         }
       }
+      // F-09: بضاعة أول المدة المعتمدة تحت المندوب بضاعة جاية منه ودين على
+      // المحل له، فترجيعها له لازم يعدّي السقف ويقلّل الدين — السقف كان
+      // بيعدّ الاستلامات بس فدين أول المدة ما كانش بيتصفّى إلا كاش.
+      for (const row of repOpeningRows(dataRef.current, repRef)) {
+        for (const line of row.lines) {
+          receivedByProduct.set(line.productId, (receivedByProduct.get(line.productId) || 0) + (Number(line.quantity) || 0));
+        }
+      }
       const returnedByProduct = new Map<string, number>();
       for (const prev of (dataRef.current.representativeReturns || []).filter(belongs)) {
         for (const it of (prev as any).items || []) {
@@ -4797,12 +5000,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // B-03 (المراجع): كان فيه استثناء «مندوب مالوش أي استلام مسجَّل ⇒ مفيش سقف»،
       // فأي مرتجع من مندوب ماعندوش استلام كان بيتقبل والمخزون يزيد ببضاعة مالهاش
       // أصل. الاستثناء ده اتشال: مفيش استلام ⇒ مفيش مرتجع.
-      const repHasReceipts = (dataRef.current.stockReceipts || []).some(belongs);
+      const repHasReceipts = (dataRef.current.stockReceipts || []).some(belongs)
+        || repOpeningRows(dataRef.current, repRef).length > 0;
       if (!repHasReceipts) {
         const qtyTotal = [...wanted.values()].reduce((a, b) => a + b, 0);
         if (qtyTotal > 0) {
           appAlert(
-            `المندوب "${r.representativeName || r.representativeId}" مالوش أي استلام مسجَّل — ` +
+            `المندوب "${r.representativeName || r.representativeId}" مالوش أي استلام ولا بضاعة أول مدة مسجَّلة — ` +
             `مينفعش يترجّع منه ${qtyTotal} وحدة. سجّل الاستلام الأول، وبعدها المرتجع.`
           );
           return false;
@@ -4813,7 +5017,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const done = returnedByProduct.get(productId) || 0;
         if (received <= 0) {
           const product = dataRef.current.products.find(p => p.id === productId);
-          appAlert(`مينفعش ترجيع "${product?.name || productId}" من المندوب: مفيش استلام من المندوب ده فيه الصنف دا.`);
+          appAlert(`مينفعش ترجيع "${product?.name || productId}" من المندوب: مفيش استلام ولا بضاعة أول مدة من المندوب ده فيها الصنف دا.`);
           return false;
         }
         if (qty > received - done + 0.00001) {
@@ -5052,7 +5256,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // أي مفتاح في `keep` مش موجود في الـstate (نادراً) لسه بيتحط
     for (const [k, v] of Object.entries(keep)) if (!(k in empty)) empty[k] = v;
     // أقسام معروفة لازم تفضل مصفوفات حتى لو الـstate ماكانش فيهاش قيمة
-    for (const key of ['customers','representatives','products','invoices','collections','returns','stockReceipts','openingStockDocs','inventoryLayers','representativeReturns','payments','stockMovements','auditLogs']) {
+    for (const key of ['customers','representatives','products','invoices','collections','returns','stockReceipts','openingStockDocs','inventoryLayers','representativeReturns','payments','stockMovements','auditLogs','expenses']) {
       if (!Array.isArray(empty[key])) empty[key] = [];
     }
     // U-007: الحالة الفارغة كانت بتحمل ختم الحالة القديمة (integrityHash/
@@ -5078,6 +5282,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       appAlert('قاعدة البيانات اتفضّت، لكن حفظ الحالة الفارغة على الجهاز فشل (مساحة ممتلئة أو تخزين مقفول). ما تعتمدش على الشاشة دلوقتي: أعد تشغيل البرنامج، ولو البيانات رجعت ظاهرة كلّم الدعم — نسخة ما قبل المسح محفوظة على الجهاز.');
       return false;
     }
+    // B1/M-035: أرشيف التدقيق وفئات المصروفات المخصصة بيانات محل كمان —
+    // ما يفضلوش بعد «حذف جميع البيانات» (الترخيص/الإعدادات محفوظة بقرار قائم)
+    try { localStorage.removeItem('agri-plus-audit-archive'); } catch { /* ignore */ }
+    try { localStorage.removeItem('agri-expense-custom-categories'); } catch { /* ignore */ }
     appAlert('تم حذف جميع البيانات');
     return true;
   };
@@ -5092,21 +5300,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   /** تفعيل قوي عبر Electron (HMAC) أو عبر الهاتف (نفس الخوارزمية بالضبط) — يُفضّل استدعاؤه من الإعدادات */
-  const activateLicenseSecure = async (code: string, machineId: string): Promise<{ ok: boolean; message: string }> => {
+  const activateLicenseSecure = async (code: string, machineId: string, opts?: { transferAlreadyConfirmed?: boolean }): Promise<{ ok: boolean; message: string }> => {
     if (typeof window !== 'undefined' && (window as any).electronAPI?.licenseValidate) {
       const result = await (window as any).electronAPI.licenseValidate(code);
       if (result.valid) {
-        persist({
-          ...data,
+        // B1/M-043: النجاح ما يتعلنش قبل تأكيد الحفظ
+        const savedActivation = persist({
+          ...dataRef.current,
           license: {
             activated: true,
             type: (result.type === 'yearly' ? 'yearly' : 'permanent') as 'permanent' | 'yearly',
             machineId: result.identity || machineId,
             activatedAt: new Date().toISOString(),
             expiresAt: result.expiresAt,
-            licenseCode: code.trim()
+            licenseCode: code.trim(),
+            pendingLicenseCode: undefined
           }
         });
+        if (!savedActivation) {
+          return { ok: false, message: 'الكود صالح لكن التفعيل ما اتحفظش على الجهاز — فضّي مساحة وجرّب تاني.' };
+        }
         setLicenseValid(true);
         return { ok: true, message: result.message };
       }
@@ -5132,18 +5345,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, message: 'الترخيص ده اتنقل من الجهاز ده برمز نقل موقّع واتعطّل هنا. لو النقلة ما تمتش، استعمل نفس رمز النقل مع الكود من قسم «نقل الترخيص» عشان يرجع، أو كلّم البائع.' };
       }
       const storedIdentity = await hasStoredMobileIdentity();
-      // E-02: النقل محتاج موافقة صريحة، ومحدود بعدد نقلات، وكل نقلة في سجل التدقيق
-      const previousTransfers = (data.auditLogs || []).filter(a => a.action === 'license_adopt').length;
-      // U-014: كود مخصص لهوية الجهاز الحالي = تفعيل مطابق مش نقلة، فعدّاد
-      // التدقيق ما يحجبوش قبل فحص التوقيع (الفحص الحقيقي تحت هو الحكم)
+      // B3/M-059: بوابة النقل بتقرا عدّاد النقلات المستقل نفسه اللي
+      // بيحاكم عليه المتحقق — مش سجل التدقيق القابل للمسح/الاستعادة،
+      // فمفيش رسائل متضاربة (بوابة تسمح ومتحقق يرفض أو العكس).
+      const previousTransfers = await licenseTransfersUsed(code).catch(() => 0);
+      const codeIdentity = peekLicenseMachineId(code);
+      const sameDeviceIdentity = !!machineId && codeIdentity === machineId;
+      // B3/M-053: أي تبنّي لهوية تانية — حتى على جهاز جديد بلا هوية
+      // محفوظة — محتاج تأكيد صريح، مفيش تبنّي صامت. (بلا خادم الحد
+      // الكلي لعدد الأجهزة مش ممكن؛ ده أقصى قفل بلا كسر استرجاع فاقد
+      // جهازه. قرار المالك ١٨ ديسمبر ٢٠٢٦: مقبول كسياسة بيع حاليًا بلا خادم.)
       const transferGate = checkLicenseTransfer({
         hasStoredIdentity: storedIdentity, previousTransfers,
-        sameDeviceIdentity: !!machineId && peekLicenseMachineId(code) === machineId
+        sameDeviceIdentity,
+        adoptionToOtherIdentity: !sameDeviceIdentity && !!codeIdentity,
+        confirmed: opts?.transferAlreadyConfirmed === true
       });
       if (!transferGate.ok && !transferGate.needsConfirm) {
         return { ok: false, message: transferGate.message || 'الترخيص ده اتنقل الحد الأقصى من المرات' };
       }
-      const allowAdopt = !storedIdentity || appConfirm(transferGate.message || 'تنقل الترخيص للجهاز ده؟');
+      const allowAdopt = sameDeviceIdentity
+        || !codeIdentity // كود بصيغة غلط: المتحقق هيرفضه، مفيش تأكيد نقل على الفاضي
+        || opts?.transferAlreadyConfirmed === true
+        || appConfirm(transferGate.message || 'تنقل الترخيص للجهاز ده؟');
+      if (!allowAdopt) {
+        return { ok: false, message: 'اتلغى نقل الترخيص — ما اتفعّلش حاجة على الجهاز ده.' };
+      }
       const result = await verifyMobileLicenseCode(code, machineId, { adoptMachineId: allowAdopt });
       if (result.valid) {
         const adoptedId = result.adoptedMachineId || machineId;
@@ -5152,17 +5379,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           addAudit('license_adopt', 'license', result.adoptedMachineId,
             'نقل الترخيص لهوية الجهاز المحفوظ بعد موافقة المستخدم (الهوية القديمة على الجهاز كانت مختلفة)');
         }
-        persist({
-          ...data,
+        // B1/M-043: نتيجة persist وتأكيد كتابة قاعدة الهاتف قبل إعلان
+        // النجاح — كان «تم التفعيل» يتقال والحفظ فاشل فيقفل عند إعادة الفتح.
+        const savedActivation = persist({
+          ...dataRef.current,
           license: {
             activated: true,
             type: (result.type === 'yearly' ? 'yearly' : 'permanent') as 'permanent' | 'yearly',
             machineId: adoptedId,
             activatedAt: new Date().toISOString(),
             expiresAt: result.expiresAt,
-            licenseCode: code.trim()
+            licenseCode: code.trim(),
+            pendingLicenseCode: undefined
           }
         });
+        if (!savedActivation || !(await awaitPendingPhoneWrite())) {
+          setLicenseValid(isLicenseValid());
+          return { ok: false, message: 'الكود صالح لكن التفعيل ما اتأكدش حفظه على الجهاز — فضّي مساحة وجرّب تاني.' };
+        }
         setLicenseValid(true);
         return { ok: true, message: result.message };
       }
@@ -5229,7 +5463,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const redeemLicenseTransfer = async (token: string, code: string, machineId: string): Promise<{ ok: boolean; message: string }> => {
     const redeemed = await redeemLicenseTransferToken({ token, code });
     if (!redeemed.ok) return { ok: false, message: redeemed.message };
-    const activated = await activateLicenseSecure(code, machineId);
+    const activated = await activateLicenseSecure(code, machineId, { transferAlreadyConfirmed: true });
     if (!activated.ok) {
       return { ok: false, message: redeemed.message + ' لكن التفعيل بالكود فشل: ' + activated.message + ' الرمز اتستهلك على الجهاز ده — لو السبب مؤقت كلّم البائع.' };
     }
@@ -5334,7 +5568,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // فعلاً) كانت التانية بتتبلع من غير أي كلمة، فالمستخدم يفتكرها اتسجلت.
         // دلوقتي بيقول صريح إن التانية ما اتسجلتش وإزاي يسجّلها لو كان قاصد.
         appAlert('العملية دي اتسجلت مرة واحدة بالفعل من ثانية — التانية ما اتسجلتش عشان مايتكررش نفس القيد. لو قاصد تسجلها تاني، استنى لحظة واضغط تاني.');
-        return prev.result;
+        // M-006: حالة مميزة — مش نجاح الأولى. الشاشة تفضل مفتوحة
+        // بمدخلاتها، وبلا رسالة فشل تانية فوق تنبيه الحجب.
+        if (prev.result && typeof prev.result === 'object') {
+          return { ok: false, duplicate: true, message: '' };
+        }
+        return DUPLICATE_WRITE;
       }
       const result = fn(...args);
       // B5/U-086: الرفض/الإلغاء مش كتابة — كان أي نتيجة ليست false (ومنها

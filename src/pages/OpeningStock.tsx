@@ -166,6 +166,18 @@ export default function OpeningStock() {
   const [stocktakeRows, setStocktakeRows] = useState<Record<string, string>>({});
   const [showExtra, setShowExtra] = useState(false);
   const [extraLines, setExtraLines] = useState<OpeningStockLine[]>([]);
+  // M-082: قفل تصدير CSV ضد الدوسة المزدوجة لحد ما الحفظ/المشاركة يخلصوا
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const exportingCsvRef = useRef(false);
+  const exportCsv = (filename: string, text: string) => {
+    if (exportingCsvRef.current) return;
+    exportingCsvRef.current = true;
+    setExportingCsv(true);
+    downloadText(filename, text).finally(() => {
+      exportingCsvRef.current = false;
+      setExportingCsv(false);
+    });
+  };
 
   const openDoc = docs.find(d => d.id === openId) || null;
 
@@ -374,7 +386,7 @@ export default function OpeningStock() {
       subtitle: `تاريخ بداية النشاط: ${doc.date} · الحالة: ${STATUS_LABEL[doc.status] || doc.status} · ${openingSummary(doc)}`,
       headers,
       rows,
-      footerNote: 'مستند بضاعة أول المدة — مش فاتورة شراء، ولا يعمل مديونية على أي مورد.'
+      footerNote: 'مستند بضاعة أول المدة — السطر المسجَّل تحت مندوب دين على المحل للمندوب/الشركة حتى يُسدَّد.'
     });
   };
 
@@ -388,7 +400,6 @@ export default function OpeningStock() {
           <h2 className="text-2xl font-bold flex items-center gap-2">
             <ClipboardList className="w-6 h-6 text-secondary" /> بضاعة أول المدة
           </h2>
-          <p className="text-sm text-slate-500">البضاعة اللي على الرف أول ما تبدأ — بتدخل المخزون بتكلفتها، مش فاتورة شراء</p>
         </div>
         <button onClick={startNew} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Plus className="w-4 h-4" /> مستند جديد
@@ -456,9 +467,9 @@ export default function OpeningStock() {
                     <td className="p-4">
                       <div className="flex items-center gap-1">
                         <button onClick={() => selectDoc(doc)} className="px-2 py-1 rounded-lg text-xs bg-slate-100 dark:bg-slate-700">فتح</button>
-                        <button onClick={() => printDoc(doc)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700" title="طباعة"><Printer className="w-4 h-4" /></button>
-                        <button onClick={() => downloadText(`${doc.number}.csv`, openingDocCsv(doc, { hideMoney }))}
-                          className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700" title="تصدير CSV"><Download className="w-4 h-4" /></button>
+                        <button onClick={() => printDoc(doc)} className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700" title="طباعة"><Printer className="w-4 h-4" /></button>
+                        <button onClick={() => exportCsv(`${doc.number}.csv`, openingDocCsv(doc, { hideMoney }))} disabled={exportingCsv}
+                          className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50" title="تصدير CSV"><Download className="w-4 h-4" /></button>
                       </div>
                     </td>
                   </tr>
@@ -520,8 +531,8 @@ export default function OpeningStock() {
                 <button onClick={() => { setGrouped(g => { if (!g) setGroupedUsed(true); return !g; }); }} className="flex items-center gap-1 text-sm px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700">
                   <Layers className="w-4 h-4" /> {grouped ? 'إخفاء التجميع' : 'تجميع حسب المورد والمندوب'}
                 </button>
-                <button onClick={() => downloadText('قالب-بضاعة-أول-المدة.csv', openingCsvTemplate())}
-                  className="flex items-center gap-1 text-sm px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700">
+                <button onClick={() => exportCsv('قالب-بضاعة-أول-المدة.csv', openingCsvTemplate())} disabled={exportingCsv}
+                  className="flex items-center gap-1 text-sm px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 disabled:opacity-50">
                   <Download className="w-4 h-4" /> تحميل القالب
                 </button>
               </div>
@@ -721,8 +732,8 @@ export default function OpeningStock() {
                   <button onClick={() => printDoc(openDoc)} className="flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">
                     <Printer className="w-4 h-4" /> طباعة
                   </button>
-                  <button onClick={() => downloadText(`${openDoc.number}.csv`, openingDocCsv(openDoc, { hideMoney }))}
-                    className="flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">
+                  <button onClick={() => exportCsv(`${openDoc.number}.csv`, openingDocCsv(openDoc, { hideMoney }))} disabled={exportingCsv}
+                    className="flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm disabled:opacity-50">
                     <Download className="w-4 h-4" /> تصدير CSV
                   </button>
                 </div>
@@ -770,10 +781,20 @@ export default function OpeningStock() {
                             value={stocktakeRows[line.productId] || ''}
                             onChange={e => setStocktakeRows(r => ({ ...r, [line.productId]: e.target.value }))}
                             className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-sm" />
-                          <input inputMode="decimal" placeholder="تكلفة الزيادة (اختياري — فاضي = غير معروفة)"
-                            value={stocktakeCosts[line.productId] || ''}
-                            onChange={e => setStocktakeCosts(r => ({ ...r, [line.productId]: e.target.value }))}
-                            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-sm" />
+                          {(() => {
+                            // M-021: بلا زيادة مفيش تكلفة زيادة — الحقل معطّل
+                            // وتصحيح المجهول من الإعدادات بمصدر موثّق
+                            const entered = parseDecimalInput(stocktakeRows[line.productId] || '');
+                            const unchanged = Number.isFinite(entered) && product
+                              && Math.abs(entered - (Number(product.currentStock) || 0)) < 0.00001;
+                            return (
+                              <input inputMode="decimal" disabled={!!unchanged}
+                                placeholder={unchanged ? 'الكمية ما اتغيرتش — تصحيح التكلفة من الإعدادات' : 'تكلفة الزيادة (اختياري — فاضي = غير معروفة)'}
+                                value={unchanged ? '' : (stocktakeCosts[line.productId] || '')}
+                                onChange={e => setStocktakeCosts(r => ({ ...r, [line.productId]: e.target.value }))}
+                                className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-sm disabled:opacity-50" />
+                            );
+                          })()}
                         </div>
                       );
                     })}

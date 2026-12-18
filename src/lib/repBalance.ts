@@ -5,15 +5,24 @@
  * نفس الحاجة **زد** فرق الدفع الزيادة (`overpaidGap`) ⇒ القايمة ٠٫٠٠ والكشف −١٤٠
  * لنفس المندوب في نفس اللحظة. أي شاشة تقدر «تنسى» بند = رقمين لعميل واحد.
  *
- * القاعدة (قرار المالك ١٤ ديسمبر): الرصيد = **مستلم − مرتجع − مدفوع**، وخلاص.
- *   received − returns − payments
+ * القاعدة (قرار المالك ١٤ ديسمبر، واتوسّعت ١٨ ديسمبر ٢٠٢٦ F-09):
+ * الرصيد = **أول مدة تحت المندوب + مستلم − مرتجع − مدفوع**.
+ *   openingUnderRep + received − returns − payments
+ * بضاعة أول المدة المسجَّلة تحت مندوب شركة هي بضاعة المحل خدها من الشركة
+ * ولسه ما سدّدهاش ⇒ دين على المحل للمندوب/الشركة، مش مجرد مخزون. كان
+ * الرصيد بيحسب الاستلامات بس، فأول مدة ٢٠×١٥=٣٠٠ تحت المندوب + استلام
+ * ١٠٠٠ − دفعة ٥٠٠ كان بيطلع ٥٠٠ بدل ٨٠٠ (مقيس). المعتمد بس بيتحسب
+ * (المسودة لسه ما دخلتش، والملغي خرج)، والدفعة الإضافية (extra_lot)
+ * بضاعة جديدة من المندوب فبتزود الدين، أما تسوية الجرد فتصحيح عدّ
+ * مخزون مش شراء ولا ردّ بضاعة فما تلمسش الدين. السطر بلا مندوب ما
+ * يعملش دين لحد، والمستند ما بيتسجّلش كاستلام فمفيش عدّ مزدوج.
  * `overpaidGap` = كاش دفعه المندوب **زيادة** بعد تعديل إجمالي الاستلام لتحت.
  * بقى **بيان** على الاستلام وكشف المندوب، **مش بيتخصم** من الرصيد — لأن صف
  * الدفعة بقى بيحمل الكاش الفعلي كامل، فالخصم كان بيحسب الزيادة مرتين
  * (مقاس: استلام ١٠٠ مدفوع ٨٠ ثم تعديل الإجمالي لـ٦٠ ⇒ الرصيد −٤٠ بدل −٢٠).
  */
 import type { AppData } from '../db/storage';
-import { formatCurrency } from './utils';
+import { formatCurrency, formatBalance } from './utils';
 
 
 /**
@@ -113,7 +122,62 @@ export function legacyAssumedUnknownQty(data: any, ret: any): number {
     sum + (legacyRepReturnItemUnknown(data, ret, it)?.unknownQty || 0), 0);
 }
 
-export function repBalance(data: AppData, repId: string): { receivedValue: number; returnedValue: number; paid: number; cashPaid: number; bonusTotal: number; discountTotal: number; overpaid: number; balance: number; unknownCostQty: number; unknownCostDocs: number; returnsUnknownQty: number; returnsUnknownDocs: number; balanceKnown: boolean } {
+/**
+ * F-09 (قرار المالك ١٨ ديسمبر ٢٠٢٦): صفوف بضاعة أول المدة اللي تحت
+ * المندوب ده — مصدر واحد لرقم الرصيد وسطور الكشف، عشان الشاشتين ما
+ * يفترقوش. المعتمد بس؛ السطور الأساسية بتاريخ المستند والدفعات
+ * الإضافية (extra_lot) بتاريخ التسوية. تسوية الجرد (stocktake) برّه:
+ * تصحيح عدّ، مش بضاعة جاية من المندوب ولا راجعة له.
+ */
+export interface RepOpeningRow {
+  docId: string;
+  number: string;
+  date: string;
+  kind: 'base' | 'extra_lot';
+  /** القيمة المعروفة (كمية × تكلفة) — دائن للمندوب يزيد المستحق له */
+  value: number;
+  /** وحدات تكلفتها غير معروفة — الدين الحقيقي أكبر من `value` بمقدار مجهول */
+  unknownQty: number;
+  lines: any[];
+}
+
+export function repOpeningRows(data: any, rep: { id: string; name?: string }): RepOpeningRow[] {
+  const rows: RepOpeningRow[] = [];
+  const build = (doc: any, date: string, kind: RepOpeningRow['kind'], lines: any[]) => {
+    const mine = (lines || []).filter((l: any) => belongsToRep(l, rep, data));
+    if (!mine.length) return;
+    let value = 0;
+    let unknownQty = 0;
+    for (const line of mine) {
+      const qty = Number(line?.quantity) || 0;
+      const cost = Number(line?.unitCost);
+      // نفس قاعدة openingTotals: مجهول صريح أو بلا تكلفة موجبة = غير معروف، مش صفر
+      if (line?.costKnown === false || line?.unitCost == null || !Number.isFinite(cost) || cost <= 0) {
+        unknownQty += qty;
+      } else {
+        value += qty * cost;
+      }
+    }
+    rows.push({
+      docId: String(doc?.id || ''), number: String(doc?.number || ''),
+      date: String(date || doc?.date || ''), kind,
+      value: Math.round(value * 100) / 100,
+      unknownQty: Math.round(unknownQty * 100) / 100,
+      lines: mine
+    });
+  };
+  for (const doc of data?.openingStockDocs || []) {
+    if (doc?.status !== 'approved') continue;
+    build(doc, doc.date, 'base', doc.lines || []);
+    for (const adj of doc.adjustments || []) {
+      if (adj?.kind !== 'extra_lot') continue;
+      build(doc, adj.date || doc.date, 'extra_lot', adj.lines || []);
+    }
+  }
+  return rows;
+}
+
+export function repBalance(data: AppData, repId: string): { receivedValue: number; openingValue: number; openingUnknownQty: number; openingUnknownDocs: number; returnedValue: number; paid: number; cashPaid: number; bonusTotal: number; discountTotal: number; overpaid: number; balance: number; unknownCostQty: number; unknownCostDocs: number; returnsUnknownQty: number; returnsUnknownDocs: number; balanceKnown: boolean } {
   const rep = (data.representatives || []).find((r: any) => r.id === repId);
   const receipts = (data.stockReceipts || []).filter((s: any) => belongsToRep(s, rep || { id: repId }, data));
   const returns = (data.representativeReturns || []).filter((r: any) => belongsToRep(r, rep || { id: repId }, data));
@@ -174,8 +238,19 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
   const discountTotal = (payments as any[]).filter(p => p.kind === 'discount')
     .reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const overpaid = (receipts as any[]).reduce((s, r) => s + (Number(r.overpaidGap) || 0), 0);
+  // F-09: أول مدة تحت المندوب = دين على المحل له. مشتق من المستندات
+  // المعتمدة نفسها، فتعديل المسودة/إلغاؤها/حذفها والدفعة الإضافية
+  // وتصحيح التكلفة المجهولة والتصدير/الاستيراد كلها بتتحرك معاه تلقائيًا،
+  // والدفعات للمندوب (كاش/مكافأة/خصم) تقلّله زي ما تقلّل دين الاستلام.
+  const openingRows = repOpeningRows(data, rep || { id: repId });
+  const openingValue = Math.round(openingRows.reduce((s, r) => s + r.value, 0) * 100) / 100;
+  const openingUnknownQty = Math.round(openingRows.reduce((s, r) => s + r.unknownQty, 0) * 100) / 100;
+  const openingUnknownDocs = new Set(openingRows.filter(r => r.unknownQty > 0).map(r => r.docId)).size;
   return {
     receivedValue,
+    openingValue,
+    openingUnknownQty,
+    openingUnknownDocs,
     returnedValue,
     paid,
     cashPaid: Math.round(cashPaid * 100) / 100,
@@ -183,11 +258,12 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
     discountTotal: Math.round(discountTotal * 100) / 100,
     overpaid,
     unknownCostQty,
-    unknownCostDocs: unknownCostDocs + returnsUnknownDocs,
+    unknownCostDocs: unknownCostDocs + returnsUnknownDocs + openingUnknownDocs,
     returnsUnknownQty,
     returnsUnknownDocs,
-    balanceKnown: unknownCostQty === 0 && returnsUnknownQty === 0,
-    balance: Math.round((receivedValue - returnedValue - paid) * 100) / 100
+    // مجهول أول المدة زي مجهول الاستلام: الرصيد «مش محسوب» مش رقم واثق ناقص
+    balanceKnown: unknownCostQty === 0 && returnsUnknownQty === 0 && openingUnknownQty === 0,
+    balance: Math.round((openingValue + receivedValue - returnedValue - paid) * 100) / 100
   };
 }
 
@@ -211,7 +287,10 @@ export function repBalanceCell(bal: { balance: number; balanceKnown: boolean; un
   }
   const tone: RepBalanceCell['tone'] = bal.balance > 0 ? 'debit' : bal.balance < 0 ? 'credit' : 'zero';
   return {
-    text: formatCurrency(bal.balance),
+    // M-010: السالب بتسمية صريحة جنب الرقم، مش إشارة بس
+    text: bal.balance < -0.005
+      ? formatBalance(bal.balance, { debit: 'مستحق للمندوب', credit: 'المندوب مدين للمحل', zero: 'مسدد' })
+      : formatCurrency(bal.balance),
     // موجب = المستحق للمندوب على المحل ⇒ سالب = المندوب مدين للمحل (قرار المالك R38b)
     note: bal.balance < 0 ? 'المندوب مدين للمحل' : '',
     tone
@@ -225,6 +304,10 @@ export function repBalanceCell(bal: { balance: number; balanceKnown: boolean; un
  */
 export function statementBalanceText(statement: { balance: number; balanceKnown: boolean }): string {
   if (!statement.balanceKnown) return '—';
+  // M-010: نفس تسمية القايمة للسالب
+  if (statement.balance < -0.005) {
+    return formatBalance(statement.balance, { debit: 'مستحق للمندوب', credit: 'المندوب مدين للمحل', zero: 'مسدد' });
+  }
   return formatCurrency(statement.balance);
 }
 

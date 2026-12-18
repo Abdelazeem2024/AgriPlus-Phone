@@ -49,7 +49,7 @@ export default function AIVoiceSettings() {
     try {
       const res = await api.aiVoiceDownloadModel();
       if (res?.success) {
-        appAlert('تم تحميل نموذج الصوت بنجاح — الإدخال الصوتي جاهز الآن.');
+        appAlert('تم تحميل نموذج الصوت.');
       } else {
         appAlert('تعذّر تحميل نموذج الصوت: ' + (res?.error || 'خطأ غير معروف') + '\nتأكد من اتصال الإنترنت وحاول مرة أخرى.');
       }
@@ -71,12 +71,12 @@ export default function AIVoiceSettings() {
 
       <div className={`flex items-center gap-2 text-sm px-3 py-2 rounded-xl ${voiceReady ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300' : 'bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300'}`}>
         {voiceReady ? <CheckCircle2 className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-        {voiceReady ? 'الإدخال الصوتي جاهز ومفعَّل بالكامل' : 'خطوة واحدة أخيرة متبقية — تحميل نموذج الصوت أدناه'}
+        {voiceReady ? 'الإدخال الصوتي جاهز' : 'حمّل نموذج الصوت'}
       </div>
 
       {!status?.binaryReady && (
         <p className="text-xs text-amber-600 dark:text-amber-400">
-          ⚠️ لم يُعثر على ملفات محرك الصوت المُضمَّنة — إن ظهرت هذه الرسالة رغم تثبيت أحدث نسخة من البرنامج، تواصل مع الدعم الفني.
+          ⚠️ ملفات الصوت غير موجودة — تواصل مع الدعم.
         </p>
       )}
 
@@ -97,7 +97,7 @@ export default function AIVoiceSettings() {
           )}
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          يُحمَّل مباشرة من داخل البرنامج من المصدر الرسمي المجاني (Hugging Face) — يحتاج اتصال إنترنت لمرة واحدة فقط، ثم يعمل بلا إنترنت تماماً بعدها.
+          خطوة واحدة أخيرة متبقية: تحميل النموذج مرة واحدة.
         </p>
         {downloading && (
           <div className="w-full h-2 bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden">

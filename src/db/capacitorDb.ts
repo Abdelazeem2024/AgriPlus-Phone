@@ -11,6 +11,7 @@ import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite';
 import { decideSave, SAVE_REFUSED_MESSAGE } from '../lib/saveBaseline';
 import { encryptTextAtRest, readStoredText, isEncryptedEnvelope } from '../lib/atRestCrypto';
+import { withIntegrity } from '../lib/dataIntegrity';
 
 /**
  * E975 (عيب ٢): فك blob القاعدة فشل (مفتاح Keystore ضاع/اتغيّر أو النص
@@ -62,13 +63,29 @@ let connectionPromise: Promise<SQLiteDBConnection> | null = null;
 let sessionBaselineSavedAt = 0;
 /** الأساس جاي من كتابة ناجحة لينا ⇒ تحميل متأخر ما يرجّعوش لورا (U-009) */
 let baselineFromSave = false;
+/**
+ * B1/M-038: توكن كتابة فريد لكل حفظة. savedAt بالمللي ثانية ما بيفرّقش
+ * كاتبين في نفس المللي (الثاني كان بيدهس الأول بصمت) — الشرط الذري في
+ * SQL بقى على التوكن: القرص لازم يكون توكن الأساس اللي فتحناه/آخر كتابة
+ * لينا، وأي توكن تاني = كاتب تاني ⇒ رفض، مهما تطابق الوقت.
+ */
+let sessionBaselineToken = '';
+export function getSessionBaselineToken(): string { return sessionBaselineToken; }
+export function newWriteToken(): string {
+  try {
+    const c: any = (globalThis as any).crypto;
+    if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  } catch { /* بديل تحت */ }
+  return `w-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e12).toString(36)}`;
+}
 /** للاختبار/التشخيص: إيه الأساس الحالي */
 export function getSessionBaseline(): number { return sessionBaselineSavedAt; }
 /** للاختبار: تسجيل الأساس كأن الجلسة فتحت النسخة دي */
-export function setSessionBaseline(savedAt: string | number | null | undefined): void {
+export function setSessionBaseline(savedAt: string | number | null | undefined, token?: string): void {
   sessionBaselineSavedAt = typeof savedAt === 'number'
     ? savedAt
     : (Date.parse(String(savedAt || '')) || 0);
+  if (token !== undefined) sessionBaselineToken = String(token || '');
   baselineFromSave = false;
 }
 /**
@@ -77,7 +94,7 @@ export function setSessionBaseline(savedAt: string | number | null | undefined):
  * شفناهوش. بيتصلّح بأول تحميل ناجح بعده.
  */
 export function markCapacitorBaselineUnknown(): void {
-  if (!baselineFromSave) sessionBaselineSavedAt = 0;
+  if (!baselineFromSave) { sessionBaselineSavedAt = 0; sessionBaselineToken = ''; }
 }
 
 /** نقطة حقن واحدة للاتصال — الحراس بتحاكي قرصاً مشفّراً/مفتاحاً ضائعاً */
@@ -116,7 +133,8 @@ async function openConnection(): Promise<SQLiteDBConnection> {
     CREATE TABLE IF NOT EXISTS app_data (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       json_blob TEXT NOT NULL,
-      updated_at TEXT
+      updated_at TEXT,
+      write_token TEXT
     );
   `);
   // U-042: جدول قديم ناقص عمود (شكل ما قبل updated_at مثلاً) بيتصلّح هنا
@@ -129,6 +147,10 @@ async function openConnection(): Promise<SQLiteDBConnection> {
     }
     if (cols.size && !cols.has('updated_at')) {
       await conn.execute('ALTER TABLE app_data ADD COLUMN updated_at TEXT;');
+    }
+    // B1/M-038: عمود توكن الكتابة لجداول ما قبل التوكن
+    if (cols.size && !cols.has('write_token')) {
+      await conn.execute('ALTER TABLE app_data ADD COLUMN write_token TEXT;');
     }
   } catch { /* PRAGMA مش متاح: CREATE TABLE فوق هو الضمان الأساسي */ }
   return conn;
@@ -171,18 +193,27 @@ export async function loadFromCapacitor(): Promise<string | null> {
     // يرفضش أول حفظة من نفس الجلسة. تحميل متأخر بعد كتابة ناجحة لينا ما
     // يرجّعش الأساس لورا (U-009).
     let diskAt = 0;
-    try { diskAt = Date.parse((JSON.parse(blob) || {}).savedAt || '') || 0; } catch { diskAt = 0; }
+    let diskToken = '';
+    try {
+      const parsedBlob = JSON.parse(blob) || {};
+      diskAt = Date.parse(parsedBlob.savedAt || '') || 0;
+      diskToken = String(parsedBlob.writeToken || '');
+    } catch { diskAt = 0; }
     const updatedAt = Date.parse(String(res.values[0].updated_at || '')) || 0;
     const loadedBaseline = Math.max(diskAt, updatedAt);
     if (!baselineFromSave || loadedBaseline > sessionBaselineSavedAt) {
       sessionBaselineSavedAt = loadedBaseline;
+      // B1/M-025: blob قديم بلا savedAt وبلا updated_at: الأساس صفر لكن
+      // التوكن فاضي معروف — أول حفظة بتختم savedAt/توكن (تحت) وبتحدّث
+      // الأساس، فالجلسة ما تتقفلش. ولو updated_at موجود فهو الأساس.
+      sessionBaselineToken = diskToken;
       baselineFromSave = false;
     }
     return blob;
   }
   // قاعدة فاضية: الأساس صفر معروف (أي نسخة تظهر بعد كده من كاتب تاني)
   undecryptableBlobOnDisk = false;
-  if (!baselineFromSave) sessionBaselineSavedAt = 0;
+  if (!baselineFromSave) { sessionBaselineSavedAt = 0; sessionBaselineToken = ''; }
   return null;
 }
 
@@ -191,9 +222,33 @@ export async function saveToCapacitor(
   options?: { allowStaleWrite?: boolean }
 ): Promise<void> {
   const conn = await capacitorDbIo.getConnection();
-  const mineSavedAt = (() => {
-    try { return Date.parse((JSON.parse(jsonStr) || {}).savedAt || '') || 0; } catch { return 0; }
-  })();
+  // B1/M-025: حمولة بلا savedAt (بيانات قديمة بعد ترقية، أو كتابة ترحيل/
+  // فائز من التحميل) كانت بتتكتب بـupdated_at=دلوقتي والأساس يفضل صفر،
+  // فالحفظة اللي بعدها تترفض والجلسة كلها تتقفل. دلوقتي الحمولة بتتختم
+  // هنا (savedAt + توكن + إعادة بصمة لو كانت مختومة) والأساس بيتحدّث
+  // بعد النجاح زي أي حفظة.
+  let payload: any = null;
+  try { payload = JSON.parse(jsonStr); } catch { payload = null; }
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    let stamped = false;
+    if (!(Date.parse(payload.savedAt || '') > 0)) {
+      payload.savedAt = new Date().toISOString();
+      payload.revision = (Number(payload.revision) || 0) + 1;
+      stamped = true;
+    }
+    if (!String(payload.writeToken || '')) {
+      payload.writeToken = newWriteToken();
+      stamped = true;
+    }
+    if (stamped) {
+      if (payload.integrityHash && payload.integrityHash !== 'unverified') {
+        try { payload = withIntegrity(payload); } catch { /* الختم اختياري هنا */ }
+      }
+      jsonStr = JSON.stringify(payload);
+    }
+  }
+  const mineSavedAt = payload ? (Date.parse(payload.savedAt || '') || 0) : 0;
+  const mineToken = payload ? String(payload.writeToken || '') : '';
   // PH-05: ما نكتبش فوق نسخة أحدث على القرص. قبل كده أي كتابة من الذاكرة كانت
   // بتطمس ما كتبه جهاز/جلسة تانية، وكان ممكن تضيع آخر شغل.
   // U-002: الاستعادة/الاستيراد المتعمَّد (allowStaleWrite) بيعدّي البوابة دي
@@ -204,7 +259,7 @@ export async function saveToCapacitor(
     // متعمَّد (allowStaleWrite) من شاشة الإنقاذ.
     if (undecryptableBlobOnDisk) throw new KeystoreDecryptError();
     try {
-      const cur = await conn.query('SELECT json_blob FROM app_data WHERE id = 1;');
+      const cur = await conn.query('SELECT json_blob, write_token FROM app_data WHERE id = 1;');
       const onDiskStored = cur.values && cur.values.length ? String(cur.values[0].json_blob || '') : '';
       const onDisk = onDiskStored ? (await readStoredText(onDiskStored)) || '' : '';
       if (onDiskStored && isEncryptedEnvelope(onDiskStored) && !onDisk) {
@@ -213,7 +268,22 @@ export async function saveToCapacitor(
         throw new KeystoreDecryptError();
       }
       if (onDisk) {
-        const diskSavedAt = Date.parse((JSON.parse(onDisk) || {}).savedAt || '') || 0;
+        const diskObj = JSON.parse(onDisk) || {};
+        const diskSavedAt = Date.parse(diskObj.savedAt || '') || 0;
+        const diskToken = String(cur.values?.[0]?.write_token || diskObj.writeToken || '');
+        // إعادة كتابة نفس الحمولة (flush بعد حفظة مجدولة): توكننا على
+        // القرص أصلاً ⇒ نجاح بلا دهس، والأساس بيبقى الحمولة دي.
+        if (mineToken && diskToken === mineToken) {
+          sessionBaselineSavedAt = mineSavedAt;
+          sessionBaselineToken = mineToken;
+          baselineFromSave = true;
+          return;
+        }
+        // B1/M-038: توكن قرص مختلف عن أساسنا = كاتب تاني كتب بعدنا،
+        // حتى لو savedAt نفس المللي ثانية بالحرف.
+        if (diskToken && diskToken !== sessionBaselineToken) {
+          throw new Error(SAVE_REFUSED_MESSAGE);
+        }
         if (decideSave({ diskSavedAt, baselineSavedAt: sessionBaselineSavedAt, mineSavedAt }) === 'refuse') {
           throw new Error(SAVE_REFUSED_MESSAGE);
         }
@@ -232,21 +302,25 @@ export async function saveToCapacitor(
   let res: any;
   if (options?.allowStaleWrite) {
     res = await conn.run(
-      `INSERT INTO app_data (id, json_blob, updated_at) VALUES (1, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET json_blob = excluded.json_blob, updated_at = excluded.updated_at;`,
-      [storedJson, updatedAtIso]
+      `INSERT INTO app_data (id, json_blob, updated_at, write_token) VALUES (1, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET json_blob = excluded.json_blob, updated_at = excluded.updated_at, write_token = excluded.write_token;`,
+      [storedJson, updatedAtIso, mineToken]
     );
   } else {
-    // U-040: فحص-وكتابة ذري في جملة واحدة — كاتب يدخل بين الـSELECT فوق
-    // والكتابة هنا ما يتدهسش: الشرط بيقارن updated_at الحالي بأساسنا.
+    // U-040 + B1/M-038: فحص-وكتابة ذري في جملة واحدة على **التوكن**:
+    // القرص بلا توكن (قديم) وupdated_at مش أحدث من أساسنا، أو توكنه هو
+    // توكن أساسنا بالحرف. شرط «updated_at = وقت حفظتنا» اتشال — كان
+    // بيخلي كاتب تاني في نفس المللي يدهس الأول.
     const baselineIso = sessionBaselineSavedAt > 0
       ? new Date(sessionBaselineSavedAt).toISOString() : '';
     res = await conn.run(
-      `INSERT INTO app_data (id, json_blob, updated_at) VALUES (1, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET json_blob = excluded.json_blob, updated_at = excluded.updated_at
-       WHERE app_data.updated_at IS NULL OR app_data.updated_at = ''
-          OR app_data.updated_at <= ? OR app_data.updated_at = ?;`,
-      [storedJson, updatedAtIso, baselineIso, updatedAtIso]
+      `INSERT INTO app_data (id, json_blob, updated_at, write_token) VALUES (1, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET json_blob = excluded.json_blob, updated_at = excluded.updated_at, write_token = excluded.write_token
+       WHERE (app_data.write_token IS NOT NULL AND app_data.write_token <> '' AND app_data.write_token = ?)
+          OR ((app_data.write_token IS NULL OR app_data.write_token = '')
+              AND (app_data.updated_at IS NULL OR app_data.updated_at = ''
+                   OR app_data.updated_at <= ?));`,
+      [storedJson, updatedAtIso, mineToken, sessionBaselineToken, baselineIso]
     );
     const changes = res?.changes?.changes;
     if (typeof changes === 'number' && changes === 0) {
@@ -270,6 +344,7 @@ export async function saveToCapacitor(
   undecryptableBlobOnDisk = false;
   if (mineSavedAt > 0) {
     sessionBaselineSavedAt = mineSavedAt;
+    sessionBaselineToken = mineToken;
     baselineFromSave = true;
   }
 }

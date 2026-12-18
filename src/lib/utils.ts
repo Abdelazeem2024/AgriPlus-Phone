@@ -5,16 +5,58 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function formatCurrency(amount: number, currency = 'ج.م'): string {
-  return new Intl.NumberFormat('ar-EG', {
+// M-089: عملة الإعدادات هي عملة العرض في كل الشاشات — المتجر بيضبطها
+// من الإعدادات، وكل نداء بلا عملة صريحة بيقراها من هنا (مصدر واحد).
+let displayCurrency = 'ج.م';
+export function setDisplayCurrency(currency: unknown): void {
+  const c = String(currency ?? '').trim();
+  displayCurrency = c ? c.slice(0, 12) : 'ج.م';
+}
+export function getDisplayCurrency(): string { return displayCurrency; }
+
+export function formatCurrency(amount: number, currency?: string): string {
+  currency = (currency && String(currency).trim()) || displayCurrency;
+  const text = new Intl.NumberFormat('ar-EG', {
     style: 'decimal',
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   }).format(amount) + ' ' + currency;
+  // M-010: عزل bidi للسالب بس — علامة السالب كانت بتظهر في آخر الرقم
+  // بصريًا في سياق RTL فيتقرى الرصيد الدائن موجبًا. العزل بيخلي الرقم
+  // وإشارته وحدة واحدة. الموجب زي ما هو بالحرف (مقارنات الشاشات).
+  return amount < 0 ? '\u2066' + text + '\u2069' : text;
+}
+
+/**
+ * M-010: رصيد بتسمية صريحة جنب الرقم — السالب لوحده مش كفاية.
+ * الموجب مدين/مستحق، والسالب دائن، بصياغة كل سطح (عميل/مندوب).
+ */
+export function formatBalance(
+  amount: number,
+  labels: { debit: string; credit: string; zero?: string } = { debit: 'مدين', credit: 'دائن', zero: 'مسدد' }
+): string {
+  if (amount > 0.005) return `${formatCurrency(amount)} ${labels.debit}`;
+  if (amount < -0.005) return `${formatCurrency(Math.abs(amount))} ${labels.credit}`;
+  return `${formatCurrency(0)} ${labels.zero || 'مسدد'}`;
+}
+
+/**
+ * M-084: كمية بأرقام عربية موحدة — كسور حقيقية أصغر من عشريتين
+ * (٠٫٠٠٠١) ما بتتخفاش، والكسر الطويل الخام ما بيظهرش كما هو.
+ */
+export function formatQuantity(value: unknown): string {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 'غير معروف';
+  return new Intl.NumberFormat('ar-EG', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 4
+  }).format(n);
 }
 
 export function formatDate(date: string | Date): string {
   const d = typeof date === 'string' ? new Date(date) : date;
+  // M-065: تاريخ فاسد يتوسم صراحة بدل ما يرمي ويقفل البرنامج كله
+  if (!d || Number.isNaN(d.getTime())) return 'تاريخ غير صالح';
   return new Intl.DateTimeFormat('ar-EG', {
     year: 'numeric',
     month: 'short',
@@ -24,6 +66,7 @@ export function formatDate(date: string | Date): string {
 
 export function formatDateTime(date: string | Date): string {
   const d = typeof date === 'string' ? new Date(date) : date;
+  if (!d || Number.isNaN(d.getTime())) return 'تاريخ غير صالح';
   return new Intl.DateTimeFormat('ar-EG', {
     year: 'numeric',
     month: 'short',

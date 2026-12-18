@@ -55,7 +55,7 @@ export async function readStoredText(stored: string): Promise<string | null> {
  * حالة التفعيل نفسها (مفعّل/النوع/الانتهاء) بتفضل عشان الاسترجاع على نفس
  * الجهاز ما يقفلش المحل؛ الكود نفسه مش بيتنسخ داخلياً. */
 const SECRET_KEYS = new Set([
-  'licenseCode', 'appLockPinHash', 'profitPassword', 'inviteCode',
+  'licenseCode', 'pendingLicenseCode', 'appLockPinHash', 'profitPassword', 'inviteCode',
   'inviteCodeLocal', 'deviceKey', 'agri-device-key'
 ]);
 
@@ -86,6 +86,7 @@ function collectSecretValues(data: any): string[] {
   const values: string[] = [];
   const push = (v: unknown) => { if (typeof v === 'string' && v.trim().length >= 8) values.push(v.trim()); };
   push(data?.license?.licenseCode);
+  push(data?.license?.pendingLicenseCode);
   push(data?.settings?.appLockPinHash);
   push(data?.settings?.profitPassword);
   push(data?.settings?.inviteCode);
@@ -133,7 +134,7 @@ export async function unprotectInternalBackupJson(stored: string): Promise<strin
   return readStoredText(stored);
 }
 
-const SECRET_FIELD_TEXT = /("(?:licenseCode|appLockPinHash|profitPassword|inviteCode|inviteCodeLocal|deviceKey|agri-device-key)"\s*:\s*")[^"]*(")/g;
+const SECRET_FIELD_TEXT = /("(?:licenseCode|pendingLicenseCode|appLockPinHash|profitPassword|inviteCode|inviteCodeLocal|deviceKey|agri-device-key)"\s*:\s*")[^"]*(")/g;
 const LICENSE_CODE_TEXT = /AGRI2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
 const PBKDF2_TEXT = /pbkdf2\$[^\s"',}]+/g;
 

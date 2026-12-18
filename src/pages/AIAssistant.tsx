@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { appAlert } from '../lib/dialogs';
 import { useLocation } from 'react-router-dom';
 import { Sparkles, Send, AlertCircle, Mic, Square, Loader2 } from 'lucide-react';
 import { useApp } from '../store/AppContext';
@@ -84,9 +85,9 @@ export default function AIAssistant() {
       try {
         const text = await listenOnce();
         if (text) runQuery(text);
-        else alert('لم أفهم أي كلام واضح — حاول مرة أخرى.');
+        else appAlert('لم أفهم أي كلام واضح — حاول مرة أخرى.');
       } catch (e: any) {
-        alert('تعذّر تحويل الصوت لنص: ' + (e?.message || 'خطأ غير معروف'));
+        appAlert('تعذّر تحويل الصوت لنص: ' + (e?.message || 'خطأ غير معروف'));
       } finally {
         setTranscribing(false);
       }
@@ -100,7 +101,7 @@ export default function AIAssistant() {
         await startRecording();
         setRecording(true);
       } catch {
-        alert('تعذّر الوصول للميكروفون — تأكد من منح الإذن للبرنامج.');
+        appAlert('تعذّر الوصول للميكروفون — تأكد من منح الإذن للبرنامج.');
       }
     } else {
       setRecording(false);
@@ -109,9 +110,9 @@ export default function AIAssistant() {
         const wavBase64 = await stopRecording();
         const text: string = await api.aiTranscribeAudio(wavBase64);
         if (text) runQuery(text);
-        else alert('لم أفهم أي كلام واضح — حاول مرة أخرى بصوت أوضح.');
+        else appAlert('لم أفهم أي كلام واضح — حاول مرة أخرى بصوت أوضح.');
       } catch (e: any) {
-        alert('تعذّر تحويل الصوت لنص: ' + (e?.message || 'خطأ غير معروف'));
+        appAlert('تعذّر تحويل الصوت لنص: ' + (e?.message || 'خطأ غير معروف'));
       } finally {
         setTranscribing(false);
       }

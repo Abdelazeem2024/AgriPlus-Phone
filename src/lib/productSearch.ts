@@ -1,6 +1,6 @@
 /** بحث الصنف من أول حرف — مطابقة عربية متسامحة وترتيب البداية أولاً. */
 import type { Product } from '../types';
-import { normalizeArabic } from './aiEngine';
+import { normalizeSearchText as normalizeArabic, matchesSearch } from './searchNormalize';
 
 export function searchProducts(products: Product[], query: string, limit = 8): Product[] {
   const q = normalizeArabic(query || '');
@@ -13,7 +13,7 @@ export function searchProducts(products: Product[], query: string, limit = 8): P
     let score = -1;
     if (name.startsWith(q)) score = 3;
     else if (name.split(' ').some(w => w.startsWith(q))) score = 2;
-    else if (name.includes(q) || company.includes(q)) score = 1;
+    else if (matchesSearch(query, p.name, p.tradeName, p.company)) score = 1;
     if (score >= 0) scored.push({ p, score });
   }
   return scored

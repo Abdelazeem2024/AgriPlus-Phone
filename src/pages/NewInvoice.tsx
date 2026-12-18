@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2, ArrowRight } from 'lucide-react';
 import { useApp } from '../store/AppContext';
@@ -35,7 +36,7 @@ export default function NewInvoice() {
   const [unitPrice, setUnitPrice] = useState(0);
 
   const customersFiltered = activeCustomers(data.customers).filter(c =>
-    c.name.includes(customerSearch) || c.phone.includes(customerSearch)
+    matchesSearch(customerSearch, c.name, c.phone)
   ).slice(0, 8);
 
   // E105: الأصناف الموقوفة مايظهرش في فواتير جديدة (تاريخها بيفضل زي ما هو)
@@ -60,7 +61,7 @@ export default function NewInvoice() {
       concentration: '', unit: 'عبوة', purchasePrice: 0, salePrice: unitPrice,
       category: 'insecticide' as const, notes: ''
     } as any);
-    if (saved) setPendingQuickAdd(name);
+    if (saved === true) setPendingQuickAdd(name);
   };
 
   const subtotal = items.reduce((s, i) => s + i.total, 0);
@@ -92,8 +93,9 @@ export default function NewInvoice() {
       appAlert('أدخل عدد العبوات المباعة');
       return;
     }
-    if (unitPrice < 0) {
-      appAlert('أدخل سعر البيع');
+    // M-013: سعر صفر بيترفض وقت الإضافة مش وقت الحفظ
+    if (!(unitPrice > 0)) {
+      appAlert('أدخل سعر بيع أكبر من صفر — مفيش سطر بسعر صفر.');
       return;
     }
     // البيع أكتر من المخزون مسموح (قرار المالك ١١ ديسمبر، منقول للهاتف ١٣ ديسمبر):
@@ -136,16 +138,20 @@ export default function NewInvoice() {
       return;
     }
 
+    // M-012: خصم أكبر من المجموع بيترفض قبل أي تأكيد/حفظ
+    if (discount > subtotal + 0.005) {
+      appAlert(`الخصم (${discount}) أكبر من مجموع الفاتورة (${subtotal}) — صحّح الخصم قبل الحفظ.`);
+      return;
+    }
     if (items.length === 0 && paidNow <= 0) {
       appAlert('أدخل أصنافاً أو مبلغاً مسدداً على الأقل');
       return;
     }
 
     if (items.length === 0 && paidNow > 0) {
-      if (!appConfirm('أنت لم تقم بإدخال أصناف.\nهل تريد الاستمرار وحفظ التحصيل فقط؟')) return;
-      // حفظ تحصيل فقط عبر فاتورة بقيمة صفر غير منطقي - نستخدم مسار التحصيل من addInvoice بمبلغ
-      // إنشاء فاتورة فارغة غير مناسب - نستدعي عبر paid فقط
-      appAlert('لتسجيل مبلغ مسدد فقط بدون أصناف استخدم صفحة التحصيلات.\nأو أضف صنفاً للفاتورة.');
+      // M-083: تحويل معبأ بالعميل والمبلغ والتاريخ، مش تأكيد ثم رفض
+      if (!appConfirm('مفيش أصناف — المبلغ ده تحصيل من العميل.\nنفتح التحصيلات معبأة بيه؟')) return;
+      navigate('/collections', { state: { prefillCollection: { customerId, amount: paidNow, date: paidDate } } });
       return;
     }
 
@@ -186,7 +192,6 @@ export default function NewInvoice() {
         </button>
         <div>
           <h2 className="text-2xl font-bold">فاتورة بيع جديدة</h2>
-          <p className="text-sm text-slate-500">ابحث عن العميل والأصناف ثم أضف البنود</p>
         </div>
       </div>
 
@@ -304,6 +309,11 @@ export default function NewInvoice() {
           <div className="text-left space-y-1">
             <div className="text-sm text-slate-500">عدد الأصناف: {items.length}</div>
             <div className="text-sm text-slate-500">المجموع: {formatCurrency(subtotal)}</div>
+            {discount > subtotal + 0.005 && (
+              <div data-testid="discount-over-subtotal" className="text-sm font-bold text-red-600 dark:text-red-400">
+                الخصم أكبر من المجموع — الصافي مش صفر، صحّح الخصم قبل الحفظ.
+              </div>
+            )}
             <div className="text-xl font-bold text-secondary">الصافي: {formatCurrency(total)}</div>
           </div>
         </div>

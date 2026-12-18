@@ -54,7 +54,7 @@ export default function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             <h1 className="font-bold text-lg leading-tight">Agri Plus</h1>
             <p className="text-xs text-white/60">إدارة ذكية... ونمو مستمر</p>
           </div>
-          <button onClick={onCloseMobile} className="md:hidden p-1.5 rounded-lg hover:bg-white/10 shrink-0">
+          <button onClick={onCloseMobile} className="md:hidden p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-white/10 shrink-0">
             <X className="w-5 h-5" />
           </button>
         </div>

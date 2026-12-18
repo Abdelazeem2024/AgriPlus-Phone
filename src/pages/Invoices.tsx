@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
+import { matchesSearch } from '../lib/searchNormalize';
 import { Plus, Search, Trash2, FileText, Pencil } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate } from '../lib/utils';
 import { Link } from 'react-router-dom';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { isAmbiguousOrphan } from '../lib/statement';
-import { invoiceRemaining } from '../lib/invoicePayments';
+import { invoiceRemaining, invoiceOverpaid } from '../lib/invoicePayments';
 
 export default function Invoices() {
   const { data, deleteInvoice } = useApp();
@@ -13,7 +14,7 @@ export default function Invoices() {
   const [visibleCount, setVisibleCount] = useState(50);
 
   const filtered = data.invoices.filter(i =>
-    i.number.includes(search) || i.customerName.includes(search)
+    matchesSearch(search, i.number, i.customerName)
   ).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   useEffect(() => { setVisibleCount(50); }, [search]);
@@ -66,16 +67,19 @@ export default function Invoices() {
                 <td className="p-4 font-bold text-secondary">
                   {formatCurrency(inv.total)}
                   <span className="block text-[11px] font-normal text-slate-500">متبقي {formatCurrency(invoiceRemaining(inv as any, data.collections, data.returns as any))}</span>
-                  {Number((inv as any).overpaidGap) > 0.005 && (
-                    <span className="block text-[11px] font-bold text-amber-600">دفعة زيادة {formatCurrency(Number((inv as any).overpaidGap))} — رصيد دائن للعميل</span>
-                  )}
+                  {(() => {
+                    const gap = invoiceOverpaid(inv as any, data.collections, data.returns as any);
+                    return gap > 0.005 ? (
+                      <span className="block text-[11px] font-bold text-amber-600">دفعة زيادة {formatCurrency(gap)} — رصيد دائن للعميل</span>
+                    ) : null;
+                  })()}
                 </td>
                 <td className="p-4">
                   <div className="flex gap-2">
-                    <Link to={`/invoices/${inv.id}/edit`} className="p-1.5 rounded-lg hover:bg-slate-100" title="تعديل">
+                    <Link to={`/invoices/${inv.id}/edit`} className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100" title="تعديل">
                       <Pencil className="w-4 h-4 text-slate-500" />
                     </Link>
-                    <button onClick={() => deleteInvoice(inv.id)} className="p-1.5 rounded-lg hover:bg-red-50" title="حذف">
+                    <button onClick={() => deleteInvoice(inv.id)} className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50" title="حذف">
                       <Trash2 className="w-4 h-4 text-danger" />
                     </button>
                   </div>

@@ -1,27 +1,23 @@
 /**
- * التحقق من ترخيص الهاتف — Ed25519 (نفس منتج سطح المكتب: PROD-002)
+ * التحقق من ترخيص الهاتف — Ed25519 (منتج PROD-002، مفتاح الهاتف المعتمد)
  * ==========================================================================
- * هذا الملف "تحقق فقط" (Verify Only) — لا يحتوي على أي مفتاح خاص، فقط
- * المفتاح العام (Public Key) نفسه المستخدَم في electron/license.cjs لمنتج
- * سطح المكتب (PROD-002). سبب التوحيد: أداة التوليد الوحيدة في المستودع
- * (license-generator/generate.cjs) توقّع PROD-002 بمفتاح سطح المكتب، فأي كود
- * يصلح لسطح المكتب يصلح للهاتف بنفس الجهاز، ولا يحتاج البائع أداة ثانية.
- *
- * تحققت من استخراج المفتاح الخام (32 بايت) من ملف PEM الذي أرسلته بايتاً
- * بايت قبل كتابة هذا الملف (نفس الرأس الثابت المعياري لمفاتيح Ed25519
- * بصيغة SPKI: 302a300506032b6570032100 + 32 بايت المفتاح الخام).
+ * هذا الملف "تحقق فقط" (Verify Only) — لا يحتوي على أي مفتاح خاص.
+ * B3/M-073: التعليق القديم وثابت مفتاح سطح المكتب اتشالوا — كانوا بيقولوا
+ * إن الهاتف بيستخدم مفتاح الحاسوب، وده غلط ومضلل للصيانة: الهاتف والحاسوب
+ * نفس معرّف المنتج PROD-002 لكن بمفتاحين مختلفين، والمفتاح هو الفاصل.
+ * مصدر الحقيقة الواحد للمفاتيح المقبولة: `src/lib/licenseKeys.ts`
+ * (`ACCEPTED_PRODUCTS` = مفاتيح الشجرة في `treeProducts.ts` + أي مفتاح
+ * محقون وقت البناء بمعرّف منتجه الصريح). المولّد القانوني هو أداة
+ * البائع الخارجية (AgriPlus Activator) المسجلة بمفتاح الهاتف منفصلاً.
  *
  * لماذا @noble/ed25519 وليس Web Crypto API: دعم Ed25519 داخل SubtleCrypto
  * متفاوت وغير مضمون عبر كل إصدارات WebView أندرويد الموجودة فعلياً على
  * أجهزة العملاء، بينما @noble/ed25519 مكتبة JS بحتة تعمل بشكل متطابق على
  * أي جهاز بغض النظر عن دعم المتصفح لهذه الخوارزمية تحديداً.
- *
- * ⚠️ إن ولَّدت مفتاحاً جديداً لهذا المنتج لاحقاً (تجديد/استبدال)، يجب تحديث
- * PUBLIC_KEY_HEX هنا فوراً بالمثل.
  */
 import { verifyAsync } from '@noble/ed25519';
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
-import { INJECTED_KEY, INJECTED_PRODUCT_ID } from './licenseKeys';
+import { ACCEPTED_PRODUCTS } from './licenseKeys';
 import { TREE_PRODUCTS, type AcceptedProduct } from './treeProducts';
 import { getHardwareDerivedId, getIdentityHistory, hasHardwareIdentifier, getMobileDeviceId, isAdoptedOnThisHardware } from './mobileDeviceId';
 import { sealDeviceState, verifyDeviceSeal } from './deviceSeal';
@@ -46,29 +42,10 @@ export const CODE_PREFIX = 'AGRI2';
 export type { AcceptedProduct };
 export { TREE_PRODUCTS };
 
-/**
- * المفاتيح المقبولة فعلياً عند التشغيل.
- * لو البناء اتحقن فيه مفتاح مختلف عن المضمَّن (src/lib/licenseKeys.ts)، بيدخل
- * آخر القايمة بمعرّف منتجه **الصريح** — والقايمة الأصلية بتفضل زي ما هي، عشان
- * أكواد العملاء القديمة ما تبوظش، وعشان الحراس اللي بتدور على مفتاح الشجرة تلاقيه.
- *
- * ولو المفتاح المحقون هو نفسه المضمَّن، الحقن بيتجاهل في licenseKeys.ts
- * (INJECTED_KEY = null) فالقايمة دي بترجع الشجرة بالحرف. الفخ اللي كان هنا:
- * الحقن كان بيشيل زوج PROD-002 المضمَّن ويحط مكانه زوجاً معرّفه بيرجع
- * لـPROD-006 — نفس المفتاح، منتج غلط، وكل فحوصات البناء خضراء.
- */
-const injectedKey: string | null = INJECTED_KEY;
-const injectedProductId: string | null = INJECTED_PRODUCT_ID;
-export const ACCEPTED_PRODUCTS: AcceptedProduct[] = injectedKey && injectedProductId
-  ? [...TREE_PRODUCTS.filter(p => p.publicKeyHex.trim().toLowerCase() !== injectedKey.toLowerCase()),
-     { productId: injectedProductId, publicKeyHex: injectedKey, label: 'المفتاح المعتمد (محقون وقت البناء)' }]
-  : TREE_PRODUCTS;
-
-// المفتاح الخام (32 بايت) المستخرَج من PUBLIC_KEY_PEM في electron/license.cjs —
-// الرأس الثابت لمفاتيح Ed25519 بصيغة SPKI هو 12 بايت (302a300506032b6570032100)
-// والباقي هو المفتاح الخام. حارس tests/guards/e02-mobile-license-key.ts يقارن
-// الاثنين تلقائياً حتى لا يحدث تباعد بينهما مرة أخرى.
-export const PUBLIC_KEY_HEX = '94e95cf3ac0f3bf860db7d68d7259c9365255323ea98c1127745f840489cc33f';
+// B3/M-060: القايمة المقبولة فعلياً (شجرة + محقون) مصدرها الواحد
+// licenseKeys.ts، وبيقراها متحقق الربط كمان — إعادة التصدير هنا لتوافق
+// المستدعين والحراس القدام بس.
+export { ACCEPTED_PRODUCTS };
 
 function hexToBytes(hex: string): Uint8Array {
   const bytes = new Uint8Array(hex.length / 2);
@@ -581,8 +558,8 @@ export interface LicenseTransferCheck {
 }
 
 /**
- * E-02: بوّابة نقل الترخيص. جهاز بلا هوية محفوظة (تثبيت جديد) ⇒ تبنّي مباشر.
- * جهاز فيه هوية مختلفة ⇒ موافقة صريحة + تسجيل في سجل التدقيق. وبعد
+ * E-02/B3: بوّابة نقل الترخيص. أي تبنّي لهوية تانية (حتى على جهاز جديد
+ * بلا هوية محفوظة) ⇒ موافقة صريحة + تسجيل في سجل التدقيق. وبعد
  * MAX_LICENSE_TRANSFERS نقلة ⇒ رفض برسالة تسمّي الحد، عشان الكود مايبقاش
  * شغّال على أي عدد أجهزة.
  */
@@ -602,28 +579,38 @@ export function peekLicenseMachineId(code: string): string {
 
 export function checkLicenseTransfer(opts: {
   hasStoredIdentity: boolean;
+  /** B3/M-059: من عدّاد النقلات المستقل (licenseTransfersUsed) — مش من سجل التدقيق القابل للمسح/الاستعادة */
   previousTransfers: number;
   confirmed?: boolean;
   /** الكود مخصص لهوية الجهاز الحالي نفسها — تفعيل مطابق، مش نقلة */
   sameDeviceIdentity?: boolean;
+  /** B3/M-053: الكود لهوية تانية غير هوية الجهاز الحالي (تبنّي) — تأكيد صريح دايماً حتى على جهاز جديد بلا هوية محفوظة */
+  adoptionToOtherIdentity?: boolean;
 }): LicenseTransferCheck {
   const prev = Math.max(0, Math.floor(Number(opts.previousTransfers) || 0));
   const left = Math.max(0, MAX_LICENSE_TRANSFERS - prev);
-  // U-014: بلوغ الحد في سجل التدقيق كان بيمنع حتى تفعيلاً شرعياً مطابقاً
-  // على نفس الجهاز قبل فحص الكود أصلاً.
+  // U-014: بلوغ الحد كان بيمنع حتى تفعيلاً شرعياً مطابقاً على نفس الجهاز
+  // قبل فحص الكود أصلاً.
   if (opts.sameDeviceIdentity) return { ok: true, needsConfirm: false, transfersLeft: left };
-  if (!opts.hasStoredIdentity) return { ok: true, needsConfirm: false, transfersLeft: left };
-  if (prev >= MAX_LICENSE_TRANSFERS) {
+  // حد العدّاد بيتحاكم نهائياً في verifyMobileLicenseCode (بيفرّق نفس
+  // العتاد بعد إعادة تثبيت عن جهاز تاني). البوابة بتوقّف بدري بس لما
+  // فيه هوية محفوظة، عشان ما تحبسش استرجاع نفس الجهاز بهوية ضايعة.
+  if (opts.hasStoredIdentity && prev >= MAX_LICENSE_TRANSFERS) {
     return {
       ok: false, needsConfirm: false, transfersLeft: 0,
-      message: `الترخيص ده اتنقل ${prev} مرات — الحد الأقصى ${MAX_LICENSE_TRANSFERS} نقلات. للاسترجاع على جهاز تاني كلّم البائع.`
+      message: `الترخيص ده اتنقل ${prev} مرات على الجهاز ده — الحد الأقصى ${MAX_LICENSE_TRANSFERS} نقلات. للاسترجاع على جهاز تاني كلّم البائع.`
     };
   }
-  if (!opts.confirmed) {
+  // B3/M-053: التبنّي على جهاز جديد كان بيعدّي صامت بتأكيد واحد ضمني.
+  // بلا خادم مفيش حد كلي لعدد الأجهزة (كل جهاز جديد عدّاده بيبدأ صفر)،
+  // فاللي نقدر نقفله هنا: مفيش تبنّي صامت أبداً — تأكيد صريح بيسمّي إنها
+  // نقلة بتتحسب في عدّاد الجهاز، والتدقيق سجل مش مصدر حد (M-059).
+  if ((opts.hasStoredIdentity || opts.adoptionToOtherIdentity) && !opts.confirmed) {
     return {
       ok: false, needsConfirm: true, transfersLeft: left,
-      message: 'الجهاز ده فيه هوية محفوظة من تثبيت أو استعادة سابقة، والكود اتصدر لهوية تانية.\n\n' +
-        'لو ده تليفونك الجديد، تقدر تنقل الترخيص للجهاز ده. النقل بيتسجّل في سجل التدقيق.\n\nتنقل الترخيص؟'
+      message: 'الكود ده اتصدر لهوية جهاز تانية.\n\n' +
+        'لو ده تليفونك الجديد أو بعد إعادة تثبيت، أكّد نقل الترخيص للجهاز ده. ' +
+        'النقلة بتتحسب في عدّاد نقلات الجهاز (الحد ' + MAX_LICENSE_TRANSFERS + ' على الجهاز الواحد) وبتتسجل في سجل التدقيق.\n\nتنقل الترخيص؟'
     };
   }
   return { ok: true, needsConfirm: false, transfersLeft: left };

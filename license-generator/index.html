@@ -25,15 +25,15 @@
     </p>
 
     <ol>
-      <li>أول استخدام فقط — ولّد زوج مفاتيح لهذا البرنامج:
-        <code>node keygen.cjs</code>
+      <li>المولّد القانوني للبيع هو AgriPlus Activator عند المالك. الأداة دي مساعدة ولازم تطابقه.</li>
+      <li>الهاتف والحاسوب نفس المنتج PROD-002 بمفتاحين مختلفين — ما توحّدهمش، وPROD-006 القديم مات.</li>
+      <li>لكل عميل جديد، اطلب منه بصمة الجهاز (Machine ID) من شاشة الإعدادات → زر "نسخ"، ثم كود هاتف:
+        <code>node generate.cjs &lt;MACHINE_ID&gt; DAYS7 --key-dir keys/phone</code>
+        <code>node generate.cjs &lt;MACHINE_ID&gt; PERM --key-dir keys/phone</code>
+        وكود حاسوب بهدف صريح:
+        <code>node generate.cjs &lt;MACHINE_ID&gt; YEAR 1 --target pc --key-dir keys/pc</code>
       </li>
-      <li>الصق المفتاح العام الناتج داخل <code>electron/license.cjs</code> (مكان PUBLIC_KEY_PEM) في المشروع الرئيسي.</li>
-      <li>لكل عميل جديد، اطلب منه بصمة الجهاز (Machine ID) من شاشة الإعدادات → زر "نسخ"، ثم:
-        <code>node generate.cjs &lt;MACHINE_ID&gt; PERM</code>
-        <code>node generate.cjs &lt;MACHINE_ID&gt; YEAR 1</code>
-      </li>
-      <li>أرسل الكود الناتج للعميل، فيلصقه في شاشة "إدخال كود التفعيل" داخل البرنامج.</li>
+      <li>اتأكد من بصمة المفتاح المطبوعة قبل ما تبعت الكود للعميل.</li>
     </ol>
 
     <div class="warn">

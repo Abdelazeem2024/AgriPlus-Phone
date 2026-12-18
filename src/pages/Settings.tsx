@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../store/AppContext';
 import { licenseBadge } from '../lib/licenseDisplay';
 import { isEncryptedEnvelope, decryptTextAtRest } from '../lib/atRestCrypto';
@@ -19,7 +19,9 @@ import { FilePicker } from '@capawesome/capacitor-file-picker';
 import { Download, Upload, Save, Key, Image as ImageIcon, Trash2 } from 'lucide-react';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { localDateString } from '../lib/utils';
+import { profitGateLocked, PROFIT_LOCKED_LABEL } from '../lib/profitGate';
 import AIVoiceSettings from '../components/AIVoiceSettings';
+import { convertLogoToPng, isSupportedLogoMime, LOGO_FORMAT_MESSAGE } from '../lib/logoImage';
 
 export default function Settings() {
   const { data, updateSettings, clearAllData, activateLicenseSecure, deactivateLicense, issueLicenseTransfer, redeemLicenseTransfer, correctUnknownCost, trialDaysLeft, licenseValid, recordIntegritySignal, safetyBackups, restoreSafetyBackup } = useApp();
@@ -36,6 +38,9 @@ export default function Settings() {
   const [wipeConfirmWord, setWipeConfirmWord] = useState('');
   const [msg, setMsg] = useState('');
   const [exporting, setExporting] = useState(false);
+  // M-082: قفل تصدير التشخيص ضد الدوسة المزدوجة
+  const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
+  const exportingDiagnosticsRef = useRef(false);
   const [, setRescueRefresh] = useState(0);
   // U-039: نسخ ملفات ما قبل التحديث في مجلد التطبيق — كانت بلا سرد/استرجاع
   const [updateBackupFiles, setUpdateBackupFiles] = useState<UpdateBackupFileInfo[]>([]);
@@ -51,6 +56,8 @@ export default function Settings() {
   const [updateNeedsPermission, setUpdateNeedsPermission] = useState(false);
   // AGP-092: رقم الإصدار المعروض — المستخدم يقدر يتخطاه فيقفل إشعاره
   const [updateVersion, setUpdateVersion] = useState<number | null>(null);
+  // B5/F-04: سؤال التحديث ظاهر ومستني موافق/لاحقًا
+  const [updatePrompt, setUpdatePrompt] = useState(false);
   // U-081: فحص تحديث تلقائي — قرار مالك صريح
   const [autoUpdateCheck, setAutoUpdateCheck] = useState(() => autoUpdateCheckEnabled());
   // U-014: رمز نقل الترخيص الموقّع
@@ -64,51 +71,50 @@ export default function Settings() {
   const unknownCostIssues = useMemo(() => listUnknownCostIssues(data), [data]);
 
   /**
-   * المسار الكامل من الشاشة: فحص ⇒ تنزيل ⇒ تحقق (حجم/بصمة) ⇒ شاشة موافقة النظام.
-   * قبل كده الفحص كان بيمشي بـautoInstall:false ومفيش أي حاجة بتعمل الضغطة اللي
-   * بعديه، فالتحديث كان بيقف عند «فيه تحديث».
+   * B5/F-04 (نص المالك حرفياً): «البحث عن تحديثات» ⇒ «جاري البحث» ⇒
+   * أحدث نسخة: «أنت على أحدث نسخة من البرنامج» / فيه أحدث:
+   * «يوجد تحديث، هل تريد التحديث الآن؟» موافق/لاحقًا ⇒ موافق تنزيل وتثبيت
+   * مباشرة. لا نص زائد في المسار ده.
    */
-  const downloadAndInstallUpdate = async () => {
+  const runUpdateFlow = async (install: boolean) => {
     setUpdateBusy(true);
-    setUpdateMsg('بيفحص التحديث...');
+    setUpdateMsg(install ? '' : 'جاري البحث');
+    setUpdatePrompt(false);
     setUpdateNeedsPermission(false);
-    setUpdateVersion(null);
+    if (!install) setUpdateVersion(null);
     try {
       const au: any = await import('../lib/appUpdate');
-      // AGP-095: نسخة البيانات قبل أي تثبيت. المسار بيوقف التثبيت لو النسخة
-      // مأخدتش، فبنوصّل الكاتب بالبيانات الحالية من الذاكرة (مش من التخزين).
-      // U-046: تفريغ الحفظ المنتظَر على القرص الأول، بعدين نسخة من أحدث حالة
+      // AGP-095: نسخة البيانات قبل أي تثبيت (من الذاكرة بعد تفريغ الحفظ)
       au.setUpdateSafetyWriter(async () => {
         await flushToSqlite().catch(() => false);
         return writePreUpdateBackup(data);
       });
-      // U-045/U-011: نفس قفل الفحص الواحد + تقدّم تنزيل معروض بلا تعقيد
       const res = await au.runManualUpdateCheck({
         currentVersionCode: au.currentVersionCode(),
+        autoInstall: install,
         onProgress: (got: number, total: number) => {
           const pct = total > 0 ? Math.floor((got / total) * 100) : 0;
           setUpdateMsg(`بينزّل التحديث... ${pct}%`);
         }
       });
-      // offline معناه السيرفر/الشبكة مش سليمة — مش «مفيش تحديث». الرسالة لازم تفرّق.
       if (res.state === 'manifest-404') {
-        // 404 حالة صريحة مش «شبكة واقعة»: قناة التحديث لسه مش منشورة.
         setUpdateMsg('قناة التحديث غير منشورة بعد (404) — بيان التحديث مش موجود على GitHub. ده مش معناه إن مفيش تحديث؛ النشر لسه ما حصلش.');
-        setUpdateBusy(false);
         return;
       }
       if ((res as any).offline) {
         setUpdateMsg('تعذّر الفحص: السيرفر أو الشبكة مش متاحين دلوقتي. هيتم إعادة المحاولة — مش معنى إن مفيش تحديث.');
-        setUpdateBusy(false);
         return;
       }
-      // AGP-093 / AGP-095: كل حالة ليها رسالتها وزرارها — مفيش «فيه تحديث»
-      // بلا خطوة تالية، ومفيش تثبيت بلا نسخة بيانات.
       setUpdateNeedsPermission(!!(res as any).needsPermission);
       setUpdateVersion(res.manifest ? res.manifest.versionCode : null);
+      if (!install && res.state === 'available') {
+        setUpdateMsg('');
+        setUpdatePrompt(true);
+        return;
+      }
       const map: Record<string, string> = {
         disabled: 'التحديث مش متظبّط على الجهاز ده (مفتاح التحديث العام مش موجود).',
-        none: 'أنت على أحدث نسخة.',
+        none: 'أنت على أحدث نسخة من البرنامج',
         available: (res as any).needsPermission
           ? 'فيه تحديث، بس محتاج إذن «تثبيت تطبيقات غير معروفة» من إعدادات النظام.'
           : (res as any).backupFailed
@@ -124,6 +130,8 @@ export default function Settings() {
       setUpdateBusy(false);
     }
   };
+  const checkForUpdates = () => { void runUpdateFlow(false); };
+  const confirmUpdate = () => { void runUpdateFlow(true); };
 
   /** AGP-093: فتح شاشة «تثبيت تطبيقات غير معروفة» — الدالة كانت بلا أي مستدعي */
   const openInstallPermission = async () => {
@@ -131,29 +139,21 @@ export default function Settings() {
       const au: any = await import('../lib/appUpdate');
       const r = await au.openInstallSettings();
       setUpdateMsg(r.ok
-        ? 'فتحت إعدادات التثبيت. اسمح للبرنامج بـ«تثبيت تطبيقات غير معروفة»، وبعدين اضغط «تنزيل وتثبيت التحديث» تاني.'
+        ? 'فتحت إعدادات التثبيت. اسمح للبرنامج بـ«تثبيت تطبيقات غير معروفة»، وبعدين اضغط «البحث عن تحديثات» تاني.'
         : 'تعذّر فتح إعدادات التثبيت: ' + (r.reason || 'سبب غير معروف'));
     } catch (e: any) {
       setUpdateMsg('تعذّر فتح إعدادات التثبيت: ' + String(e?.message || e));
     }
   };
 
-  /** U-043 «لاحقًا»: تأجيل الإشعار أسبوع، مش تخطي نهائي */
-  const snoozeUpdateVersion = async () => {
-    if (!updateVersion) return;
-    const au: any = await import('../lib/appUpdate');
-    au.snoozeVersion(updateVersion);
-    setUpdateMsg('تمام، هنفكّرك بالتحديث بعد أسبوع. وتقدر تحدّث يدويًا من هنا في أي وقت.');
-    setUpdateVersion(null);
-    setUpdateNeedsPermission(false);
-  };
-
-  /** AGP-092: تخطي إصدار — بيقفل إشعاره، ولسه ممكن ترجع تحدّث يدوياً */
-  const skipUpdateVersion = async () => {
-    if (!updateVersion) return;
-    const au: any = await import('../lib/appUpdate');
-    au.dismissVersion(updateVersion);
-    setUpdateMsg(`اتسجّل إنك تخطيت الإصدار ده (${updateVersion}) — مش هيطلعلك إشعار ليه تاني.`);
+  /** B5/F-04 «لاحقًا»: تأجيل الإشعار أسبوع بصمت — الفحص اليدوي يفضل شغال */
+  const laterUpdate = async () => {
+    if (updateVersion) {
+      const au: any = await import('../lib/appUpdate');
+      au.snoozeVersion(updateVersion);
+    }
+    setUpdatePrompt(false);
+    setUpdateMsg('');
     setUpdateVersion(null);
     setUpdateNeedsPermission(false);
   };
@@ -218,7 +218,12 @@ export default function Settings() {
         // U-047: منتقي ملفات النظام بلا إذن كاميرا/تخزين عام
         const result = await FilePicker.pickFiles({ types: ['image/*'], readData: true, limit: 1 });
         const file: any = result.files?.[0];
-        if (file?.data) setForm({ ...form, logo: `data:${file.mimeType || 'image/png'};base64,${file.data}` });
+        if (file?.data) {
+          // M-077: تحويل PNG وقت الرفع، وصيغة مش مدعومة رسالتها صريحة
+          if (!isSupportedLogoMime(file.mimeType)) { appAlert(LOGO_FORMAT_MESSAGE); return; }
+          const png = await convertLogoToPng(`data:${file.mimeType};base64,${file.data}`);
+          setForm({ ...form, logo: png });
+        }
       } catch (e: any) {
         if (e?.message?.toLowerCase().includes('cancel')) return; // المستخدم ألغى — ليس خطأً
         appAlert('تعذّر اختيار الشعار: ' + (e?.message || 'خطأ غير معروف'));
@@ -228,12 +233,16 @@ export default function Settings() {
     // سطح المكتب: عنصر اختيار ملف عادي (يعمل بشكل طبيعي تماماً هنا)
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*';
+    input.accept = 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml';
     input.onchange = () => {
       const file = input.files?.[0];
       if (!file) return;
+      if (!isSupportedLogoMime(file.type)) { appAlert(LOGO_FORMAT_MESSAGE); return; }
       const reader = new FileReader();
-      reader.onload = () => setForm({ ...form, logo: reader.result as string });
+      reader.onload = async () => {
+        try { setForm({ ...form, logo: await convertLogoToPng(reader.result as string) }); }
+        catch { appAlert(LOGO_FORMAT_MESSAGE); }
+      };
       reader.readAsDataURL(file);
     };
     input.click();
@@ -242,9 +251,14 @@ export default function Settings() {
   const handleRemoveLogo = () => setForm({ ...form, logo: undefined });
 
   const handleExport = async () => {
+    // M-002: النسخة الشاملة شايلة كل التكاليف — نفس بوابة الأرباح
+    if (profitGateLocked(data.settings)) {
+      appAlert(`${PROFIT_LOCKED_LABEL} — افتح صفحة الأرباح بكلمة المرور الأول وبعدها صدّر النسخة الشاملة.`);
+      return;
+    }
     try {
       const json = await exportToJSONAsync();
-      const filename = sanitizeExportFilename(`agri-plus-backup-${localDateString()}.json`, 'agri-plus-backup.json');
+      const filename = sanitizeExportFilename(`نسخة-احتياطية-${localDateString()}.json`, 'نسخة-احتياطية.json');
 
       if (isCapacitorNative()) {
         // على الهاتف: أسلوب "<a download>" غير موثوق داخل WebView أندرويد —
@@ -398,7 +412,7 @@ export default function Settings() {
   // إلغاء التفعيل: مسار صريح (مش حفظ بكود فاضي). بيطلب تأكيد، وبيمسح
   // سجل التفعيل وصف الترخيص، ويسيب معرّف الجهاز زي ما هو.
   const handleClearActivation = async () => {
-    if (!window.confirm('إلغاء التفعيل على هذا الجهاز؟ البرنامج هيرجع لوضع التجربة، وتقدر تفعّله تاني بنفس الكود.')) return;
+    if (!appConfirm('إلغاء التفعيل على هذا الجهاز؟ البرنامج هيرجع لوضع التجربة، وتقدر تفعّله تاني بنفس الكود.')) return;
     try {
       const api = (window as any).electronAPI;
       if (api?.licenseClear) {
@@ -446,7 +460,7 @@ export default function Settings() {
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 space-y-2">
         {isCapacitorNative() && (
           <label className="flex items-center justify-between gap-3 cursor-pointer">
-            <span className="text-sm font-medium">التحديث التلقائي</span>
+            <span className="text-sm font-medium text-slate-900 dark:text-slate-100">التحديث التلقائي</span>
             <input
               type="checkbox"
               data-testid="auto-update-check-toggle"
@@ -461,10 +475,7 @@ export default function Settings() {
             يتيمة. الاسترجاع بمعاينة الاستيراد نفسها، والحذف صريح. */}
         {updateBackupFiles.length > 0 && (
           <div data-testid="update-backup-files" className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
-            <p className="text-sm font-medium">نسخ ملفات قبل التحديث ({updateBackupFiles.length})</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              نسخ محمية اتاخدت قبل تثبيت تحديثات سابقة ومحفوظة في مجلد التطبيق (بلا كود تفعيل ولا أسرار أقفال، ومشفّرة بمفتاح الجهاز لو متاح — للاسترجاع على نفس الجهاز). أحدث ٥ بس بيبقوا، والاسترجاع بيمر على معاينة الاستيراد وفحص البصمة ونسخة أمان من الحالة الحالية بتتاخد الأول.
-            </p>
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">نسخ ملفات قبل التحديث ({updateBackupFiles.length})</p>
             <div className="space-y-1 max-h-48 overflow-auto">
               {updateBackupFiles.map(b => (
                 <div key={b.name} className="flex items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
@@ -504,9 +515,9 @@ export default function Settings() {
 
         {isCapacitorNative() && (<>
         <div className="flex flex-wrap gap-2">
-          <button onClick={downloadAndInstallUpdate} disabled={updateBusy}
+          <button onClick={checkForUpdates} disabled={updateBusy} data-testid="check-for-updates"
             className="px-4 py-2.5 rounded-xl bg-secondary text-white text-sm disabled:opacity-60">
-            {updateBusy ? 'بيشتغل...' : 'تنزيل وتثبيت التحديث'}
+            البحث عن تحديثات
           </button>
           {updateNeedsPermission && (
             <button onClick={openInstallPermission}
@@ -514,43 +525,38 @@ export default function Settings() {
               فتح إعدادات التثبيت
             </button>
           )}
-          {updateVersion && (
-            <button onClick={snoozeUpdateVersion}
-              className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm">
-              لاحقًا
-            </button>
-          )}
-          {updateVersion && (
-            <button onClick={skipUpdateVersion}
-              className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm">
-              تخطي الإصدار ده
-            </button>
-          )}
         </div>
+        {updatePrompt && (
+          <div data-testid="update-prompt" className="space-y-2">
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">يوجد تحديث، هل تريد التحديث الآن؟</p>
+            <div className="flex flex-wrap gap-2">
+              <button onClick={confirmUpdate} disabled={updateBusy} data-testid="update-confirm"
+                className="px-4 py-2.5 rounded-xl bg-secondary text-white text-sm disabled:opacity-60">
+                موافق
+              </button>
+              <button onClick={laterUpdate} disabled={updateBusy} data-testid="update-later"
+                className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm">
+                لاحقًا
+              </button>
+            </div>
+          </div>
+        )}
         {updateMsg && <p className="text-xs text-slate-600 dark:text-slate-300">{updateMsg}</p>}
         </>)}
       </div>
 
       <div>
         <h2 className="text-2xl font-bold">الإعدادات</h2>
-        <p className="text-sm text-slate-500">بيانات الشركة والنسخ الاحتياطي والترخيص</p>
-        <p className="text-xs mt-1 text-slate-400">
-          محرك التخزين: {
-            getStorageMode() === 'sqlite' ? 'SQLite (قاعدة بيانات احترافية)'
-            : getStorageMode() === 'capacitor-sqlite' ? 'SQLite (قاعدة بيانات احترافية على الجهاز)'
-            : 'localStorage (وضع المتصفح)'
-          }
-        </p>
       </div>
 
       {msg && <div className="bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300 px-4 py-2 rounded-xl text-sm">{msg}</div>}
 
       {/* Company */}
       <div className="bg-surface rounded-2xl p-6 shadow-soft border border-slate-100 dark:border-slate-700 space-y-4">
-        <h3 className="font-bold">بيانات الشركة</h3>
+        <h3 className="font-bold">بيانات المحل</h3>
 
         <div>
-          <label className="text-xs text-slate-500 block mb-2">شعار المحل (يظهر أعلى كل التقارير)</label>
+          <label className="text-xs text-slate-600 dark:text-slate-300 block mb-2">شعار المحل</label>
           <div className="flex items-center gap-3">
             {form.logo ? (
               <img src={form.logo} alt="الشعار" className="w-16 h-16 rounded-xl object-contain border border-slate-200 dark:border-slate-600 bg-white" />
@@ -570,12 +576,18 @@ export default function Settings() {
           </div>
         </div>
 
-        <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="اسم الشركة (يظهر في التقارير)"
+        <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="اسم المحل"
           className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
-        <input value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} placeholder="رقم الهاتف (يظهر في التقارير)"
+        <input value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} placeholder="رقم الهاتف"
           className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
         <input value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="العنوان"
           className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
+        <label className="block">
+          <span className="text-xs text-slate-600 dark:text-slate-300 block mb-1">العملة</span>
+          <input value={form.currency || ''} onChange={e => setForm({ ...form, currency: e.target.value })} placeholder="ج.م"
+            data-testid="settings-currency"
+            className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
+        </label>
 
         <button onClick={handleSave} className="flex items-center gap-2 bg-secondary text-white px-5 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Save className="w-4 h-4" /> حفظ الإعدادات
@@ -585,28 +597,35 @@ export default function Settings() {
       {/* Backup */}
       <div className="bg-surface rounded-2xl p-6 shadow-soft border border-slate-100 dark:border-slate-700 space-y-4">
         <h3 className="font-bold">النسخ الاحتياطي والاستيراد</h3>
-        <p className="text-xs text-amber-700 dark:text-amber-300">
-          ⚠️ ملف التصدير شامل كل حاجة: كل البيانات والصور والإعدادات وكلمات المرور وكود التفعيل.
-          احفظه زي كلمة السر بالظبط — ما تبعتهوش واتساب ولا تشاركه مع حد.
-        </p>
+        <p className="text-xs text-amber-700 dark:text-amber-300">⚠️ ملف شامل وحساس — احفظه في مكان آمن وما تشاركهوش.</p>
         <div className="flex flex-wrap gap-3">
+          {/* M-056 (قرار المالك): التصدير مفتوح حتى بعد انتهاء الترخيص */}
           <button onClick={handleExport} disabled={exporting} className="flex items-center gap-2 bg-slate-800 text-white px-4 py-2.5 rounded-xl text-sm hover:bg-slate-700 disabled:opacity-50">
-            <Download className="w-4 h-4" /> تصدير JSON
+            <Download className="w-4 h-4" /> نسخة احتياطية
           </button>
           <button
+            disabled={exportingDiagnostics}
             onClick={async () => {
-              // U-037: كان Blob + a.download بلا مسار هاتف (صامت في WebView) —
-              // نفس مسار الحفظ الموحّد: Filesystem + Share على الهاتف
-              const json = buildDiagnostics(data, { storageMode: getStorageMode() });
-              const filename = `agri-plus-diagnostics-${localDateString()}.json`;
-              const res = await saveFileOnDevice(filename, json, { mime: 'application/json' });
-              if (!res.success && !res.canceled) {
-                appAlert('تعذّر تصدير التشخيص: ' + (res.message || 'خطأ غير معروف'));
+              if (exportingDiagnosticsRef.current) return;
+              exportingDiagnosticsRef.current = true;
+              setExportingDiagnostics(true);
+              try {
+                // U-037: كان Blob + a.download بلا مسار هاتف (صامت في WebView) —
+                // نفس مسار الحفظ الموحّد: Filesystem + Share على الهاتف
+                const json = buildDiagnostics(data, { storageMode: getStorageMode() });
+                const filename = `ملف-تشخيص-${localDateString()}.json`;
+                const res = await saveFileOnDevice(filename, json, { mime: 'application/json' });
+                if (!res.success && !res.canceled) {
+                  appAlert('تعذّر تصدير التشخيص: ' + (res.message || 'خطأ غير معروف'));
+                }
+              } finally {
+                exportingDiagnosticsRef.current = false;
+                setExportingDiagnostics(false);
               }
             }}
-            className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-600"
+            className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-600 disabled:opacity-50"
           >
-            <Download className="w-4 h-4" /> تصدير التشخيص
+            <Download className="w-4 h-4" /> {exportingDiagnostics ? 'جاري التصدير' : 'تصدير التشخيص'}
           </button>
           {/* الصفوف القديمة اللي فضلت غامضة: تظهر للعميل بدل ما تفضل مكتومة */}
           {(() => {
@@ -623,11 +642,11 @@ export default function Settings() {
           })()}
           {isCapacitorNative() ? (
             <button onClick={handleImportMobile} className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-600">
-              <Upload className="w-4 h-4" /> استيراد JSON
+              <Upload className="w-4 h-4" /> استيراد نسخة
             </button>
           ) : (
             <label className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm cursor-pointer hover:bg-slate-200 dark:hover:bg-slate-600">
-              <Upload className="w-4 h-4" /> استيراد JSON
+              <Upload className="w-4 h-4" /> استيراد نسخة
               <input type="file" accept=".json" onChange={handleImport} className="hidden" />
             </label>
           )}
@@ -642,9 +661,7 @@ export default function Settings() {
           return (
             <div data-testid="safety-backups" className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
               <p className="text-sm font-medium">نسخ أمان على الجهاز ({backups.length})</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                نسخة بتتاخد أوتوماتيك قبل كل استيراد وقبل أي مسح. الاسترجاع بيرجّع كل حاجة زي ما كانت في اللحظة دي، بما فيها الإعدادات وكود التفعيل (والتفعيل بيتحقق على الجهاز ده).
-              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">للاسترجاع على نفس الجهاز.</p>
               <div className="space-y-1 max-h-48 overflow-auto">
                 {backups.map(b => (
                   <div key={b.key} className="flex items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
@@ -703,9 +720,6 @@ export default function Settings() {
           return (
             <div data-testid="rescue-backups" className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
               <p className="text-sm font-medium">نسخ إنقاذ على الجهاز ({items.length})</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                نسخ اتاخدت أوتوماتيك عند تلف أو قبل تحديث، وهي محمية على الجهاز (بلا كود تفعيل ولا أسرار أقفال، ومشفّرة بمفتاح الجهاز لو متاح) للاسترجاع على نفس الجهاز بس. الاسترجاع بيمر على فحص الاستيراد والبصمة، ونسخة أمان من الحالة الحالية بتتاخد الأول. النسخة التالفة فعلاً هتترفض برسالة واضحة، ونسخة الإنقاذ برّه الجهاز هي التصدير اليدوي الشامل.
-              </p>
               <div className="space-y-1 max-h-48 overflow-auto">
                 {items.map(b => (
                   <div key={b.key} className="flex items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
@@ -748,13 +762,10 @@ export default function Settings() {
           <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-700 cursor-pointer">
             <div>
               <p className="text-sm font-medium">نسخة احتياطية تلقائية يومية</p>
-              <p className="text-xs text-slate-400 mt-0.5">تُحفَظ صامتة كل يوم مشفّرة بمفتاح الجهاز وبلا كود التفعيل وأسرار الأقفال، ويُحتفَظ بآخر 14 نسخة فقط — للاسترجاع على نفس الجهاز. نسخة الإنقاذ برّه الجهاز هي «نسخة احتياطية» اليدوية الشاملة</p>
-              {/* S1: النسخة اليومية جوه مجلد التطبيق (Android/data) — مش ظاهرة في تطبيق الملفات وبتتمسح مع حذف التطبيق */}
-              <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
-                تنبيه: النسخة اليومية جوه مجلد التطبيق نفسه. لو حذفت التطبيق أو مسحت بياناته، النسخ دي بتتمسح معاه.
-                خد نسخة على مكان بره التطبيق من زرار «نسخة احتياطية» قبل أي تحديث أو حذف.
-              </p>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">مجلد المستندات (AgriPlus-Backups)</p>
+              {/* B1/M-040: اليومية في مجلد المستندات العام (Documents/AgriPlus-Backups) مش Android/data */}
+              <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">قبل الحذف: نسخة احتياطية برّه الجهاز.</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                 آخر نسخة: {data.settings?.lastMobileBackupDate || 'لم تُؤخذ بعد'}
               </p>
             </div>
@@ -771,7 +782,7 @@ export default function Settings() {
           <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-700 cursor-pointer">
             <div>
               <p className="text-sm font-medium">قفل عند فتح التطبيق (بصمة أو قفل الشاشة)</p>
-              <p className="text-xs text-slate-400 mt-0.5">يطلب بصمتك أو قفل الجهاز (نمط/PIN/كلمة سر) عند كل فتح. لو مفيش بصمة ولا قفل شاشة، التطبيق مايفتحش.</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">عند كل فتح.</p>
             </div>
             <input
               type="checkbox"
@@ -785,7 +796,7 @@ export default function Settings() {
         {isCapacitorNative() && (
           <div className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
             <p className="text-sm font-medium">رقم سري بديل للقفل</p>
-            <p className="text-xs text-slate-400">لو الجهاز مفيهوش بصمة أو البصمة فشلت، الرقم السري ده بيفتح البرنامج. ٦ أرقام على الأقل، وممنوع المتسلسل (123456) والمكرر (121212).</p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">٦ أرقام على الأقل.</p>
             {data.settings?.appLockPinHash && (
               <input
                 type="password"
@@ -856,7 +867,7 @@ export default function Settings() {
       
       <div className="bg-surface rounded-2xl p-6 shadow-soft border border-red-200 dark:border-red-900/50 space-y-4">
         <h3 className="font-bold text-red-600 dark:text-red-400">حذف جميع البيانات</h3>
-        <p className="text-sm text-slate-500 dark:text-slate-400">يحذف العملاء والأصناف والفواتير وكل الحركات. لا يمكن التراجع. يتطلب كلمة مرور الأرباح.</p>
+        <p className="text-sm text-slate-500 dark:text-slate-400">لا يمكن التراجع.</p>
         <input type="password" value={wipePassword} onChange={e => setWipePassword(e.target.value)}
           placeholder="كلمة مرور الأرباح للتأكيد"
           className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-red-500" />
@@ -880,10 +891,7 @@ export default function Settings() {
         return (
           <div data-testid="unknown-cost-fix" className="bg-surface rounded-2xl p-6 shadow-soft border border-amber-200 dark:border-amber-800 space-y-3">
             <h3 className="font-bold">تكاليف مجهولة/غير مؤكدة قديمة ({issues.length})</h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              دي بنود تكلفتها مش مسجلة، فالرصيد والربح وقيمة المخزون بيقولوا «مش محسوب» بدل رقم واثق غلط.
-              لو عرفت التكلفة من مصدر حقيقي (فاتورة مورد/كشف حساب)، صحّحها هنا مرة واحدة وهتنعكس على الرصيد والكشف والربح والمخزون، وبيتسجل التصحيح في سجل التدقيق. مفيش تخمين تلقائي أبدًا.
-            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">صحّح من فاتورة المورد.</p>
             <select
               value={selected.id}
               onChange={e => setUnknownFixId(e.target.value)}
@@ -920,7 +928,7 @@ export default function Settings() {
                 const res = correctUnknownCost(selected.id, ratio > 0
                   ? { sourceUnitCost: cost, sourceRatioPercent: ratio, sourceNote: unknownFixSource }
                   : { unitCost: cost, sourceNote: unknownFixSource });
-                appAlert(res.message);
+                if (!res.duplicate) appAlert(res.message);
                 if (res.ok) { setUnknownFixCost(''); setUnknownFixRatio(''); setUnknownFixSource(''); setUnknownFixId(''); }
               }}
               className="px-4 py-2 rounded-xl bg-secondary text-white text-sm"
@@ -953,7 +961,7 @@ export default function Settings() {
         })()}
         <div>
           <label className="text-xs text-slate-500 block mb-1">
-            {isCapacitorNative() ? 'معرّف الجهاز (Device ID)' : 'معرف الجهاز (Machine ID)'}
+            {'معرّف الجهاز'}
           </label>
           <div className="flex gap-2">
             <input readOnly value={machineId} placeholder={deviceIdError ? 'تعذّر قراءة معرّف الجهاز' : ''} className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-sm font-mono" />
@@ -980,12 +988,20 @@ export default function Settings() {
               if (!warn) return null;
               return <div data-testid="license-warning" className="text-xs text-amber-700 dark:text-amber-300 mb-2">{warn}</div>;
             })()}
+            {/* B1/M-027: كود مستورد معلّق — استعماله صريح من هنا */}
+            {(data.license as any)?.pendingLicenseCode && (
+              <button type="button" data-testid="pending-license-use"
+                onClick={() => setLicenseCode(String((data.license as any).pendingLicenseCode))}
+                className="px-4 py-2 rounded-xl bg-amber-100 dark:bg-amber-900/40 text-sm">
+                استعمال الكود المعلّق من الاستيراد
+              </button>
+            )}
             <input value={licenseCode} onChange={e => setLicenseCode(e.target.value)} placeholder="أدخل كود التفعيل"
               className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
             <button onClick={handleActivate} className="bg-secondary text-white px-5 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
               تفعيل
             </button>
-            <p className="text-xs text-slate-400">اطلب كود التفعيل من البائع بعد إرسال Machine ID. اطلب كود التفعيل من البائع باستخدام Machine ID</p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">ابعت معرّف الجهاز للبائع.</p>
             {/* إلغاء التفعيل على الجهاز ده: لنقل الترخيص لجهاز آخر */}
             <button
               data-testid="license-clear"
@@ -998,15 +1014,11 @@ export default function Settings() {
             {isCapacitorNative() && (
               <div data-testid="license-transfer" className="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-2">
                 <p className="text-sm font-medium">نقل الترخيص لجهاز جديد برمز موقّع</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  إصدار الرمز بيعطّل الترخيص على الجهاز ده فورًا وبيحسب نقلة من الحد الأقصى.
-                  على الجهاز الجديد ادخل كود التفعيل ورمز النقل مع بعض خلال ٣٠ يوم، وكل رمز بيستعمل مرة واحدة.
-                  لو النقلة ما تمتش، نفس الرمز مع الكود هنا بيرجّع التفعيل. بلا خادم، الرمز ما بيبطلش نسخة على جهاز ما أصدرش رمزًا أصلاً.
-                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300">بيعطّل الجهاز ده فورًا.</p>
                 <button
                   data-testid="license-transfer-issue"
                   onClick={async () => {
-                    if (!window.confirm('إصدار رمز نقل هيعطّل الترخيص على الجهاز ده فورًا ويحسب نقلة. تكمل؟')) return;
+                    if (!appConfirm('إصدار رمز نقل هيعطّل الترخيص على الجهاز ده فورًا ويحسب نقلة. تكمل؟')) return;
                     const res = await issueLicenseTransfer();
                     if (res.token) setTransferToken(res.token);
                     appAlert(res.message);
