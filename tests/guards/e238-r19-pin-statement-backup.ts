@@ -11,7 +11,15 @@ const read = (p: string) => readFileSync(new URL('../../' + p, import.meta.url),
 const h = await hashPin('4821');
 // R38b (E-02/E-04): التجزئة بقت PBKDF2 بملح — مش sha256 خام ٦٤ حرف.
 assert.ok(/^pbkdf2\$\d+\$[0-9a-f]+\$[0-9a-f]{64}$/.test(h), `التخزين مُجزَّأ PBKDF2 بملح — طلع ${h.slice(0, 40)}`);
-assert.ok(!h.includes('4821'), 'الرقم نفسه مش مخزَّن كنص');
+// الرقم نفسه مش مخزَّن: بنفحص الحقول لا جزءًا نصيًا — الملح/التجزئة hex
+// عشوائيين وممكن يحتوا «4821» بالصدفة فيقع الحارس رغم سلامة التخزين.
+const hParts = h.split('$');
+assert.strictEqual(hParts.length, 4, 'الصيغة المخزنة ٤ حقول بس: pbkdf2$iterations$salt$hash');
+assert.ok(hParts.every(p => p !== '4821'), 'ولا حقل من الحقول هو الرقم نفسه');
+assert.strictEqual(hParts[2].length, 32, 'الملح ١٦ بايت hex');
+assert.strictEqual(hParts[3].length, 64, 'التجزئة ٣٢ بايت hex');
+const h2 = await hashPin('4821');
+assert.notStrictEqual(h2, h, 'نفس الرقم مرتين ⇒ ملح مختلف وتجزئة مختلفة (مش نص ثابت)');
 assert.strictEqual(await verifyPin('4821', h), true, 'الرقم الصح بيفتح');
 assert.strictEqual(await verifyPin('4822', h), false, 'الرقم الغلط ما بيفتحش');
 assert.strictEqual(await verifyPin('', h), false, 'الخالي ما بيفتحش');
