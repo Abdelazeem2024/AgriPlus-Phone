@@ -295,7 +295,7 @@ export default function RepresentativeStatement() {
               // R21: الورقة اللي بتوصل للمندوب لازم تقول إن الرصيد ناقص، مش تطبع أرقام واثقة
               footerNote: statement.balanceKnown
                 ? undefined
-                : `الرصيد مش محسوب — فيه قيمة غير معروفة (أول مدة أو استلام أو مرتجع) ${statement.periodLabel}: قبل الفترة ${statement.unknownBeforeQty} وحدة، أول مدة واستلامات الفترة ${statement.periodUnknownReceiptQty} وحدة، مرتجعات الفترة ${statement.periodUnknownReturnQty} وحدة). المعروف دائن للمندوب ${formatCurrency(statement.totalDebit)} ومدين على المندوب ${formatCurrency(statement.totalCredit)}`,
+                : `الرصيد مش محسوب — قيمة غير معروفة (أول مدة/استلام/مرتجع) ${statement.periodLabel}: قبل الفترة ${statement.unknownBeforeQty} وحدة، أول مدة واستلامات الفترة ${statement.periodUnknownReceiptQty} وحدة، مرتجعات الفترة ${statement.periodUnknownReturnQty} وحدة). المعروف دائن للمندوب ${formatCurrency(statement.totalDebit)} ومدين على المندوب ${formatCurrency(statement.totalCredit)}`,
               fileName: `كشف-حساب-مندوب-${rep.name}-${localDateString()}.pdf`,
               ltrColumns: [3, 4, 5]
             });

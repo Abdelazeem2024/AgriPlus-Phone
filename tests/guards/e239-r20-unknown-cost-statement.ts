@@ -25,7 +25,7 @@ assert.strictEqual(kb.balance, 300, `500 − 200 = 300 — طلع ${kb.balance}`
 const stmt = readFileSync(new URL('../../src/pages/RepresentativeStatement.tsx', import.meta.url), 'utf8');
 assert.ok(/بتكلفة غير معروفة/.test(stmt), 'الكشف بيقول «بتكلفة غير معروفة» بدل 0.00');
 assert.ok(/!statement\.balanceKnown/.test(stmt), 'والحكم مربوط بمعرفة الرصيد');
-assert.ok(/الرصيد مش محسوب — فيه قيمة غير معروفة \(أول مدة أو استلام أو مرتجع\)/.test(stmt), 'B2+F-09: ولما ميعرفش يحكم بيقول كده صريح (أول مدة أو استلام أو مرتجع)');
+assert.ok(/الرصيد مش محسوب — قيمة غير معروفة \(أول مدة\/استلام\/مرتجع\)/.test(stmt), 'B2+F-09: ولما ميعرفش يحكم بيقول كده صريح (أول مدة/استلام/مرتجع)');
 assert.ok(!/text-xl font-bold text-orange-600 mt-1">\{formatCurrency\(statement\.totalDebit\)\}/.test(stmt.split('بضاعة مستلمة')[1]?.slice(0, 400) || ''), 'القيمة ما بتتعرضش كرقم لما تكون مجهولة');
 
 const mov = readFileSync(new URL('../../src/lib/movements.ts', import.meta.url), 'utf8');
