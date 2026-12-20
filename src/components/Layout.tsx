@@ -38,9 +38,8 @@ export default function Layout() {
           >
             <span className="relative z-10">
               Developed by{' '}
-              <span className="font-bold text-cyan-500 dark:text-cyan-400 raqnova-glow">Raqnova</span>
+              <span className="font-bold text-cyan-700 dark:text-cyan-300">Raqnova</span>
             </span>
-            <span className="raqnova-ray pointer-events-none absolute inset-0 overflow-hidden rounded" aria-hidden />
           </button>
         </footer>
       </div>
@@ -57,7 +56,7 @@ export default function Layout() {
             <div className="flex flex-col items-center text-center space-y-4 pt-2">
               <img src="./raqnova-logo.png" alt="Raqnova" className="w-28 h-28 object-contain" />
               <div>
-                <h3 className="text-xl font-bold text-cyan-500 dark:text-cyan-400">Raqnova</h3>
+                <h3 className="text-xl font-bold text-cyan-700 dark:text-cyan-300">Raqnova</h3>
                 <p className="text-xs text-slate-500 mt-1">Smart Software Solutions</p>
               </div>
               <a

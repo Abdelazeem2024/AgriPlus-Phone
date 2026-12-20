@@ -92,7 +92,7 @@ assert.ok(ctxSrc.includes("visibilityState === 'visible'") && ctxSrc.includes("a
 assert.ok(ctxSrc.includes('awaitPendingPhoneWrite'), 'M-057: مفيش قطع لحفظ جارٍ قبل القفل');
 const topBar = read('src/components/TopBar.tsx');
 assert.ok(topBar.includes('متبقي {trialDaysLeft} يوم تجريبي'), 'شارة التجربة بالنص المطلوب');
-assert.ok(/data-testid="trial-days-left" className="inline /.test(topBar), 'الشارة ظاهرة على الموبايل');
+assert.ok(/data-testid="trial-days-left" className=\{`inline /.test(topBar) && !/trial-days-left" className=\{`[^`]*\bhidden\b/.test(topBar), 'الشارة ظاهرة على الموبايل');
 
 // ── M-056/M-071: التصدير مفتوح بعد الانتهاء، الإنقاذ والتجربة ثابتة ──
 const receiverTrialStart = new Date(Date.now() - 40 * 86400000).toISOString();

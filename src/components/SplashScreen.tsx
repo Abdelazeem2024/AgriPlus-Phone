@@ -23,7 +23,7 @@ export default function SplashScreen({ onFinish }: Props) {
         <img
           src="/logo.png"
           alt="Agri Plus"
-          className="w-48 h-48 object-contain mb-6 drop-shadow-2xl"
+          className="w-48 h-48 object-contain mb-6 "
         />
         <h1 className="text-4xl font-bold text-white mb-2">Agri Plus</h1>
         <p className="text-lg text-emerald-300 font-medium">إدارة ذكية... ونمو مستمر</p>

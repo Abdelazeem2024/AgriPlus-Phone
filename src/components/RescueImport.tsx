@@ -130,8 +130,8 @@ export default function RescueImport({ message, onRetryLoad }: {
       </div>
       <div className="text-center max-w-sm space-y-2">
         <h2 className="font-bold text-lg">إنقاذ البيانات</h2>
-        <p className="text-sm text-white/70 leading-6">{message}</p>
-        <p className="text-xs text-white/50 leading-5">
+        <p className="text-sm text-slate-200 leading-6">{message}</p>
+        <p className="text-xs text-slate-300 leading-5">
           الشاشة دي للاستيراد والاسترجاع بس — مش هتفتح بيانات المحل.
           استورد آخر ملف تصدير شامل عملته من الإعدادات.
         </p>

@@ -24,10 +24,14 @@ type ResultItem =
   | { kind: 'representative'; id: string; label: string; sub: string }
   | { kind: 'invoice'; id: string; label: string; sub: string };
 
-const COLORS = {
-  bg: '#ffffff', border: '#cbd5e1', text: '#0f172a', sub: '#64748b',
-  activeBg: '#eef2f7', aiBg: '#f0fdf4', aiBorder: '#bbf7d0', aiText: '#059669'
-};
+const darkNow = () => typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+const COLORS = new Proxy({} as Record<string,string>, { get: (_t,k:string) => (darkNow() ? {
+  bg: '#1e293b', border: '#475569', text: '#f1f5f9', sub: '#cbd5e1',
+  activeBg: '#334155', aiBg: '#052e22', aiBorder: '#065f46', aiText: '#6ee7b7'
+} : {
+  bg: '#ffffff', border: '#cbd5e1', text: '#0f172a', sub: '#475569',
+  activeBg: '#eef2f7', aiBg: '#f0fdf4', aiBorder: '#bbf7d0', aiText: '#047857'
+})[k] });
 
 export default function GlobalSearch() {
   const { data } = useApp();

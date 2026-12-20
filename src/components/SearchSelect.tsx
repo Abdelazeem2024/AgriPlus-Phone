@@ -35,16 +35,14 @@ type Props = {
  *    الفأرة أو يستخدم الأسهم صراحة ليظهر أي تمييز.
  */
 
-const COLORS = {
-  border: '#cbd5e1',
-  bg: '#ffffff',
-  text: '#0f172a',
-  sub: '#64748b',
-  activeBg: '#eef2f7',
-  emptyText: '#94a3b8',
-  inputBorder: '#cbd5e1',
-  inputBorderFocus: '#059669'
-};
+const darkNow = () => typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+const COLORS = new Proxy({} as Record<string,string>, { get: (_t,k:string) => (darkNow() ? {
+  border: '#475569', bg: '#1e293b', text: '#f1f5f9', sub: '#cbd5e1', activeBg: '#334155',
+  emptyText: '#cbd5e1', inputBorder: '#475569', inputBorderFocus: '#34d399'
+} : {
+  border: '#cbd5e1', bg: '#ffffff', text: '#0f172a', sub: '#475569', activeBg: '#eef2f7',
+  emptyText: '#475569', inputBorder: '#cbd5e1', inputBorderFocus: '#047857'
+})[k] });
 
 export default function SearchSelect({ value, display, options, placeholder, onPick, onQueryChange, maxResults = 20 }: Props) {
   const [open, setOpen] = useState(false);

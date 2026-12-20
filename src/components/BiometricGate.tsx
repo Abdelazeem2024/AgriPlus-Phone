@@ -230,7 +230,7 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
     return (
       <div className="fixed inset-0 z-[9999] bg-primary flex flex-col items-center justify-center gap-5 text-white px-6">
         <Loader2 className="w-9 h-9 animate-spin" />
-        <p className="text-sm text-white/60" data-testid="gate-loading">جارٍ تحميل البيانات...</p>
+        <p className="text-sm text-slate-200" data-testid="gate-loading">جارٍ تحميل البيانات...</p>
       </div>
     );
   }
@@ -252,7 +252,7 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
       </div>
       <div className="text-center max-w-sm">
         <h2 className="font-bold text-lg">Agri Plus</h2>
-        <p className="text-sm text-white/60 mt-2 leading-6" data-testid="biometric-message">{message}</p>
+        <p className="text-sm text-slate-200 mt-2 leading-6" data-testid="biometric-message">{message}</p>
       </div>
       {!checking && gate.showPin && !mustChangePin && (
         <div className="w-full max-w-xs space-y-2">
@@ -296,7 +296,7 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
       )}
       {!checking && mustChangePin && (
         <div className="w-full max-w-xs space-y-2">
-          <p className="text-xs text-amber-300 text-center">رقمك السري القديم قصير وسهل التخمين. عيّن رقماً جديداً (٦ أرقام على الأقل) عشان تكمّل.</p>
+          <p className="text-xs text-amber-300 text-center">عيّن رقماً سرياً جديداً (٦ أرقام على الأقل).</p>
           <input
             type="password" inputMode="numeric" value={newPin}
             onChange={e => { setNewPin(e.target.value); setPinError(''); }}
@@ -321,7 +321,7 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
         <div className="w-full max-w-xs space-y-2 text-center">
           {/* E975 (عيب ١): إنقاذ بعد فشل تحميل مؤكد بس، وبيفتح شاشة
               استيراد/استرجاع مقيدة — مش التطبيق ولا البيانات */}
-          <p className="text-xs text-white/60 leading-5">بيانات البرنامج مش محمّلة. تقدر تفتح شاشة الإنقاذ لاستيراد ملف التصدير الشامل أو استرجاع نسخة من الجهاز.</p>
+          <p className="text-xs text-slate-200 leading-5">البيانات غير محمّلة — افتح الإنقاذ.</p>
           <button
             onClick={() => setShowRescue(true)}
             data-testid="biometric-rescue"

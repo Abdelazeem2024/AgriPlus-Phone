@@ -419,7 +419,7 @@ export default function CustomerReturns() {
               <label className="text-sm font-medium mb-1 block">المبلغ المسترد نقداً للعميل</label>
               <NumberInput value={refundAmount} onChange={setRefundAmount} onInvalid={setRefundInvalid} min={0}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
-              <p className="text-xs text-slate-500 mt-1">لو رجعت للعميل فلوس كاش مع المرتجع اكتبها هنا — بتزيد مديونيته بالقيمة دي في كشف الحساب.</p>
+              <p className="text-xs text-slate-500 mt-1">الكاش المرجّع للعميل.</p>
             </div>
 
             <textarea value={notes} onChange={e => setNotes(e.target.value)} placeholder="ملاحظات"

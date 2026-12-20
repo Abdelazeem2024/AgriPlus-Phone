@@ -7,7 +7,7 @@
  *   VITE_AGRI_ANNOUNCE_PUBKEY_HEX   المفتاح العام للشركة (64 حرف hex)
  * غياب أيٍّ منهما يعطّل الميزة بأمان: لا طلبات ولا أخطاء ولا تعقيد.
  * لا علاقة لهذا بمستودع التحديثات ولا بمفاتيح الترخيص/التحديث.
- * الفحص هادئ: عند فتح البرنامج وبفاصل أدنى 6 ساعات، بلا أي معرّف.
+ * الفحص: فوراً عند فتح البرنامج، ثم كل 6 ساعات وهو مفتوح، بلا أي معرّف.
  */
 import { verifyAsync } from '@noble/ed25519';
 
@@ -175,7 +175,13 @@ export async function unreadAnnouncementCount(): Promise<number> {
  * فحص هادئ: لا شيء إن عُطّلت الميزة أو لم يمر الفاصل الأدنى.
  * يرجع الإعلانات الحالية (من الذاكرة أو بعد جلب ناجح موقّع).
  */
+let refreshInFlight: Promise<Announcement[]> | null = null;
+let refreshInFlightForced = false;
+
 export async function refreshAnnouncements(force = false): Promise<Announcement[]> {
+  if (refreshInFlight && (!force || refreshInFlightForced)) return refreshInFlight;
+  if (refreshInFlight && force) { try { await refreshInFlight; } catch { /* أكمل فحصًا قسريًا */ } if (refreshInFlight) return refreshInFlight; }
+  const run = (async (): Promise<Announcement[]> => {
   const cfg = announcementsConfig();
   if (!cfg) return [];
   const now = Date.now();
@@ -183,7 +189,6 @@ export async function refreshAnnouncements(force = false): Promise<Announcement[
   if (!force && now - last < ANNOUNCE_MIN_INTERVAL_MS) {
     return verifiedCachedAnnouncements(cfg.pubkeyHex, now);
   }
-  try { localStorage.setItem(LAST_CHECK_KEY, JSON.stringify(now)); } catch { /* ignore */ }
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
@@ -199,8 +204,14 @@ export async function refreshAnnouncements(force = false): Promise<Announcement[
     if (!items) return verifiedCachedAnnouncements(cfg.pubkeyHex, now);
     // الكاش = الملف الموقّع كله عشان إعادة التحقق قبل العرض (M-062)
     try { localStorage.setItem(CACHE_KEY, JSON.stringify(parsed)); } catch { /* ignore */ }
+    // آخر فحص = آخر نجاح موقّع فقط؛ فتح بلا إنترنت لا يستهلك نافذة ٦ ساعات.
+    try { localStorage.setItem(LAST_CHECK_KEY, JSON.stringify(now)); } catch { /* ignore */ }
     return items;
   } catch {
     return verifiedCachedAnnouncements(cfg.pubkeyHex, now);
   }
+  })();
+  refreshInFlight = run;
+  refreshInFlightForced = force;
+  try { return await run; } finally { if (refreshInFlight === run) { refreshInFlight = null; refreshInFlightForced = false; } }
 }

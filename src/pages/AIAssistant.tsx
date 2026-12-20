@@ -123,7 +123,7 @@ export default function AIAssistant() {
     <div className="max-w-3xl mx-auto flex flex-col h-full">
       <div className="text-center space-y-2 pt-2 pb-6">
         <h1 className="flex items-center justify-center gap-3 text-3xl font-extrabold text-slate-800 dark:text-white">
-          <span className="inline-flex w-11 h-11 items-center justify-center rounded-2xl bg-gradient-to-br from-secondary to-emerald-700 shadow-lg shadow-emerald-600/30">
+          <span className="inline-flex w-11 h-11 items-center justify-center rounded-2xl bg-gradient-to-br from-secondary to-emerald-700 shadow-sm">
             <Sparkles className="w-6 h-6 text-white" />
           </span>
           <span>مساعد Agri Plus الذكي</span>

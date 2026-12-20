@@ -52,7 +52,7 @@ export default function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
           </div>
           <div className="flex-1 min-w-0">
             <h1 className="font-bold text-lg leading-tight">Agri Plus</h1>
-            <p className="text-xs text-white/60">إدارة ذكية... ونمو مستمر</p>
+            <p className="text-xs text-slate-200">إدارة ذكية... ونمو مستمر</p>
           </div>
           <button onClick={onCloseMobile} className="md:hidden p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-white/10 shrink-0">
             <X className="w-5 h-5" />
@@ -70,7 +70,7 @@ export default function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
                   'flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all',
                   isActive
                     ? 'bg-secondary text-white shadow-md'
-                    : 'text-white/70 hover:bg-white/10 hover:text-white'
+                    : 'text-slate-200 hover:bg-white/10 hover:text-white'
                 )
               }
             >
@@ -79,7 +79,7 @@ export default function Sidebar({ mobileOpen, onCloseMobile }: SidebarProps) {
             </NavLink>
           ))}
         </nav>
-        <div className="p-4 border-t border-white/10 text-center text-xs text-white/40">
+        <div className="p-4 border-t border-white/10 text-center text-xs text-slate-300">
           الإصدار {String(appVersion)}
         </div>
       </aside>

@@ -31,15 +31,16 @@ function showNextAlert() {
   overlay.setAttribute('aria-modal', 'true');
   overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(2,6,23,.55);direction:rtl';
   const box = document.createElement('div');
-  box.style.cssText = 'background:#fff;color:#0f172a;border-radius:16px;padding:20px;max-width:420px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.35);font-family:Tahoma,Arial,sans-serif';
+  const dark = document.documentElement.classList.contains('dark');
+  box.style.cssText = (dark ? 'background:#1e293b;color:#f1f5f9;' : 'background:#fff;color:#0f172a;') + 'border-radius:16px;padding:20px;max-width:420px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.35);font-family:Tahoma,Arial,sans-serif';
   const text = document.createElement('p');
   text.textContent = message;
-  text.style.cssText = 'margin:0 0 16px;font-size:15px;line-height:1.7;white-space:pre-wrap;word-break:break-word';
+  text.style.cssText = 'color:inherit;margin:0 0 16px;font-size:15px;line-height:1.7;white-space:pre-wrap;word-break:break-word';
   const ok = document.createElement('button');
   ok.type = 'button';
   ok.textContent = 'حسنًا';
   ok.setAttribute('data-testid', 'app-alert-ok');
-  ok.style.cssText = 'min-width:96px;min-height:44px;padding:10px 20px;border:0;border-radius:12px;background:#059669;color:#fff;font-size:15px;font-weight:700;cursor:pointer';
+  ok.style.cssText = 'min-width:96px;min-height:44px;padding:10px 20px;border:0;border-radius:12px;background:#047857;color:#fff;font-size:15px;font-weight:700;cursor:pointer';
   const close = () => {
     overlay.remove();
     document.removeEventListener('keydown', onKey, true);

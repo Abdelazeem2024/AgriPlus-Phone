@@ -1043,6 +1043,8 @@ const NOTIFIED_KEY = 'agri-update-notified';
 const SNOOZED_KEY = 'agri-update-snoozed';
 export const PENDING_UPDATE_KEY = 'agri-update-pending';
 const DISMISSED_KEY = 'agri-update-dismissed';
+const UPDATE_BELL_SEEN_KEY = 'agriplus-notification-update-seen-v1';
+export const UPDATE_MANIFEST_CHANGED_EVENT = 'agriplus-update-manifest-changed';
 
 /** آخر بيان تحديث اتقرأ (أو null لو مفيش) — لكشف فرق النسخة بدون أي طلب شبكة */
 export function lastKnownManifest(): { versionCode: number; version: string; sha256?: string } | null {
@@ -1085,6 +1087,22 @@ export function wasNotified(versionCode: number): boolean {
   } catch { return false; }
 }
 
+/** أعلى إصدار شافه صاحب المحل فعلاً في جرس الإشعارات (لا علاقة له بأرضية منع الرجوع). */
+export function bellSeenVersionCode(): number {
+  try { return Number(localStorage.getItem(UPDATE_BELL_SEEN_KEY)) || 0; } catch { return 0; }
+}
+export function markBellSeenVersionCode(versionCode: number): void {
+  try {
+    const next = Math.max(bellSeenVersionCode(), Number(versionCode) || 0);
+    if (next > 0) localStorage.setItem(UPDATE_BELL_SEEN_KEY, String(next));
+  } catch { /* ignore */ }
+}
+function notifyManifestChanged(): void {
+  try {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(UPDATE_MANIFEST_CHANGED_EVENT));
+  } catch { /* ignore */ }
+}
+
 export function wasDismissed(versionCode: number): boolean {
   try {
     const list = JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]');
@@ -1097,6 +1115,7 @@ export function dismissVersion(versionCode: number): void {
     const list = JSON.parse(localStorage.getItem(DISMISSED_KEY) || '[]');
     const next = Array.isArray(list) ? [...new Set([...list, versionCode])] : [versionCode];
     localStorage.setItem(DISMISSED_KEY, JSON.stringify(next));
+    notifyManifestChanged();
   } catch { /* ignore */ }
 }
 
@@ -1106,6 +1125,7 @@ export function snoozeVersion(versionCode: number, now: Date = new Date(), days 
     localStorage.setItem(SNOOZED_KEY, JSON.stringify({
       versionCode, until: now.getTime() + days * 24 * 60 * 60 * 1000
     }));
+    notifyManifestChanged();
   } catch { /* ignore */ }
 }
 export function wasSnoozed(versionCode: number, now: Date = new Date()): boolean {
@@ -1234,7 +1254,9 @@ export async function runUpdateCheckWithSchedule(opts: {
   })();
   inFlightCheck = run;
   try {
-    return await run;
+    const result = await run;
+    notifyManifestChanged();
+    return result;
   } finally {
     inFlightCheck = null;
   }
@@ -1268,6 +1290,7 @@ export async function runManualUpdateCheck(
   inFlightCheck = run;
   try {
     const res = await run;
+    notifyManifestChanged();
     return res.outcome as CheckOutcome;
   } finally {
     if (inFlightCheck === run) inFlightCheck = null;

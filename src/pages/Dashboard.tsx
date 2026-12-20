@@ -5,12 +5,14 @@ import { Users, UserCheck, Package, TrendingUp, Wallet, RotateCcw, AlertTriangle
 import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate } from '../lib/utils';
 import { Link } from 'react-router-dom';
-import { valuationSummary, negativeStockLabel } from '../lib/stockValue';
+import { valuationSummary, negativeStockLabel, lowStockProducts } from '../lib/stockValue';
 import { totalExpenses } from '../lib/expenses';
 import { useProfitGateLocked, PROFIT_LOCKED_LABEL } from '../lib/profitGate';
+import { licenseBadge } from '../lib/licenseDisplay';
 
 export default function Dashboard() {
-  const { data } = useApp();
+  const { data, trialDaysLeft } = useApp();
+  const license = licenseBadge(data.license, trialDaysLeft);
   const profitLocked = useProfitGateLocked(data.settings);
 
   // useMemo هنا مهم فعلياً وليس تجميلاً: recentInvoices مثلاً كانت تُنسخ
@@ -23,7 +25,7 @@ export default function Dashboard() {
       totalCollections: data.collections.reduce((s, c) => s + c.amount, 0),
       totalReturns: activeReturns(data.returns).reduce((s, r) => s + r.total, 0),
       totalExpensesAll: totalExpenses(data.expenses),
-      lowStock: data.products.filter(p => p.currentStock <= p.minStock),
+      lowStock: lowStockProducts(data.products),
       recentInvoices: [...data.invoices].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5),
       // قيمة المخزون من طبقات التكلفة: اللي تكلفته مش معروفة بيتقال عدده،
       // وما بيتحسبش صفر — الكمية موجودة والقيمة مجهولة، والاتنين مختلفين
@@ -60,6 +62,11 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
+      {license.kind !== 'activated' && (
+        <p data-testid="dashboard-trial-days" className={`rounded-2xl px-4 py-3 text-sm font-extrabold ${license.kind === 'expired' || license.kind === 'activation-expired' ? 'bg-red-100 text-red-900 dark:bg-red-900 dark:text-red-100' : 'bg-amber-100 text-amber-950 dark:bg-amber-900 dark:text-amber-100'}`}>
+          {license.kind === 'trial' ? `متبقي ${trialDaysLeft} يوم تجريبي` : license.text}
+        </p>
+      )}
       <div>
         <h2 className="text-2xl font-bold text-slate-800 dark:text-white">لوحة التحكم</h2>
         <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">نظرة عامة على المحل — كل الفترات</p>
@@ -68,19 +75,18 @@ export default function Dashboard() {
       {/* زر/بطاقة الدخول للمساعد الذكي — نقطة الدخول الرئيسية له في البرنامج */}
       <Link
         to="/ai-assistant"
-        className="group relative overflow-hidden rounded-2xl bg-gradient-to-l from-slate-900 via-emerald-900 to-slate-900 p-5 flex items-center justify-between shadow-lg hover:shadow-emerald-900/30 transition-shadow"
+        className="group relative overflow-hidden rounded-2xl bg-gradient-to-l from-slate-900 via-emerald-900 to-slate-900 p-5 flex items-center justify-between shadow-sm"
       >
-        <div className="absolute -left-6 -top-6 w-32 h-32 rounded-full bg-emerald-500/10 blur-2xl" />
         <div className="relative flex items-center gap-4">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-400 to-secondary flex items-center justify-center shadow-md shrink-0">
             <Sparkles className="w-6 h-6 text-white" />
           </div>
           <div>
             <p className="font-bold text-white">اسأل مساعد Agri Plus الذكي</p>
-            <p className="text-xs text-emerald-200/80 mt-0.5">أرباح، مديونيات، مخزون، مبيعات — بجملة عادية بالعربي</p>
+            <p className="text-xs text-emerald-100 mt-0.5">أرباح، مديونيات، مخزون، مبيعات — بجملة عادية بالعربي</p>
           </div>
         </div>
-        <ArrowLeft className="relative w-5 h-5 text-emerald-200/60 group-hover:-translate-x-1 transition-transform shrink-0" />
+        <ArrowLeft className="relative w-5 h-5 text-emerald-100 group-hover:-translate-x-1 transition-transform shrink-0" />
       </Link>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

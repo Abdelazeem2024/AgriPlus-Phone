@@ -326,3 +326,11 @@ export function stockReportRows(products: Product[] | undefined, layers: Invento
 export function negativeStockLabel(stock: number): string | null {
   return Number(stock) < -0.00001 ? 'رصيد سالب — محتاج جرد' : null;
 }
+
+
+/** مصدر واحد لتنبيه نقص المخزون في الرئيسية والجرس. */
+export function lowStockProducts<T extends { currentStock: number; minStock: number }>(products: T[] | undefined | null): T[] {
+  return (products || [])
+    .filter(p => Number(p.currentStock) <= Number(p.minStock))
+    .sort((a, b) => Number(a.currentStock) - Number(b.currentStock));
+}

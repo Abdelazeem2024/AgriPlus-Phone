@@ -3,6 +3,7 @@ import { useApp } from '../store/AppContext';
 import { useNavigate, useLocation } from 'react-router-dom';
 import GlobalSearch from './GlobalSearch';
 import NotificationBell from './NotificationBell';
+import { licenseBadge } from '../lib/licenseDisplay';
 
 interface TopBarProps {
   onOpenMobileNav: () => void;
@@ -42,11 +43,18 @@ export default function TopBar({ onOpenMobileNav }: TopBarProps) {
         {/* B3/M-057 + قائمة المالك: أثناء التجربة licenseValid=true أصلاً،
             فالشارة القديمة ما كانتش بتظهر أبداً وكانت مخفية على الموبايل.
             دلوقتي: «متبقي X يوم تجريبي» أعلى الشاشة وظاهرة على الموبايل. */}
-        {!data.license?.activated && trialDaysLeft > 0 && (
-          <span data-testid="trial-days-left" className="inline text-xs bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200 px-2 sm:px-3 py-1 rounded-full font-medium whitespace-nowrap">
-            متبقي {trialDaysLeft} يوم تجريبي
-          </span>
-        )}
+        {(() => {
+          const badge = licenseBadge(data.license, trialDaysLeft);
+          if (badge.kind === 'activated') return null;
+          const cls = badge.kind === 'expired' || badge.kind === 'activation-expired'
+            ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-100'
+            : 'bg-amber-100 text-amber-900 dark:bg-amber-900 dark:text-amber-100';
+          return (
+            <span data-testid="trial-days-left" className={`inline text-xs ${cls} px-2 sm:px-3 py-1 rounded-full font-bold whitespace-nowrap`}>
+              {badge.kind === 'trial' ? <>متبقي {trialDaysLeft} يوم تجريبي</> : badge.kind === 'temporary' ? <>متبقي {badge.days} يوم</> : badge.text}
+            </span>
+          );
+        })()}
 
         <button
           onClick={() => navigate('/invoices/new')}

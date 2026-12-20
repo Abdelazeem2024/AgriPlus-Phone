@@ -143,7 +143,7 @@ export default function Rewards() {
       <div className="text-center space-y-2 pt-2">
         <h1 className="flex items-center justify-center gap-3 text-4xl font-extrabold text-slate-800 dark:text-white">
           <span>مكافآتي</span>
-          <span className="inline-flex w-11 h-11 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 to-yellow-500 shadow-lg shadow-amber-500/30">
+          <span className="inline-flex w-11 h-11 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-400 to-yellow-500 shadow-sm">
             <Gift className="w-6 h-6 text-white" />
           </span>
         </h1>
@@ -175,7 +175,7 @@ export default function Rewards() {
       </div>
 
       {/* كود الدعوة */}
-      <div className="rounded-3xl bg-gradient-to-br from-slate-900 to-emerald-950 dark:from-black dark:to-emerald-950 p-8 shadow-2xl shadow-emerald-950/30 relative overflow-hidden">
+      <div className="rounded-3xl bg-gradient-to-br from-slate-900 to-emerald-950 dark:from-black dark:to-emerald-950 p-8 shadow-sm relative overflow-hidden">
         <Sparkles className="absolute -left-4 -top-4 w-28 h-28 text-emerald-400/10" />
         <div className="relative space-y-4 text-center">
           <p className="text-sm font-bold text-emerald-300/80 tracking-wide">كود الدعوة الخاص بك</p>

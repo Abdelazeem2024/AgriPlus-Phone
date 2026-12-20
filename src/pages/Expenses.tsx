@@ -33,6 +33,7 @@ export default function Expenses() {
   const [from, setFrom] = useState(() => localDateString().slice(0, 8) + '01');
   const [to, setTo] = useState(() => localDateString());
   const [newCategory, setNewCategory] = useState('');
+  const [quickCategory, setQuickCategory] = useState('');
   const [customCategories, setCustomCategories] = useState<string[]>(storedCustomCategories);
   // التصنيفات المخصصة: المحفوظة محليًا + أي تصنيف في مصروفات مسجلة
   // (فيسافر مع التصدير/الاستيراد داخل المصروفات نفسها).
@@ -82,6 +83,25 @@ export default function Expenses() {
     }
   };
 
+  const addQuickCategory = () => {
+    const name = quickCategory.trim();
+    if (!name) { appAlert('اكتب اسم الصنف.'); return; }
+    if (name.length > 60) { appAlert('اسم الصنف طويل.'); return; }
+    if (name === NEW_CATEGORY) { appAlert('اكتب اسم صنف صحيح.'); return; }
+    const existing = allCategories.find(c => c.trim().toLocaleLowerCase('ar-EG') === name.toLocaleLowerCase('ar-EG'));
+    if (existing) {
+      if (!editing) setCategory(existing);
+      setQuickCategory('');
+      appAlert('الصنف ده موجود أصلًا في القائمة.');
+      return;
+    }
+    const next = [...customCategories, name];
+    setCustomCategories(next);
+    try { localStorage.setItem(CUSTOM_CATEGORIES_KEY, JSON.stringify(next)); } catch { /* يظهر بعد تسجيل مصروف به */ }
+    if (!editing) setCategory(name);
+    setQuickCategory('');
+  };
+
   const startEdit = (e: Expense) => {
     setEditing(e);
     setCategory(e.category);
@@ -97,6 +117,16 @@ export default function Expenses() {
       <h1 className="text-2xl font-extrabold">المصروفات</h1>
 
       <div className="bg-surface border border-slate-200 dark:border-slate-700 rounded-2xl p-4 space-y-3">
+        <div className="flex gap-2">
+          <input data-testid="expense-add-category-input" type="text" value={quickCategory}
+            onChange={e => setQuickCategory(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addQuickCategory(); } }}
+            placeholder="اسم صنف مصروف جديد" className={inputCls} />
+          <button type="button" data-testid="expense-add-category" onClick={addQuickCategory}
+            className="shrink-0 flex items-center gap-1 px-3 py-2.5 rounded-xl bg-slate-800 text-white dark:bg-slate-700 text-sm font-bold">
+            <Plus className="w-4 h-4" /> إضافة صنف
+          </button>
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <label className="space-y-1">
             <span className="text-xs font-bold">التصنيف</span>

@@ -170,7 +170,7 @@ export function LicenseGate({ children }: { children: React.ReactNode }) {
           <div className="bg-surface rounded-2xl p-8 max-w-md text-center space-y-4 shadow-2xl">
             <h2 className="text-xl font-bold text-red-600 dark:text-red-400">تعذّر تحميل بيانات البرنامج</h2>
             <p className="text-sm text-slate-600 dark:text-slate-300">{storageWarning}</p>
-            <p className="text-sm text-slate-500">جاري إعادة المحاولة تلقائياً. لا تعمل على بيانات قديمة قبل أن تُحمَّل قاعدة البيانات.</p>
+            <p className="text-sm text-slate-500">جاري إعادة المحاولة…</p>
             <div className="flex flex-col gap-2">
               <button onClick={retryLoadFromDatabase} className="bg-secondary text-white px-5 py-2.5 rounded-xl text-sm">
                 إعادة المحاولة الآن
