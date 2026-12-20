@@ -61,7 +61,7 @@ gradle.taskGraph.whenReady { graph ->
 android {
     defaultConfig {
         versionCode 1
-        versionName "1.7.45"
+        versionName "1.7.46"
     }
     signingConfigs {
         release {

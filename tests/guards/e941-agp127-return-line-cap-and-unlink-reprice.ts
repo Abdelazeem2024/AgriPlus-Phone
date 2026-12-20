@@ -23,10 +23,11 @@ assert.ok(/quantity: i\.quantity \+ addQty/.test(page),
 assert.ok(!/quantity: i\.quantity \+ qty\b/.test(page),
   'ومفيش دمج بالكمية الخام (ده اللي كان بيطلع ٧ من سطر ٥)');
 
-// ── ٢) فك الربط بيعيد التسعير لسعر اليوم ──
+// ── ٢) فك الربط بيعيد التسعير من آخر فاتورة بيع للعميل (1.7.46، لا سعر اليوم) ──
 assert.ok(/if \(!next && items\.length\)/.test(page),
-  'اختيار «بدون ربط» بيعيد تسعير البنود لسعر بيع اليوم');
-assert.ok(/unitPrice: price, total: price \* /.test(page), 'وإجمالي البند بيتحسب من جديد');
+  'اختيار «بدون ربط» بيعيد تسعير البنود');
+assert.ok(/unlinkReturnItems\(items/.test(page), 'فك الربط من دالة آخر فاتورة بيع للعميل');
+assert.ok(!/salePrice/.test(page), 'ولا سعر بيع اليوم في الشاشة');
 assert.ok(/if \(next && next !== invoiceId\)[\s\S]{0,120}setItems\(\[\]\)/.test(page),
   'وتغيير الفاتورة لفاتورة تانية بيصفّر البنود (سطور فاتورة تانية)');
 
@@ -45,4 +46,4 @@ assert.strictEqual(priced.pricedItems[0].unitPrice, 90,
   `البند المربوط بالسطر التاني لازم يتسعّر ٩٠ — طلع ${priced.pricedItems[0].unitPrice}`);
 assert.strictEqual(priced.pricedItems[0].lineIndex, 1, 'والفهرس يفضل ١ مش أول سطر للصنف');
 
-console.log('PASS E941: دمج البند مقصوص على المتاح، وفك الربط بيعيد التسعير، والفهرس المختار محفوظ');
+console.log('PASS E941: دمج البند مقصوص على المتاح، وفك الربط بيعيد التسعير من آخر فاتورة، والفهرس المختار محفوظ');

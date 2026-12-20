@@ -115,6 +115,31 @@ export function repReturnUnknownQtyWithLegacy(data: any, ret: any): number {
     sum + (legacyRepReturnItemUnknown(data, ret, it)?.unknownQty || 0), 0);
 }
 
+/**
+ * 1.7.46: مجهول التكلفة **غير المقيّم** في مرتجع مندوب — الوحدات اللي
+ * صاحب المحل كتب قيمتها يدويًا محسوبة في totalValue والرصيد، فلا تُسمّى
+ * «غير محسوبة»؛ تكلفتها تفضل مجهولة موسومة (representativeReturnUnknownQty
+ * للحذف والطبقات). القديم بلا قيمة يدوية يفضل مقروءًا موسومًا كما هو.
+ */
+export function repReturnUnvaluedUnknownQty(data: any, ret: any): number {
+  let taggedUnvalued = 0;
+  let anyTagged = false;
+  for (const it of ret?.items || []) {
+    const unknown = Math.max(Number(it?.costUnknownQty) || 0, Number(it?.costShortfallQty) || 0);
+    if (unknown > 0.00001) anyTagged = true;
+    const valued = Number(it?.manualValueTotal) > 0 ? unknown : 0;
+    taggedUnvalued += Math.max(0, unknown - valued);
+  }
+  const docUnknown = Math.max(Number(ret?.costUnknownQty) || 0, Number(ret?.costShortfallQty) || 0);
+  if (anyTagged || docUnknown > 0.00001) {
+    const itemUnknown = (ret?.items || []).reduce((s: number, it: any) =>
+      s + Math.max(Number(it?.costUnknownQty) || 0, Number(it?.costShortfallQty) || 0), 0);
+    // مجهول على المستند كله بلا بنود موسومة يفضل غير مقيّم
+    return taggedUnvalued + Math.max(0, docUnknown - itemUnknown);
+  }
+  return repReturnUnknownQtyWithLegacy(data, ret);
+}
+
 /** الجزء المفترض افتراضًا آمنًا فقط (بلا وسم صريح) — للواجهة تسمّيه باسمه */
 export function legacyAssumedUnknownQty(data: any, ret: any): number {
   if (representativeReturnUnknownQty(ret) > 0) return 0;
@@ -225,7 +250,7 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
   let returnsUnknownQty = 0;
   let returnsUnknownDocs = 0;
   for (const ret of returns as any[]) {
-    const unknown = repReturnUnknownQtyWithLegacy(data, ret);
+    const unknown = repReturnUnvaluedUnknownQty(data, ret);
     if (unknown > 0.00001) { returnsUnknownQty += unknown; returnsUnknownDocs += 1; }
   }
   const paid = (payments as any[]).reduce((s, p) => s + (Number(p.amount) || 0), 0);

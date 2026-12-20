@@ -6,7 +6,8 @@ import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate , localDateString, MIN_QUANTITY, getDisplayCurrency} from '../lib/utils';
 import type { InvoiceItem } from '../types';
 import { appAlert, appConfirm } from '../lib/dialogs';
-import { buildReturnSave, availableRoomForLine, returnedByLine } from '../lib/returnPricing';
+import { buildReturnSave, availableRoomForLine, returnedByLine, lastCustomerSalePrice, unlinkReturnItems, unlinkedReturnCaps } from '../lib/returnPricing';
+import { moneyOverLimit, qtyOverLimit, moneyLimitMessage, MAX_QUANTITY } from '../lib/limits';
 import SearchSelect from '../components/SearchSelect';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { activeProducts, activeCustomers } from '../lib/activeLists';
@@ -37,6 +38,46 @@ export default function CustomerReturns() {
   const [selectedProductId, setSelectedProductId] = useState('');
   const [showProductList, setShowProductList] = useState(false);
   const [qty, setQty] = useState(1);
+  // 1.7.46 (قاعدة المالك): سعر وحدة غير المرتبط من آخر فاتورة بيع للعميل
+  // معروضًا في خانة قابلة للتعديل مع مصدره، وبلا فاتورة سابقة قيمة يدوية
+  // إجبارية — لا سعر بيع اليوم ولا حفظ بصفر.
+  const [unitPrice, setUnitPrice] = useState(0);
+  const [priceSource, setPriceSource] = useState('');
+  const [priceSourceInvoice, setPriceSourceInvoice] = useState<{ number: string; date: string } | null>(null);
+  const [suggestedPrice, setSuggestedPrice] = useState(0);
+  const [priceEdited, setPriceEdited] = useState(false);
+  const clearPriceSuggestion = () => { setUnitPrice(0); setPriceSource(''); setPriceSourceInvoice(null); setSuggestedPrice(0); setPriceEdited(false); };
+  const suggestPrice = (custId: string, productId: string, asOf: string = date) => {
+    if (!custId) {
+      clearPriceSuggestion();
+      setPriceSource('اختر العميل أولًا ليأتي السعر من آخر فاتورة بيع له، أو اكتبه يدويًا — لن يُحفظ بسعر فارغ أو صفر.');
+      return;
+    }
+    // حدّ تاريخ المرتجع: فاتورة بعده لا تُقترح
+    const last = lastCustomerSalePrice(data.invoices as any, custId, productId, asOf);
+    if (last) {
+      // السقف الباقي بعد مرتجعات سابقة: الاقتراح قابل للحفظ أو منبّهًا به
+      const caps = unlinkedReturnCaps(
+        data.invoices.filter((i: any) => i.customerId === custId && i.dataDamaged !== true) as any,
+        data.returns.filter((r: any) => r.customerId === custId && !r.cancelledAt && r.dataDamaged !== true) as any,
+        [{ productId, productName: '', quantity: qty, unitPrice: last.unitPrice, total: qty * last.unitPrice } as any], asOf);
+      const cap = caps[0];
+      let shown = last.unitPrice;
+      let capNote = '';
+      if (cap && qty > 0 && last.unitPrice * qty > cap.maxValue + 0.005) {
+        shown = Math.floor((cap.maxValue / qty) * 100) / 100;
+        capNote = ` تنبيه: آخر فاتورة مستنفدة جزئيًا بالمرتجعات — السقف الباقي للكمية ${cap.maxValue.toFixed(2)} ${getDisplayCurrency()}، فالسعر المعروض ${shown.toFixed(2)} قابل للحفظ (المقترح الأصلي ${last.unitPrice.toFixed(2)} كان هيترفض).`;
+      }
+      setUnitPrice(shown);
+      setSuggestedPrice(shown);
+      setPriceEdited(shown !== last.unitPrice);
+      setPriceSourceInvoice({ number: last.invoiceNumber, date: last.date });
+      setPriceSource(`سعر الوحدة من آخر فاتورة بيع للعميل (${last.invoiceNumber}${last.date ? ` — ${formatDate(last.date)}` : ''}) — أكّده أو عدّله قبل الحفظ.${capNote}`);
+    } else {
+      clearPriceSuggestion();
+      setPriceSource('لا توجد فاتورة بيع سابقة لهذا العميل لهذا الصنف — اكتب سعر الوحدة يدويًا، ولن يُحفظ المرتجع من دونه.');
+    }
+  };
 
   const returnsList = data.returns.filter(r =>
     matchesSearch(search, r.customerName, r.notes)
@@ -50,6 +91,10 @@ export default function CustomerReturns() {
   ).slice(0, 8);
 
   const addItem = () => {
+    // نص غير رقمي فوق الاقتراح لا يُبتلع: الإضافة ترفض وتبقي الخطأ ظاهرًا
+    const badText = invalidMoneyText();
+    if (badText) { appAlert(`«${badText}» مش رقم — صحّح خانة السعر/الكمية قبل الإضافة.`); return; }
+    if (qtyInvalid) { appAlert(`«${qtyInvalid}» مش رقم — اكتب الكمية بالأرقام.`); return; }
     const product = data.products.find(p => p.id === selectedProductId);
     if (!product) { appAlert('اختر صنفاً من نتائج البحث'); return; }
     if (!(qty > 0)) { appAlert('أدخل كمية أكبر من صفر.'); return; }
@@ -82,27 +127,58 @@ export default function CustomerReturns() {
     // AGP-127 (P-076 / B-15): الدمج كان بيضيف **الكمية المطلوبة كاملة** مش
     // المقصوصة على المتاح. سطر فاتورة ٥ وفيه بند ٤ وإضافة ٣ ⇒ التنبيه يقول
     // «هنضيف ١» والبند يصير ٧ (أكبر من سطر الفاتورة). الدمج بقى بـaddQty.
-    const existing = items.find(i => i.productId === product.id && (i as any).lineIndex === lineIndex);
+    // 1.7.46: غير المرتبط بلا سعر مؤكد/يدوي أكبر من صفر لا يُضاف أصلًا
+    if (!selectedInvoice && !(unitPrice > 0)) {
+      appAlert('اكتب سعر وحدة المرتجع أولًا — من آخر فاتورة بيع للعميل أو يدويًا. لن يُحفظ بسعر فارغ أو صفر.');
+      return;
+    }
+    if (qtyOverLimit(qty)) { appAlert(`الكمية (${qty}) أكبر من الحد المسموح (${MAX_QUANTITY}).`); return; }
+    if (!selectedInvoice && (moneyOverLimit(unitPrice) || moneyOverLimit(unitPrice * qty))) {
+      appAlert(moneyLimitMessage('سعر/قيمة المرتجع', moneyOverLimit(unitPrice) ? unitPrice : unitPrice * qty));
+      return;
+    }
+    // سقف باقٍ قبل الإضافة (كمية تغيّرت بعد الاقتراح مثلًا)
+    if (!selectedInvoice && customerId) {
+      const caps = unlinkedReturnCaps(
+        data.invoices.filter((i: any) => i.customerId === customerId && i.dataDamaged !== true) as any,
+        data.returns.filter((r: any) => r.customerId === customerId && !r.cancelledAt && r.dataDamaged !== true) as any,
+        [...items.filter((i: any) => i.productId === product.id),
+         { productId: product.id, productName: product.name, quantity: qty, unitPrice, total: qty * unitPrice } as any], date);
+      const cap = caps[0];
+      const hasHistory = data.invoices.some((i: any) => i.customerId === customerId && i.dataDamaged !== true
+        && String(i.date || '').slice(0, 10) <= date && (i.items || []).some((ii: any) => ii.productId === product.id));
+      if (hasHistory && cap && (cap.requestedQty > cap.availableQty + 0.00001 || cap.requestedValue > cap.maxValue + 0.005)) {
+        appAlert(`السقف الباقي لـ«${product.name}»: كمية ${cap.availableQty} وقيمة ${cap.maxValue.toFixed(2)} ${getDisplayCurrency()} بعد المرتجعات السابقة — عدّل الكمية أو السعر ضمن السقف قبل الإضافة.`);
+        return;
+      }
+    }
+    const itemPrice = invItem ? invItem.unitPrice : unitPrice;
+    const sameLine = (i: any) => i.productId === product.id && i.lineIndex === lineIndex
+      && (lineIndex != null || Math.abs((Number(i.unitPrice) || 0) - itemPrice) < 0.005);
+    const existing = items.find(sameLine);
     if (existing) {
-      setItems(items.map(i => (i.productId === product.id && (i as any).lineIndex === lineIndex)
+      setItems(items.map(i => sameLine(i)
         ? { ...i, quantity: i.quantity + addQty, total: (i.quantity + addQty) * i.unitPrice }
         : i));
     } else {
-      // لو الفاتورة مختارة، السعر الظاهر هو سعر الفاتورة مش سعر اليوم
-      const unitPrice = invItem ? invItem.unitPrice : product.salePrice;
       setItems([...items, {
         productId: product.id,
         productName: product.name,
         quantity: addQty,
-        unitPrice,
-        total: addQty * unitPrice,
-        ...(lineIndex != null ? { lineIndex } : {})
+        unitPrice: itemPrice,
+        total: addQty * itemPrice,
+        ...(lineIndex != null ? { lineIndex } : {}),
+        ...(!selectedInvoice && priceSourceInvoice
+          ? { priceSourceInvoiceNumber: priceSourceInvoice.number, priceSourceDate: priceSourceInvoice.date,
+              ...(priceEdited ? { priceManual: true } : {}) }
+          : !selectedInvoice ? { priceManual: true } : {})
       } as any]);
     }
     setSelectedProductId('');
     setProductSearch('');
     setShowProductList(false);
     setQty(1);
+    clearPriceSuggestion();
   };
 
   // نفس تسعير الحفظ بالظبط: البند المربوط بفاتورة بيتسعّر بسعر الفاتورة (E26)
@@ -112,7 +188,14 @@ export default function CustomerReturns() {
   const returned = selectedInvoice ? returnedByLine(selectedInvoice as any, data.returns as any) : new Map();
   const alreadyReturnedByLine = new Map<number, number>([...returned.entries()].map(([idx, v]: any) => [idx, v.value]));
   const alreadyReturnedQtyByLine = new Map<number, number>([...returned.entries()].map(([idx, v]: any) => [idx, v.qty]));
-  const priced = buildReturnSave(items, selectedInvoice, data.products, { alreadyReturnedByLine, alreadyReturnedQtyByLine });
+  const priced = buildReturnSave(items, selectedInvoice, data.products, {
+    alreadyReturnedByLine, alreadyReturnedQtyByLine,
+    ...(!selectedInvoice ? {
+      customerInvoices: data.invoices.filter((i: any) => i.customerId === customerId && i.dataDamaged !== true),
+      priorReturns: data.returns.filter((r: any) => r.customerId === customerId && !r.cancelledAt && r.dataDamaged !== true),
+      asOfDate: date
+    } : {})
+  });
   const displayItems = priced.pricedItems;
   const total = priced.total;
 
@@ -141,6 +224,14 @@ export default function CustomerReturns() {
     if (!customer || items.length === 0) {
       appAlert('اختر العميل وأضف أصنافاً');
       return;
+    }
+    // 1.7.46: الشاشة والمتجر معًا — غير المرتبط بسعر صفر/فارغ لا يُحفظ
+    if (!invoiceId) {
+      const noPrice = displayItems.find((i: any) => !(Number(i.unitPrice) > 0));
+      if (noPrice) {
+        appAlert(`اكتب سعر وحدة «${noPrice.productName}» يدويًا قبل الحفظ — لن يُحفظ المرتجع بسعر فارغ أو صفر.`);
+        return;
+      }
     }
 
     // B2 (U-018/U-022): سقف الشاشة مجمّع لكل سطر: السابق كله (شامل القديم
@@ -333,6 +424,10 @@ export default function CustomerReturns() {
                 setItems([]);
                 setRefundAmount(0);
                 setRefundInvalid?.(null);
+                // 1.7.46: تغيير العميل يصفّر الاقتراح حتى لا يتسرب سعر عميل سابق
+                setSelectedProductId('');
+                setProductSearch('');
+                clearPriceSuggestion();
               }}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary">
                 <option value="">اختر العميل</option>
@@ -345,25 +440,23 @@ export default function CustomerReturns() {
                 <label className="text-sm font-medium mb-1 block">ربط بفاتورة (اختياري)</label>
                 <select value={invoiceId} onChange={e => {
                   const next = e.target.value;
-                  // B2 (U-077): فك الربط يعيد التسعير بسعر اليوم — بتأكيد يسمّي
-                  // تغيّر القيمة والمسترد قبل التنفيذ، والإلغاء يبقي الربط كما هو.
+                  // B2 (U-077) + 1.7.46: فك الربط لا يعيد التسعير بسعر اليوم —
+                  // يقترح من آخر فاتورة بيع سابقة للعميل أو يطلب قيمة يدوية،
+                  // بتأكيد يسمّي القيمتين قبل التنفيذ، والإلغاء يبقي الربط.
                   if (!next && items.length) {
-                    const unlinked = items.map((it: any) => {
-                      const prod = data.products.find(pp => pp.id === it.productId);
-                      const price = prod ? prod.salePrice : it.unitPrice;
-                      const out: any = { ...it, unitPrice: price, total: price * (Number(it.quantity) || 0) };
-                      delete out.lineIndex; delete out.costAtSale; delete out.knownQty;
-                      delete out.knownCostTotal; delete out.costShortfallQty; delete out.costUnknown;
-                      return out;
-                    });
+                    const unlinked = unlinkReturnItems(items as any,
+                      data.invoices.filter((i: any) => i.customerId === customerId) as any, customerId, date);
                     const newTotal = unlinked.reduce((sum: number, it: any) => sum + (Number(it.total) || 0), 0);
+                    const needsManual = unlinked.filter((it: any) => !(Number(it.unitPrice) > 0));
                     if (!appConfirm(
-                      `فك الربط بالفاتورة هيعيد تسعير البنود بسعر بيع اليوم: القيمة من ${total.toFixed(2)} إلى ${newTotal.toFixed(2)} ${getDisplayCurrency()}` +
+                      `فك الربط بالفاتورة: السعر هييجي من آخر فاتورة بيع سابقة للعميل (مش سعر اليوم): القيمة من ${total.toFixed(2)} إلى ${newTotal.toFixed(2)} ${getDisplayCurrency()}` +
+                      (needsManual.length ? `، و${needsManual.map((i: any) => `«${i.productName}»`).join('، ')} بلا فاتورة سابقة — هتكتب سعرها يدويًا في البند قبل الحفظ ولن يُحفظ بصفر` : '') +
                       (refundAmount > 0 ? `، والمبلغ المسترد النقدي هيفضل ${refundAmount.toFixed(2)} ${getDisplayCurrency()} (هيتفحص سقفه عند الحفظ)` : '') +
-                      `.\n\nموافق يعني فك الربط بالسعر الجديد.`
+                      `.\n\nموافق يعني فك الربط بالسعر ده.`
                     )) return;
                     setInvoiceId(next);
-                    setItems(unlinked);
+                    setItems(unlinked as any);
+                    clearPriceSuggestion();
                     return;
                   }
                   setInvoiceId(next);
@@ -380,7 +473,7 @@ export default function CustomerReturns() {
 
             <div>
               <label className="text-sm font-medium mb-1 block">التاريخ</label>
-              <input type="date" value={date} onChange={e => setDate(e.target.value)}
+              <input type="date" value={date} onChange={e => { setDate(e.target.value); if (!invoiceId && selectedProductId) suggestPrice(customerId, selectedProductId, e.target.value); }}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
             </div>
 
@@ -391,25 +484,61 @@ export default function CustomerReturns() {
                   value={selectedProductId}
                   display={productSearch}
                   placeholder="ابحث عن صنف..."
-                  options={activeProducts(data).map(p => ({ id: p.id, label: p.name, sub: formatCurrency(p.salePrice) }))}
-                  onQueryChange={q => { setProductSearch(q); setSelectedProductId(''); }}
-                  onPick={(id, label) => { setSelectedProductId(id); setProductSearch(label); }}
+                  options={activeProducts(data).map(p => ({ id: p.id, label: p.name, sub: `مخزون: ${p.currentStock}` }))}
+                  onQueryChange={q => { setProductSearch(q); setSelectedProductId(''); clearPriceSuggestion(); }}
+                  onPick={(id, label) => {
+                    setSelectedProductId(id); setProductSearch(label);
+                    if (!invoiceId) suggestPrice(customerId, id); else clearPriceSuggestion();
+                  }}
                 />
                 <NumberInput value={qty} onChange={setQty} onInvalid={setQtyInvalid} min={MIN_QUANTITY} placeholder="الكمية" className="w-24 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-center text-sm outline-none" />
                 <button type="button" onClick={addItem} className="bg-secondary text-white px-3 py-2 rounded-xl text-sm">إضافة</button>
               </div>
+              {!invoiceId && (
+                <div className="mt-2">
+                  <label className="text-sm font-medium mb-1 block">سعر الوحدة *</label>
+                  <NumberInput value={unitPrice} onChange={v => { setUnitPrice(v); setPriceEdited(Math.abs(v - suggestedPrice) > 0.005); }}
+                    placeholder="سعر الوحدة" className="w-36 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent text-center text-sm outline-none" />
+                  {priceSource && <p className="text-xs text-slate-500 mt-1">{priceSource}</p>}
+                </div>
+              )}
 
               {items.length > 0 && (
                 <ul className="mt-3 space-y-1 text-sm">
                   {displayItems.map((i: any, itemIdx: number) => (
-                    <li key={`${i.productId}-${i.lineIndex ?? 'x'}-${itemIdx}`} className="flex justify-between items-center bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
-                      <span>{i.productName} × {i.quantity}</span>
+                    <li key={`${i.productId}-${i.lineIndex ?? 'x'}-${itemIdx}`} className="flex justify-between items-center gap-2 bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
+                      <span>{i.productName} × {i.quantity}
+                        {!invoiceId && i.priceSourceInvoiceNumber && (
+                          <span className="block text-xs text-slate-500">{i.priceManual ? 'معدّل من سعر آخر فاتورة بيع للعميل' : 'من آخر فاتورة بيع للعميل'} ({i.priceSourceInvoiceNumber}{i.priceSourceDate ? ` — ${formatDate(i.priceSourceDate)}` : ''})</span>
+                        )}
+                        {!invoiceId && !i.priceSourceInvoiceNumber && (
+                          <span className="block text-xs text-slate-500">قيمة يدوية من صاحب المحل</span>
+                        )}
+                      </span>
+                      {!invoiceId && (
+                        <NumberInput value={Number(items[itemIdx]?.unitPrice) || 0}
+                          onChange={v => setItems(items.map((it: any, j: number) => j === itemIdx
+                            ? { ...it, unitPrice: v, total: v * (Number(it.quantity) || 0),
+                                ...(Math.abs(v - (Number(it.unitPrice) || 0)) > 0.005 ? { priceManual: true } : {}) }
+                            : it))}
+                          placeholder="سعر الوحدة" className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-center text-sm outline-none" />
+                      )}
                       <span className="font-medium">{formatCurrency(i.total)}</span>
+                      <button type="button" aria-label="حذف البند"
+                        onClick={() => setItems(items.filter((_: any, j: number) => j !== itemIdx))}
+                        className="text-danger text-xs font-medium">حذف</button>
                     </li>
                   ))}
                   <li className="flex justify-between font-bold pt-2 border-t border-slate-200 dark:border-slate-600">
                     <span>إجمالي المرتجع</span>
                     <span className="text-blue-600">{formatCurrency(total)}</span>
+                  </li>
+                  <li className="flex justify-between text-xs text-slate-500">
+                    <span>تكلفة المرتجع المعروفة</span>
+                    <span>{formatCurrency(priced.totalCost)}
+                      {displayItems.some((i: any) => Number(i.costShortfallQty) > 0) &&
+                        ` + غير معروف (${displayItems.reduce((sum: number, i: any) => sum + (Number(i.costShortfallQty) || 0), 0)} وحدة)`}
+                    </span>
                   </li>
                 </ul>
               )}

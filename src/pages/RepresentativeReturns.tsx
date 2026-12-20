@@ -7,8 +7,9 @@ import { appAlert, appConfirm } from '../lib/dialogs';
 import SearchSelect from '../components/SearchSelect';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { previewLayerCost } from '../lib/layerCost';
-import { repReturnUnknownQtyWithLegacy, legacyAssumedUnknownQty } from '../lib/repBalance';
+import { repReturnUnvaluedUnknownQty, legacyAssumedUnknownQty } from '../lib/repBalance';
 import { activeProducts, activeRepresentatives } from '../lib/activeLists';
+import { moneyOverLimit, qtyOverLimit, moneyLimitMessage, MAX_QUANTITY } from '../lib/limits';
 
 /**
  * مرتجعات المندوبين:
@@ -24,7 +25,7 @@ export default function RepresentativeReturns() {
   const [repId, setRepId] = useState('');
   const [date, setDate] = useState(localDateString());
   const [notes, setNotes] = useState('');
-  const [items, setItems] = useState<{ productId: string; productName: string; quantity: number; unitPrice: number }[]>([]);
+  const [items, setItems] = useState<{ productId: string; productName: string; quantity: number; unitPrice: number; manualUnitValue?: number }[]>([]);
   const [productSearch, setProductSearch] = useState('');
   const [selectedProductId, setSelectedProductId] = useState('');
   const [showProductList, setShowProductList] = useState(false);
@@ -65,7 +66,11 @@ export default function RepresentativeReturns() {
   // R9: المعروض = اللي المتجر هيحفظه بالظبط: تكلفة الطبقات (FIFO) مش آخر سعر شراء.
   // كان 6×70 = 420 على الشاشة و370 في الدفاتر لنفس المرتجع.
   const preview = previewLayerCost(data.inventoryLayers, items, date);
-  const totalValue = preview.total;
+  // 1.7.46: قيمة الوحدات بلا طبقة يدوية إجبارية قبل الحفظ — تدخل الإجمالي
+  // ورصيد المندوب، والتكلفة تفضل مجهولة موسومة بلا اختراع.
+  const manualTotal = items.reduce((sum, i, idx) =>
+    sum + (Number(i.manualUnitValue) > 0 ? Number(i.manualUnitValue) * (preview.itemUnknownQty[idx] || 0) : 0), 0);
+  const totalValue = Math.round((preview.total + manualTotal) * 100) / 100;
   // E-08b: المجهول ما يتكتبش صفر — وسم ظاهر على السطر وفي الإجمالي
   const unknownQty = Number(preview.unknownQty) || 0;
   // B2: قيمة البند المعروضة = قيمة الحفظ بالظبط، لا سعر وحدة مقرّب × كمية
@@ -82,11 +87,24 @@ export default function RepresentativeReturns() {
       appAlert('اختر المندوب وأضف أصنافاً');
       return;
     }
+    // 1.7.46: الشاشة والمتجر معًا — بلا طبقة وبلا قيمة يدوية لا حفظ
+    for (let idx = 0; idx < items.length; idx++) {
+      if (qtyOverLimit(items[idx].quantity)) { appAlert(`الكمية أكبر من الحد المسموح (${MAX_QUANTITY}).`); return; }
+      const manual = Number(items[idx].manualUnitValue) || 0;
+      if (manual > 0 && (moneyOverLimit(manual) || moneyOverLimit(manual * (preview.itemUnknownQty[idx] || 0)))) {
+        appAlert(moneyLimitMessage('القيمة اليدوية', manual)); return;
+      }
+      if ((preview.itemUnknownQty[idx] || 0) > 0 && !(Number(items[idx].manualUnitValue) > 0)) {
+        appAlert(`«${items[idx].productName}»: ${preview.itemUnknownQty[idx]} وحدة مالهاش طبقة تكلفة — اكتب قيمة الوحدة يدويًا قبل الحفظ.`);
+        return;
+      }
+    }
+    if (moneyOverLimit(totalValue)) { appAlert(moneyLimitMessage('إجمالي مرتجع المندوب', totalValue)); return; }
     // B-11 (R37): ما نقفلش النموذج غير لما المتجر يقول إنه حفظ
     const saved = addRepresentativeReturn({
       representativeId: repId,
       representativeName: rep.name,
-      items: items.map(i => ({ productId: i.productId, productName: i.productName, quantity: i.quantity, unitPrice: i.unitPrice })),
+      items: items.map(i => ({ productId: i.productId, productName: i.productName, quantity: i.quantity, unitPrice: i.unitPrice, manualUnitValue: i.manualUnitValue })),
       totalValue,
       costUnknownQty: unknownQty,
       date,
@@ -144,11 +162,16 @@ export default function RepresentativeReturns() {
                 </td>
                 <td className="p-4 font-bold text-orange-600">
                   {formatCurrency(r.totalValue)}
-                  {repReturnUnknownQtyWithLegacy(data, r) > 0 && (
+                  {repReturnUnvaluedUnknownQty(data, r) > 0 && (
                     <span className="block text-xs font-medium text-amber-700">
                       {legacyAssumedUnknownQty(data, r) > 0
                         ? `+ قيمة غير مؤكدة بافتراض آمن (${Math.round(legacyAssumedUnknownQty(data, r) * 100) / 100} وحدة مكافئة) — مش محسوبة؛ السعر تحت أدنى تكلفة وقد يكون خصمًا متفقًا عليه`
-                        : `+ قيمة غير معروفة (${repReturnUnknownQtyWithLegacy(data, r)} وحدة) — مش محسوبة`}
+                        : `+ قيمة غير معروفة (${repReturnUnvaluedUnknownQty(data, r)} وحدة) — مش محسوبة`}
+                    </span>
+                  )}
+                  {(r.items || []).some((i: any) => Number(i.manualValueTotal) > 0) && (
+                    <span className="block text-xs font-normal text-slate-500">
+                      منها قيمة يدوية محسوبة: {formatCurrency((r.items || []).reduce((sum: number, i: any) => sum + (Number(i.manualValueTotal) || 0), 0))} (التكلفة غير معروفة)
                     </span>
                   )}
                 </td>
@@ -174,7 +197,7 @@ export default function RepresentativeReturns() {
 
             <div>
               <label className="text-sm font-medium mb-1 block">المندوب *</label>
-              <select required value={repId} onChange={e => setRepId(e.target.value)}
+              <select required value={repId} onChange={e => { setRepId(e.target.value); setItems([]); }}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary">
                 <option value="">اختر المندوب</option>
                 {activeRepresentatives(data).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
@@ -220,10 +243,17 @@ export default function RepresentativeReturns() {
                     <li key={`${i.productId}-${idx}`} className="flex justify-between items-center bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
                       <span>{i.productName} × {i.quantity}
                         {preview.itemUnknownQty[idx] > 0 && (
-                          <span className="block text-xs text-amber-700">+ غير معروف ({preview.itemUnknownQty[idx]} وحدة)</span>
+                          <span className="block text-xs text-amber-700">
+                            {preview.itemUnknownQty[idx]} وحدة بلا طبقة تكلفة — اكتب قيمة الوحدة يدويًا *
+                          </span>
                         )}
                       </span>
-                      <span className="font-medium">{formatCurrency(displayTotal(i, idx))}</span>
+                      {preview.itemUnknownQty[idx] > 0 && (
+                        <NumberInput value={Number(i.manualUnitValue) || 0}
+                          onChange={v => setItems(items.map((it, j) => j === idx ? { ...it, manualUnitValue: v } : it))}
+                          placeholder="قيمة الوحدة" className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-center text-sm outline-none" />
+                      )}
+                      <span className="font-medium">{formatCurrency(displayTotal(i, idx) + (Number(i.manualUnitValue) > 0 ? Number(i.manualUnitValue) * (preview.itemUnknownQty[idx] || 0) : 0))}</span>
                     </li>
                   ))}
                   <li className="flex justify-between font-bold pt-2 border-t border-slate-200 dark:border-slate-600">
@@ -231,7 +261,7 @@ export default function RepresentativeReturns() {
                     <span className="text-orange-600">{formatCurrency(totalValue)}</span>
                     {unknownQty > 0 && (
                       <span data-testid="rep-return-unknown-cost" className="block text-xs font-normal text-amber-700">
-                        قيمة غير معروفة: {unknownQty} وحدة بتكلفة غير معروفة — مش محسوبة في الإجمالي (مش صفر)
+                        {unknownQty} وحدة بتكلفة غير معروفة — قيمتها اليدوية محسوبة في الإجمالي ورصيد المندوب
                       </span>
                     )}
                   </li>

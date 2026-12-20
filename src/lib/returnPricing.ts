@@ -86,6 +86,12 @@ export interface PricedReturn {
 export interface ReturnPricingOptions {
   alreadyReturnedByLine?: Map<number, number>;
   alreadyReturnedQtyByLine?: Map<number, number>;
+  /** 1.7.46: فواتير العميل نفسه — لتكلفة المرتجع غير المرتبط من سطور بيعه */
+  customerInvoices?: Invoice[];
+  /** 1.7.46: مرتجعات العميل السابقة (مرتبطة وغير مرتبطة) — دفتر استهلاك التكلفة */
+  priorReturns?: any[];
+  /** حدّ تاريخ المرتجع: فاتورة/مرتجع بعده لا يدخل اقتراحًا ولا تكلفة ولا سقفًا */
+  asOfDate?: string;
 }
 
 export interface ReturnedLineTotals { qty: number; value: number }
@@ -157,6 +163,212 @@ export function returnedByLine(
   return out;
 }
 
+export interface LastCustomerSalePrice {
+  /** صافي سعر الوحدة بعد خصم الفاتورة — نفس أساس سقف unlinkedReturnCaps */
+  unitPrice: number;
+  invoiceId: string;
+  invoiceNumber: string;
+  date: string;
+  lineIndex: number;
+}
+
+/**
+ * 1.7.46 (قاعدة المالك 2026-12-20، لكل البرامج): سعر المرتجع غير المرتبط
+ * يأتي من **آخر فاتورة بيع سابقة للعميل نفسه للصنف نفسه** ويُعرض على صاحب
+ * المحل قبل الحفظ ليؤكّده أو يعدّله — لا من سعر بيع اليوم أبدًا.
+ * «آخر» = الأحدث تاريخًا ثم إنشاءً ثم معرّفًا؛ داخل الفاتورة آخر سطر للصنف.
+ * السعر = صافي الوحدة بعد توزيع خصم الفاتورة (invoiceLineNetsByIndex)، وهو
+ * سعر البيع الفعلي ونفس أساس سقف القيمة التاريخية، فالاقتراح لا يصطدم
+ * بالسقف بسبب الخصم. الفواتير التالفة وسطور الصافي الصفري لا تُقترح.
+ */
+export function lastCustomerSalePrice(
+  invoices: Invoice[] | undefined,
+  customerId: string,
+  productId: string,
+  asOfDate?: string
+): LastCustomerSalePrice | null {
+  let best: (LastCustomerSalePrice & { stamp: string }) | null = null;
+  for (const invoice of invoices || []) {
+    if (!invoice || (invoice as any).dataDamaged === true) continue;
+    if (asOfDate && String((invoice as any).date || '').slice(0, 10) > asOfDate) continue;
+    if (String((invoice as any).customerId || '') !== String(customerId || '')) continue;
+    // حدّ تاريخ المرتجع: فاتورة بعده لم تحدث وقت المرتجع فلا تُقترح
+    if (asOfDate && String((invoice as any).date || '').slice(0, 10) > asOfDate) continue;
+    const nets = invoiceLineNetsByIndex(invoice);
+    (invoice.items || []).forEach((line: any, idx: number) => {
+      if (!line || String(line.productId || '') !== String(productId || '')) return;
+      const net = nets.get(idx);
+      if (!net || !(net.qty > 0) || !(net.net > 0)) return;
+      const unitPrice = round2(net.net / net.qty);
+      if (!(unitPrice > 0)) return;
+      const stamp = `${String((invoice as any).date || '')}|${String((invoice as any).createdAt || '')}|${String(invoice.id || '')}|${String(idx).padStart(6, '0')}`;
+      if (!best || stamp > best.stamp) {
+        best = {
+          unitPrice, invoiceId: String(invoice.id || ''),
+          invoiceNumber: String((invoice as any).number || ''),
+          date: String((invoice as any).date || '').slice(0, 10),
+          lineIndex: idx, stamp
+        };
+      }
+    });
+  }
+  if (!best) return null;
+  const found: LastCustomerSalePrice & { stamp: string } = best;
+  return {
+    unitPrice: found.unitPrice, invoiceId: found.invoiceId,
+    invoiceNumber: found.invoiceNumber, date: found.date, lineIndex: found.lineIndex
+  };
+}
+
+interface SaleLineLot {
+  invoice: Invoice;
+  lineIndex: number;
+  line: any;
+  qty: number;
+  netUnit: number;
+  consumed: number;
+}
+
+/** شرائح تكلفة سطر بيع: المحفوظة كما هي، والقديم بلا شرائح يُبنى من معروفه/مجهوله بلا اختراع */
+function saleLineSlices(line: any, invoiceDate: string): any[] {
+  if (Array.isArray(line?.costSlices) && line.costSlices.length) {
+    // M-007: المجهول أولًا — نفس ترتيب المرتجع المرتبط
+    return [...line.costSlices].sort((a: any, b: any) =>
+      ((a.unitCost != null && Number(a.unitCost) > 0) ? 1 : 0) - ((b.unitCost != null && Number(b.unitCost) > 0) ? 1 : 0));
+  }
+  const lineQty = Number(line?.quantity) || 0;
+  if (!(lineQty > 0)) return [];
+  const shortfall = Math.min(lineQty, Math.max(0, Number(line.costShortfallQty) || 0));
+  let knownQty = Math.min(lineQty, Math.max(0, Number(line.knownQty) || 0));
+  let knownTotal = Math.max(0, Number(line.knownCostTotal) || 0);
+  if (!(knownQty > 0 && knownTotal > 0) && Number(line.costAtSale) > 0 && shortfall < lineQty) {
+    knownQty = lineQty - shortfall;
+    knownTotal = knownQty * Number(line.costAtSale);
+  }
+  const unknownQty = Math.max(0, lineQty - knownQty);
+  const slices: any[] = [];
+  if (unknownQty > 0.00001) slices.push({ quantity: unknownQty, unitCost: null, date: invoiceDate });
+  if (knownQty > 0.00001 && knownTotal > 0) {
+    slices.push({ quantity: knownQty, unitCost: knownTotal / knownQty, date: invoiceDate });
+  } else if (knownQty > 0.00001) {
+    slices.push({ quantity: knownQty, unitCost: null, date: invoiceDate });
+  }
+  return slices;
+}
+
+export interface UnlinkedCostAllocation {
+  costSlices: any[];
+  knownQty: number;
+  knownCostTotal: number;
+  unknownQty: number;
+  /** تاريخ أقدم فاتورة بيع مصدر — الطبقة الراجعة بتاريخ بيعها لا اليوم */
+  sourceDate: string;
+}
+
+/**
+ * 1.7.46: تكلفة المرتجع غير المرتبط موروثة من لقطات بيع العميل نفسه.
+ * مثال المالك: تكلفة 100، بيع 5×300، مرتجع 2 غير مرتبط ⇒ تكلفة مرتجعات
+ * 200 والربح 600 بالضبط (كان: تكلفة مجهولة وربح معروف 1000).
+ *
+ * الترتيب الثابت الموثق: سطور بيع العميل للصنف — مطابقة صافي سعر وحدة
+ * المرتجع أولًا، ثم الأقدم فاتورةً (تاريخ/إنشاء/معرّف) ثم فهرس السطر؛
+ * وداخل السطر شرائح التكلفة بمجهولها أولًا (M-007 كالمرتبط).
+ * دفتر الاستهلاك: المرتجعات السابقة المرتبطة تُخصم من سطور فاتورتها
+ * (returnedByLine شامل القديم بلا فهرس)، وغير المرتبطة تُعاد بنفس قاعدة
+ * التخصيص بسعرها هي، وبنود المرتجع الحالي تستهلك تراكميًا — فلا تُخصَّص
+ * نفس الوحدة مرتين. ما لا تاريخ بيع/تكلفة له يبقى مجهولًا مسمّى، ولا
+ * يُخترع بسعر شراء/بيع اليوم.
+ */
+export function allocateUnlinkedReturnCosts(
+  customerInvoices: Invoice[] | undefined,
+  priorReturnsIn: any[] | undefined,
+  items: InvoiceItem[],
+  asOfDate?: string
+): UnlinkedCostAllocation[] {
+  const invoices = (customerInvoices || []).filter(inv => inv && (inv as any).dataDamaged !== true
+    && (!asOfDate || String((inv as any).date || '').slice(0, 10) <= asOfDate));
+  // سابق بعد تاريخ المرتجع لم يستهلك شيئًا وقتها — خارج إعادة التشغيل
+  const priorReturns = (priorReturnsIn || []).filter((r: any) =>
+    !asOfDate || String(r?.date || '').slice(0, 10) <= asOfDate);
+  const lotsByProduct = new Map<string, SaleLineLot[]>();
+  const lotsFor = (productId: string): SaleLineLot[] => {
+    let lots = lotsByProduct.get(productId);
+    if (lots) return lots;
+    lots = [];
+    const sorted = [...invoices].sort((a: any, b: any) =>
+      String(a.date || '').localeCompare(String(b.date || ''))
+      || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      || String(a.id || '').localeCompare(String(b.id || '')));
+    for (const invoice of sorted) {
+      const nets = invoiceLineNetsByIndex(invoice);
+      (invoice.items || []).forEach((line: any, idx: number) => {
+        if (!line || String(line.productId || '') !== String(productId)) return;
+        const qty = Number(line.quantity) || 0;
+        if (!(qty > 0)) return;
+        const net = nets.get(idx);
+        lots!.push({
+          invoice, lineIndex: idx, line, qty,
+          netUnit: net && net.qty > 0 ? net.net / net.qty : (Number(line.unitPrice) || 0),
+          consumed: 0
+        });
+      });
+    }
+    // دفتر السابق المرتبط: كمية كل سطر فاتورة مستهلكة بمرتجعاتها
+    for (const invoice of sorted) {
+      const byLine = returnedByLine(invoice, priorReturns);
+      for (const [idx, totals] of byLine) {
+        const lot = lots.find(l => l.invoice.id === invoice.id && l.lineIndex === idx);
+        if (lot) lot.consumed = Math.min(lot.qty, Math.max(lot.consumed, totals.qty));
+      }
+    }
+    lotsByProduct.set(productId, lots);
+    return lots;
+  };
+  const allocate = (productId: string, unitPrice: number, quantity: number): UnlinkedCostAllocation => {
+    const lots = lotsFor(productId);
+    const priceMatch = (lot: SaleLineLot) =>
+      Math.abs(lot.netUnit - unitPrice) < 0.005 || Math.abs((Number(lot.line.unitPrice) || 0) - unitPrice) < 0.005;
+    const ordered = [...lots.filter(priceMatch), ...lots.filter(l => !priceMatch(l))];
+    let left = Math.max(0, quantity);
+    const slices: any[] = [];
+    let sourceDate = '';
+    for (const lot of ordered) {
+      if (left <= 0.00001) break;
+      const free = Math.max(0, lot.qty - lot.consumed);
+      if (free <= 0.00001) continue;
+      const take = Math.min(free, left);
+      const part = sliceCostSlices(
+        saleLineSlices(lot.line, String((lot.invoice as any).date || '').slice(0, 10)),
+        lot.consumed, take);
+      slices.push(...part);
+      if (!sourceDate) sourceDate = String((lot.invoice as any).date || '').slice(0, 10);
+      lot.consumed += take;
+      left -= take;
+    }
+    if (left > 0.00001) slices.push({ quantity: Math.round(left * 10000) / 10000, unitCost: null, date: '' });
+    const sum = summarizeSlices(slices);
+    return {
+      costSlices: slices, knownQty: sum.knownQty,
+      knownCostTotal: sum.knownCostTotal, unknownQty: sum.unknownQty, sourceDate
+    };
+  };
+  // إعادة تشغيل المرتجعات السابقة غير المرتبطة بنفس القاعدة وبسعر كل منها
+  const priorUnlinked = (priorReturns || [])
+    .filter((r: any) => r && !r.cancelledAt && r.dataDamaged !== true && !r.invoiceId)
+    .slice()
+    .sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || ''))
+      || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      || String(a.id || '').localeCompare(String(b.id || '')));
+  for (const ret of priorUnlinked) {
+    for (const it of ret.items || []) {
+      const qty = Number(it.quantity) || 0;
+      if (qty > 0) allocate(String(it.productId || ''), Number(it.unitPrice) || 0, qty);
+    }
+  }
+  return (items || []).map(item =>
+    allocate(String(item.productId || ''), Number(item.unitPrice) || 0, Number(item.quantity) || 0));
+}
+
 export function priceReturnItems(
   items: InvoiceItem[],
   invoice: Invoice | null | undefined,
@@ -175,8 +387,12 @@ export function priceReturnItems(
   // وإعادة تسعير مرتجعين بعد خصم طلعت 100.03.
   const cumQty = new Map<number, number>(options.alreadyReturnedQtyByLine || []);
   const cumValue = new Map<number, number>(options.alreadyReturnedByLine || []);
+  // 1.7.46: غير المرتبط بتكلفة سطور بيع العميل نفسه (شاشة وحفظ من مصدر واحد)
+  const unlinkedCosts = (!invoice && options.customerInvoices)
+    ? allocateUnlinkedReturnCosts(options.customerInvoices, options.priorReturns, items || [], options.asOfDate)
+    : null;
 
-  const pricedItems = (items || []).map(item => {
+  const pricedItems = (items || []).map((item, itemIdx) => {
     const qty = Number(item.quantity) || 0;
     const ownIdx = Number.isInteger((item as any).lineIndex) ? Number((item as any).lineIndex) : -1;
     const ownIdxValid = ownIdx >= 0 && ownIdx < invItems.length
@@ -246,6 +462,11 @@ export function priceReturnItems(
       knownQty = Math.max(0, qty - returnUnknown);
       knownCostTotal = lineKnownQty > 0 ? lineKnownTotal * (knownQty / lineKnownQty) : 0;
       void ratio;
+    } else if (unlinkedCosts) {
+      const alloc = unlinkedCosts[itemIdx];
+      costSlices = alloc.costSlices;
+      knownQty = alloc.knownQty;
+      knownCostTotal = alloc.knownCostTotal;
     } else if (Number((item as any).knownQty) > 0 && Number((item as any).knownCostTotal) > 0) {
       knownQty = Math.min(qty, Number((item as any).knownQty));
       knownCostTotal = Number((item as any).knownCostTotal);
@@ -292,20 +513,37 @@ export function buildReturnSave(
 }
 
 /**
- * B2 (U-077): فك ربط المرتجع بفاتورته — البنود تتسعّر بسعر بيع اليوم ويتشال
- * `lineIndex` وتكلفة سطر الفاتورة، وإلا فضل البند مربوطًا بسطر مش مختار.
- * الشاشة بتأكّد مع المستخدم بالقيمتين قبل ما تنادي دي فعليًا في الحالة.
+ * B2 (U-077) + 1.7.46 (قاعدة المالك): فك ربط المرتجع بفاتورته — يتشال
+ * `lineIndex` وتكلفة سطر الفاتورة، والسعر **لا** يرجع لسعر بيع اليوم:
+ * يُقترح من آخر فاتورة بيع سابقة للعميل للصنف نفسه، وبلا فاتورة سابقة
+ * يبقى صفرًا موسومًا `priceManual` ليطلب صاحب المحل قيمة يدوية قبل الحفظ
+ * (المتجر يرفض الصفر). الشاشة بتأكّد بالقيمتين قبل التنفيذ.
  */
-export function unlinkReturnItems(items: InvoiceItem[], products: Product[] = []): InvoiceItem[] {
+export function unlinkReturnItems(
+  items: InvoiceItem[],
+  customerInvoices: Invoice[] = [],
+  customerId = '',
+  asOfDate?: string
+): InvoiceItem[] {
   return (items || []).map((it: any) => {
-    const prod = (products || []).find(p => p.id === it.productId);
-    const price = prod ? Number(prod.salePrice) || 0 : Number(it.unitPrice) || 0;
+    const last = lastCustomerSalePrice(customerInvoices, customerId, it.productId, asOfDate);
+    const price = last ? last.unitPrice : 0;
     const qty = Number(it.quantity) || 0;
     const out: any = { ...it, unitPrice: price, total: round2(price * qty) };
+    if (last) {
+      out.priceSourceInvoiceNumber = last.invoiceNumber;
+      out.priceSourceDate = last.date;
+      delete out.priceManual;
+    } else {
+      out.priceManual = true;
+      delete out.priceSourceInvoiceNumber;
+      delete out.priceSourceDate;
+    }
     delete out.lineIndex;
     delete out.costAtSale;
     delete out.knownQty;
     delete out.knownCostTotal;
+    delete out.costSlices;
     delete out.costShortfallQty;
     delete out.costUnknown;
     return out;
@@ -334,7 +572,8 @@ export interface UnlinkedProductCap {
 export function unlinkedReturnCaps(
   invoices: Invoice[] | undefined,
   prevReturns: any[] | undefined,
-  items: InvoiceItem[] | undefined
+  items: InvoiceItem[] | undefined,
+  asOfDate?: string
 ): UnlinkedProductCap[] {
   interface Lot { invoiceId: string; lineIndex: number; productId: string; qty: number; value: number }
   const lots: Lot[] = [];
@@ -360,7 +599,8 @@ export function unlinkedReturnCaps(
       valueLeft -= charged;
     }
   };
-  const active = (prevReturns || []).filter((r: any) => r && !r.cancelledAt && r.dataDamaged !== true);
+  const active = (prevReturns || []).filter((r: any) => r && !r.cancelledAt && r.dataDamaged !== true
+    && (!asOfDate || String(r.date || '').slice(0, 10) <= asOfDate));
   for (const ret of active) {
     for (const it of ret.items || []) {
       const qty = Number(it.quantity) || 0;

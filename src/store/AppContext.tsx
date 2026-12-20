@@ -20,7 +20,7 @@ import { validateExpense } from '../lib/expenses';
 import { normalizeNote, legacyPaymentNote, linkedCollectionsFor, linkedReturnsFor } from '../lib/legacyLink';
 import { verifyPassword, isDefaultPassword } from '../lib/password';
 import { priceReturnItems, invoiceLineNets, invoiceLineNetsByIndex, returnedByLine, unlinkedReturnCaps } from '../lib/returnPricing';
-import { consumeLayers, sortLayersFifo, summarizeSlices } from '../lib/layerCost';
+import { consumeLayers, sortLayersFifo, summarizeSlices, previewLayerCost } from '../lib/layerCost';
 import { belongsToRep, representativeReturnUnknownQty, legacyRepReturnItemUnknown, repOpeningRows } from '../lib/repBalance';
 import { saleCostWarnings, shortageMap } from '../lib/saleCostWarnings';
 import { moneyOverLimit, qtyOverLimit, dateInRange, moneyLimitMessage, dateRangeMessage, MAX_QUANTITY } from '../lib/limits';
@@ -1772,6 +1772,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return (returnsList || []).map((r: any) => repricedById.get(r.id) || r);
   };
 
+  /**
+   * مراجعة 1.7.46: مرتجع غير مرتبط سارٍ استهلك تاريخ بيع العميل/الصنف
+   * (سعرًا وتكلفة وسقفًا) — تعديل/حذف فاتورة من ذلك التاريخ كان يترك
+   * ربحًا غلطًا ومخزونًا مزدوجًا بصمت. الحل الآمن: منع صريح حتى يُلغى
+   * المرتجع غير المرتبط أولًا (إعادة تخصيص موثقة غير آمنة بلا مصدره).
+   */
+  const unlinkedReturnsConsuming = (invoice: any): any[] => {
+    const productIds = new Set((invoice.items || []).map((i: any) => i.productId));
+    return (dataRef.current.returns || []).filter((r: any) =>
+      r && !r.cancelledAt && r.dataDamaged !== true && !r.invoiceId
+      && r.customerId === invoice.customerId
+      && String(r.date || '').slice(0, 10) >= String(invoice.date || '').slice(0, 10)
+      && (r.items || []).some((it: any) => productIds.has(it.productId)));
+  };
+  const blockForUnlinkedReturns = (invoice: any, action: string): boolean => {
+    const blockers = unlinkedReturnsConsuming(invoice);
+    if (!blockers.length) return false;
+    const total = blockers.reduce((sum: number, r: any) => sum + (Number(r.total) || 0), 0);
+    appAlert(
+      `لا يمكن ${action} الفاتورة ${invoice.number} الآن: فيه ${blockers.length} مرتجع غير مرتبط سارٍ للعميل نفسه ` +
+      `بقيمة ${total.toFixed(2)} ${getDisplayCurrency()} استهلك تاريخ بيع الصنف (سعرًا وتكلفة). ` +
+      `${action === 'حذف' ? 'الحذف' : 'التعديل'} هيخلي الربح والمخزون غلط بصمت. ` +
+      'الغِ المرتجع غير المرتبط الأول من صفحة مرتجعات العملاء، وبعدها نفّذ العملية وسجّل المرتجع من جديد إن لزم.'
+    );
+    return true;
+  };
+
   const updateInvoice = (id: string, updates: Partial<Invoice>, opts?: { paidNow?: number; paidDate?: string }) => {
     // B5/U-058: updates قد تحمل id/number/createdAt فتُنسخ فوق الفاتورة
     // ({...old,...updates}) — الهوية والرقم ثابتان، لا يُعدَّلان من أي باب.
@@ -1947,6 +1974,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           && Math.abs(Number(n.total ?? n.quantity * n.unitPrice) - Number(o.total ?? o.quantity * o.unitPrice)) < 0.005;
       });
     })();
+    // مراجعة 1.7.46: تعديل جوهري (بنود/خصم/تاريخ/عميل) على فاتورة استهلكها
+    // مرتجع غير مرتبط سارٍ ممنوع صراحة؛ التعديل الوصفي (ملاحظة) يمر.
+    {
+      const substantive = !itemsUnchanged
+        || (updates.discount != null && Number(updates.discount) !== Number(oldInv.discount || 0))
+        || (updates.date !== undefined && String(updates.date).slice(0, 10) !== String(oldInv.date || '').slice(0, 10))
+        || (updates.customerId !== undefined && String(updates.customerId || '') !== String(oldInv.customerId || ''));
+      if (substantive && blockForUnlinkedReturns(oldInv, 'تعديل')) return false;
+    }
     const nextItems = (updates.items || []) as any[];
     // AGP-101/105 (P-049 · P-053): بوابة الإدخال في مسار التعديل — كانت البوابة
     // على الإنشاء بس، فالتعديل كان بيقبل `items: []` (فاتورة فاضية محفوظة)، وبند
@@ -2394,6 +2430,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // R37: الحراسة كانت بتقرا لقطة الرندر `data` وباقي الدالة بتقرا `dataRef.current`
     // ⇒ تحصيل اتسجل في نفس الدورة ماكانش بيتشاف، ففاتورة اتحذفت وتحصيلها فضل معلّق.
     const live = dataRef.current;
+    if (blockForUnlinkedReturns(invoice, 'حذف')) return false;
     const relatedReturns = linkedReturnsFor(live, invoice).filter((r: any) => !r.cancelledAt);
     // الربط بمعرّف الفاتورة فقط — مطابقة نص الملاحظة كانت بتخلط تحصيلاً
     // حراً كتب فيه المستخدم رقم الفاتورة بتحصيل مرتبط فعلاً (نفس عيب E29)
@@ -2771,9 +2808,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     }
-    // B5/U-036/U-101: مرتجع لعميل موقوف أو بصنف موقوف مرفوض في المتجر
+    // B5/U-036/U-101 + مراجعة 1.7.46: عميل/صنف شبح وحدود البرنامج في المتجر
     {
       const retCustomer = (dataRef.current.customers || []).find((x: any) => x.id === r.customerId);
+      if (!retCustomer) {
+        appAlert('عميل المرتجع مش موجود في القايمة — اختار عميلًا صحيحًا. لن يُحفظ مرتجع لعميل شبح.');
+        return false;
+      }
+      if (moneyOverLimit((r as any).total) || moneyOverLimit((r as any).refundAmount)) {
+        appAlert(moneyLimitMessage('إجمالي المرتجع', (r as any).total));
+        return false;
+      }
+      for (const it of (r.items || []) as any[]) {
+        if (qtyOverLimit(it.quantity)) {
+          appAlert(`«${it.productName}»: الكمية (${it.quantity}) أكبر من الحد المسموح (${MAX_QUANTITY}). راجع الرقم — غالباً فيه صفر زيادة.`);
+          return false;
+        }
+        const lineValue = (Number(it.quantity) || 0) * (Number(it.unitPrice) || 0);
+        if (moneyOverLimit(it.unitPrice) || moneyOverLimit(lineValue) || moneyOverLimit(it.total)) {
+          appAlert(moneyLimitMessage(`سعر/قيمة «${it.productName}»`, moneyOverLimit(it.unitPrice) ? it.unitPrice : lineValue));
+          return false;
+        }
+      }
       if (retCustomer && isInactiveCustomer(retCustomer)) {
         appAlert(`العميل "${retCustomer.name}" موقوف — مش ينفع يتسجل له مرتجع. شغّله الأول وبعدها سجّل المرتجع.`);
         return false;
@@ -2781,7 +2837,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (retCustomer) r = { ...r, customerName: retCustomer.name };
       for (const it of (r.items || []) as any[]) {
         const product = (dataRef.current.products || []).find((x: any) => x.id === it.productId);
-        if (product && isInactiveRow(product)) {
+        if (!product) {
+          appAlert(`صنف المرتجع «${it.productName || it.productId}» مش موجود في القايمة — اختار صنفًا صحيحًا. لن يُحفظ مرتجع بصنف شبح.`);
+          return false;
+        }
+        if (isInactiveRow(product)) {
           appAlert(`الصنف "${product.name}" موقوف — مش ينفع يتسجل في مرتجع جديد. شغّله الأول.`);
           return false;
         }
@@ -2805,15 +2865,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // صنف (لا سعر اليوم ولا قيمة قبل الخصم ولا بندًا بندًا)، والكاش بسقف
     // **المدفوع فعلًا** لا المشتريات — عميل ما دفعش ما يستردش كاشًا.
     if (!invoice) {
+      // 1.7.46 (قاعدة المالك لكل البرامج): غير المرتبط لا يُحفظ بسعر فارغ/
+      // صفر/غير صالح — السعر من آخر فاتورة بيع للعميل معروضًا قبل الحفظ
+      // للتأكيد/التعديل، وبلا فاتورة سابقة القيمة اليدوية إجبارية. الرفض في
+      // المتجر نفسه فلا مسار API/مزامنة يتجاوزه (كان الصفر بيحفظ).
+      for (const it of (r.items || []) as any[]) {
+        const price = Number(it.unitPrice);
+        if (!Number.isFinite(price) || price <= 0 || hasTooManyDecimals(price)) {
+          appAlert(`سعر وحدة «${it.productName}» مطلوب في المرتجع غير المرتبط بفاتورة — اكتب القيمة يدويًا (رقم أكبر من صفر بخانتين عشريتين)، ولن يُحفظ المرتجع من دونها.`);
+          return false;
+        }
+      }
       const qtyTotal = (r.items || []).reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
+      // حدّ تاريخ المرتجع: فاتورة بعده لا تصنع تاريخًا ولا سقفًا ولا تكلفة
       const custInv = (dataRef.current.invoices || []).filter((inv: any) =>
-        inv && inv.customerId === r.customerId && inv.dataDamaged !== true);
+        inv && inv.customerId === r.customerId && inv.dataDamaged !== true
+        && String(inv.date || '').slice(0, 10) <= returnDate);
+      const hasSaleHistory = (productId: string) =>
+        custInv.some((inv: any) => (inv.items || []).some((ii: any) => ii.productId === productId));
       const prevReturns = (dataRef.current.returns || []).filter((x: any) =>
         x && x.customerId === r.customerId && !x.cancelledAt && x.dataDamaged !== true);
       const purchasedValue = custInv.reduce((sum: number, inv: any) => sum + (Number(inv.total) || 0), 0);
       const returnedValue = prevReturns.reduce((sum: number, x: any) => sum + (Number(x.total) || 0), 0);
       const remainingValue = Math.max(0, purchasedValue - returnedValue);
-      for (const cap of unlinkedReturnCaps(custInv, prevReturns, r.items as any)) {
+      for (const cap of unlinkedReturnCaps(custInv, prevReturns, r.items as any, returnDate)) {
+        // 1.7.46: صنف مالوش أي فاتورة بيع سابقة للعميل — مفيش سقف تاريخي
+        // يقاس عليه؛ القيمة اليدوية الإجبارية (فحصها فوق) + تأكيد صاحب
+        // المحل الصريح تحت هما الحكم، وسقف الكاش بالمدفوع فعلًا باقٍ.
+        // أما تاريخ موجود ومستهلك فالسقوف كما هي بلا استثناء.
+        if (!hasSaleHistory(cap.productId)) continue;
         if (cap.requestedQty > cap.availableQty + 0.00001) {
           appAlert(
             `مرتجع بدون فاتورة: "${cap.name}" بكمية ${cap.requestedQty} والعميل "${r.customerName}" `
@@ -2835,7 +2915,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         sum + (Number(it.total) || (Number(it.unitPrice) || 0) * (Number(it.quantity) || 0)), 0);
       const value = Math.max(Number(r.total) || 0, pricedItemsTotal);
       const cash = Number((r as any).refundAmount) || 0;
-      if (value > remainingValue + 0.005) {
+      // سقف القيمة المتبقية على البنود ذات التاريخ بس؛ بلا تاريخ قيمته
+      // اليدوية المؤكدة من صاحب المحل (وإلا ما حفظش أبدًا بلا مشتريات)
+      const historyValue = (r.items || []).filter((it: any) => hasSaleHistory(it.productId))
+        .reduce((sum: number, it: any) => sum + (Number(it.total) || (Number(it.unitPrice) || 0) * (Number(it.quantity) || 0)), 0);
+      if (historyValue > remainingValue + 0.005) {
         appAlert(
           `مرتجع بدون فاتورة بقيمة ${value.toFixed(2)}، ` +
           `وقيمة مشتريات العميل "${r.customerName}" الصافية المتاحة ${remainingValue.toFixed(2)} ${getDisplayCurrency()}. ` +
@@ -2856,13 +2940,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return false;
         }
       }
-      const noHistory = (r.items || []).filter(it =>
-        !custInv.some((inv: any) => (inv.items || []).some((ii: any) => ii.productId === it.productId))
-      ).map(it => it.productName);
+      const noHistory = (r.items || []).filter((it: any) => !hasSaleHistory(it.productId))
+        .map((it: any) => it.productName);
+      const priceLines = (r.items || []).map((it: any) =>
+        `${it.productName} × ${it.quantity} بسعر وحدة ${Number(it.unitPrice).toFixed(2)}` +
+        (it.priceSourceInvoiceNumber
+          ? ` (من آخر فاتورة بيع للعميل ${it.priceSourceInvoiceNumber}${it.priceSourceDate ? ` — ${it.priceSourceDate}` : ''})`
+          : hasSaleHistory(it.productId) ? ' (قيمة مؤكدة/معدّلة من صاحب المحل)' : ' (قيمة يدوية — بلا فاتورة سابقة)'));
       const msg = `مرتجع بدون فاتورة: ${qtyTotal} وحدة بقيمة ${value.toFixed(2)} ${getDisplayCurrency()}` +
         (cash > 0 ? ` — واسترداد نقدي ${cash.toFixed(2)}.` : '.') +
+        `\n${priceLines.join('\n')}` +
         `\nالمخزون هيزيد ${qtyTotal}، ورصيد العميل هينزل ${value.toFixed(2)}.` +
-        (noHistory.length ? `\nالعميل ده مالوش مشتريات مسجّلة من: ${noHistory.join('، ')}.` : '') +
+        (noHistory.length ? `\nالعميل ده مالوش مشتريات مسجّلة من: ${noHistory.join('، ')} — القيمة يدوية من صاحب المحل وتكلفتها غير معروفة.` : '') +
         '\n\nموافق يعني الحفظ.';
       if (!appConfirm(msg)) return false;
     }
@@ -2922,7 +3011,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const returned = invoice ? returnedByLine(invoice, dataRef.current.returns as any) : new Map();
     const priced = priceReturnItems(r.items, invoice, dataRef.current.products, {
       alreadyReturnedByLine: new Map([...returned.entries()].map(([idx, v]: any) => [idx, v.value])),
-      alreadyReturnedQtyByLine: new Map([...returned.entries()].map(([idx, v]: any) => [idx, v.qty]))
+      alreadyReturnedQtyByLine: new Map([...returned.entries()].map(([idx, v]: any) => [idx, v.qty])),
+      // 1.7.46: تكلفة غير المرتبط من سطور بيع العميل نفسه
+      ...(!invoice ? {
+        customerInvoices: (dataRef.current.invoices || []).filter((inv: any) =>
+          inv && inv.customerId === r.customerId && inv.dataDamaged !== true
+          && String(inv.date || '').slice(0, 10) <= returnDate),
+        priorReturns: (dataRef.current.returns || []).filter((x: any) =>
+          x && x.customerId === r.customerId && !x.cancelledAt && x.dataDamaged !== true),
+        asOfDate: returnDate
+      } : {})
     });
     const pricedItems = priced.pricedItems;
     // سقف كمية كل سطر بعينه: فوق سطر مستنفد يترفض ولو إجمالي الصنف لسه فيه
@@ -5029,6 +5127,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    // 1.7.46 (قاعدة المالك لكل البرامج): وحدات مرتجع المندوب بلا طبقة
+    // تكلفة لا تُحفظ بقيمة صفر/مجهولة — قيمة يدوية إجبارية من صاحب المحل
+    // قبل الحفظ، في المتجر نفسه فلا مسار يتجاوزها. المعاينة بنفس ترتيب
+    // الاستهلاك الفعلي (previewLayerCost) فالمعروض = المحفوظ.
+    {
+      const preview = previewLayerCost(dataRef.current.inventoryLayers, r.items as any, repReturnDate);
+      let manualTotalAll = 0;
+      for (let i = 0; i < (r.items || []).length; i++) {
+        const it: any = r.items[i];
+        if (qtyOverLimit(it.quantity)) {
+          appAlert(`«${it.productName}»: الكمية (${it.quantity}) أكبر من الحد المسموح (${MAX_QUANTITY}).`);
+          return false;
+        }
+        if ((preview.itemUnknownQty[i] || 0) > 0.00001) {
+          const manual = Number(it.manualUnitValue);
+          if (!Number.isFinite(manual) || manual <= 0 || hasTooManyDecimals(manual)) {
+            appAlert(`«${it.productName}»: ${preview.itemUnknownQty[i]} وحدة من مرتجع المندوب مالهاش طبقة تكلفة — اكتب قيمة الوحدة يدويًا (رقم أكبر من صفر) قبل الحفظ، ولن يُحفظ المرتجع من دونها.`);
+            return false;
+          }
+          const manualTotal = manual * (preview.itemUnknownQty[i] || 0);
+          if (moneyOverLimit(manual) || moneyOverLimit(manualTotal)) {
+            appAlert(moneyLimitMessage(`القيمة اليدوية لـ«${it.productName}»`, moneyOverLimit(manual) ? manual : manualTotal));
+            return false;
+          }
+          manualTotalAll += manualTotal;
+        }
+      }
+      const totalValueAll = preview.total + manualTotalAll;
+      if (moneyOverLimit(totalValueAll) || moneyOverLimit((r as any).totalValue)) {
+        appAlert(moneyLimitMessage('إجمالي مرتجع المندوب', totalValueAll));
+        return false;
+      }
+      // تأكيد صريح يسمّي القيمة اليدوية قبل الحفظ، وتنبيه أقوى فوق قيمة
+      // ما استلمه المحل من المندوب (استلامات + أول مدة) — لا رصيد سالب صامت
+      if (manualTotalAll > 0) {
+        const repRef2: any = (dataRef.current.representatives || []).find((x: any) => x.id === r.representativeId)
+          || { id: r.representativeId, name: r.representativeName };
+        const receivedValue = (dataRef.current.stockReceipts || [])
+          .filter((rec: any) => belongsToRep(rec, repRef2, dataRef.current))
+          .reduce((sum: number, rec: any) => sum + (Number(rec.totalValue) || 0), 0)
+          + repOpeningRows(dataRef.current, repRef2).reduce((sum, row) => sum + row.value, 0);
+        const overReceived = totalValueAll > receivedValue + 0.005;
+        if (!appConfirm(
+          `مرتجع مندوب بقيمة يدوية ${manualTotalAll.toFixed(2)} ${getDisplayCurrency()} لوحدات بلا طبقة تكلفة — إجمالي المرتجع ${totalValueAll.toFixed(2)} ${getDisplayCurrency()} هينقص رصيد المندوب.` +
+          (overReceived ? `\nتنبيه: الإجمالي أكبر من قيمة ما استلمه المحل من المندوب (${receivedValue.toFixed(2)} ${getDisplayCurrency()}) — راجع الرقم، غالباً فيه صفر زيادة.` : '') +
+          '\n\nموافق يعني الحفظ بالقيمة اليدوية دي.'
+        )) return false;
+      }
+    }
     let shortfallQty = 0;
     // نسخة من البنود: التسعير بيكتب unitPrice، ولو كتبناه في بند المستدعي نفسه
     // فنداء تاني بنفس المدخلات بيبان «مختلف» لمنع التكرار المزدوج (E140) وبيتسجل مرتين.
@@ -5068,9 +5215,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       (item as any).knownQty = Math.max(0, Number(item.quantity) - consumedRep.unknownQty);
       (item as any).knownCostTotal = consumedRep.cost;
+      // 1.7.46: القيمة اليدوية قيمة تسوية تنقص رصيد المندوب وتدخل
+      // totalValue، لكنها ليست تكلفة: knownQty/knownCostTotal والطبقات
+      // يفضلوا بلا اختراع، والمجهول موسوم كما هو.
+      const manualTotal = consumedRep.unknownQty > 0.00001
+        ? Math.round(Number((item as any).manualUnitValue) * consumedRep.unknownQty * 100) / 100
+        : 0;
+      if (manualTotal > 0) (item as any).manualValueTotal = manualTotal;
+      else { delete (item as any).manualValueTotal; delete (item as any).manualUnitValue; }
       if (Number(item.quantity) > 0) {
         // بدون تقريب: التقريب بيزوّد قروش على قيمة المرتجع (370.02 بدل 370)
-        item.unitPrice = consumedRep.cost / Number(item.quantity);
+        item.unitPrice = (consumedRep.cost + manualTotal) / Number(item.quantity);
       }
       movements.push({
         id: generateId(),
@@ -5107,7 +5262,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (shortfallQty > 0.00001) {
       addAudit('cost_shortfall', 'representativeReturn', ret.id,
         `${ret.representativeName}: ${shortfallQty} وحدة خرجت من غير طبقة تكلفة — التكلفة غير معروفة`);
-      appAlert(`تنبيه: ${shortfallQty} وحدة من مرتجع المندوب مالهاش طبقة تكلفة. اتسجّلت «تكلفة غير معروفة» — راجع الاستلامات.`);
+      appAlert(`تنبيه: ${shortfallQty} وحدة من مرتجع المندوب مالهاش طبقة تكلفة — اتسجّلت تكلفتها «غير معروفة» وقيمتها اليدوية محسوبة في رصيد المندوب.`);
     }
     addAudit('create', 'representativeReturn', ret.id, r.representativeName, { amount: Number((ret as any).totalValue) || 0, party: r.representativeName, direction: 'out' });
     return true;

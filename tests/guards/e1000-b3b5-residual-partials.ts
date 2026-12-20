@@ -75,7 +75,7 @@ const ai: any = await import('../../src/lib/aiEngine');
   const cr = read('src/pages/CustomerReturns.tsx');
   const ctx = read('src/store/AppContext.tsx');
   ok(!cr.includes('ج.م') && !ctx.includes('ج.م'), 'M-089: لا عملة مثبتة في رسائل المرتجعات/المتجر');
-  eq((cr.match(/getDisplayCurrency\(\)/g) || []).length, 2, 'M-089: رسالتا فك الربط بعملة العرض');
+  ok((cr.match(/getDisplayCurrency\(\)/g) || []).length >= 2, 'M-089: رسائل فك الربط/السقف بعملة العرض');
   ok((ctx.match(/getDisplayCurrency\(\)/g) || []).length >= 4, 'M-089: رسائل سقوف المرتجع بعملة العرض');
   const utils: any = await import('../../src/lib/utils');
   utils.setDisplayCurrency('ر.س');

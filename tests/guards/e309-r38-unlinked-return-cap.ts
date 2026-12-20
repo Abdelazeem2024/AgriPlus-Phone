@@ -59,7 +59,7 @@ async function tryReturn(withInvoice: boolean, qty: number, total: number, cash:
   assert.strictEqual(r.result, false, `مرتجع بلا مشتريات مرفوض — رجع ${r.result}`);
   assert.strictEqual(r.returns, 0, `مفيش مرتجع اتسجل — فيه ${r.returns}`);
   assert.strictEqual(r.stock, 10, `والمخزون ما اتغيّرش — طلع ${r.stock}`);
-  assert.ok(r.alerts.some(a => /موافقة صاحب المحل/.test(a)), `رسالة بتقول إنه محتاج صاحب المحل — ${r.alerts.join(' | ').slice(0, 160)}`);
+  assert.ok(r.alerts.some(a => /المدفوع فعلًا/.test(a)), `1.7.46: الكاش بلا دفع فعلي هو المانع ويسمّيه — ${r.alerts.join(' | ').slice(0, 160)}`);
 }
 
 // ── ٢) عميل عنده فاتورة ١٠٠٠: مرتجع ٥٠٠٠ ⇒ مرفوض ──

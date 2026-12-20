@@ -81,13 +81,17 @@ const act = async (app: any, fn: () => any) => { let r: any; await app.act(async
     eq(availableRoomForLine(6, [], saved, 'inv1', 0, invoice as any), 0, 'U-018 متاح الشاشة بيخصم القديم بلا فهرس');
     eq(availableRoomForLine(6, [], saved, 'inv1', 1, invoice as any), 3, 'U-018 متاح السطر الثاني 3');
   }
-  // فك الربط: helper بيجرّد lineIndex ويعيد التسعير بسعر اليوم
+  // فك الربط (1.7.46): helper بيجرّد lineIndex ويقترح من آخر فاتورة بيع
+  // للعميل (صافي وحدة سطرها الأخير 20 بعد خصم الفاتورة... الفاتورة 243/12)
   const unlink: any = (returnPricing as any).unlinkReturnItems;
   check(typeof unlink === 'function', 'U-077 دالة فك الربط موجودة');
   if (unlink) {
-    const out = unlink([{ ...line('p1', 2, 18), lineIndex: 1 }], [{ id: 'p1', salePrice: 30 }]);
+    const out = unlink([{ ...line('p1', 2, 18), lineIndex: 1 }], [invoice], 'c1');
     check(out[0].lineIndex === undefined, 'U-077 فك الربط يشيل lineIndex');
-    eq(out[0].total, 60, 'U-077 فك الربط بسعر اليوم 2×30');
+    eq(out[0].unitPrice, 18, 'U-077 فك الربط بصافي آخر سطر بيع للعميل 18 لا سعر اليوم');
+    eq(out[0].total, 36, 'U-077 إجمالي فك الربط 2×18');
+    const none = unlink([{ ...line('p1', 2, 18), lineIndex: 1 }], [], 'c1');
+    check(none[0].unitPrice === 0 && none[0].priceManual === true, 'U-077 بلا فاتورة سابقة قيمة يدوية إجبارية');
   }
   const page = readFileSync(new URL('../../src/pages/CustomerReturns.tsx', import.meta.url), 'utf8');
   check(/appConfirm\([^)]*فك الربط|فك الربط[\s\S]{0,400}appConfirm/.test(page), 'U-077 فك الربط بتأكيد يسمّي تغيّر القيمة');
@@ -212,20 +216,25 @@ const act = async (app: any, fn: () => any) => { let r: any; await app.act(async
       { id: 'l1', productId: 'p1', quantity: 3, unitCost: 60, receiptId: 'rec1', date: '2026-12-01' },
       { id: 'l2', productId: 'p1', quantity: 2, unitCost: 0, receiptId: 'rec1', date: '2026-12-02' }] });
   const { app, store } = await boot(seed);
-  const ok = await act(app, () => store.addRepresentativeReturn({ representativeId: 'r1', representativeName: 'مندوب', date: '2026-12-05', notes: '',
+  // 1.7.46: بلا قيمة يدوية للوحدتين المجهولتين لا حفظ أصلًا
+  const noManual = await act(app, () => store.addRepresentativeReturn({ representativeId: 'r1', representativeName: 'مندوب', date: '2026-12-05', notes: '',
     items: [{ productId: 'p1', productName: 'صنفp1', quantity: 5, unitPrice: 36 }], totalValue: 180 }));
-  check(ok === true, 'U-098 مرتجع مندوب مختلط 5 (3@60+2 مجهول) اتحفظ');
+  check(noManual === false, 'U-098/1.7.46 مختلط بلا قيمة يدوية مرفوض');
+  const ok = await act(app, () => store.addRepresentativeReturn({ representativeId: 'r1', representativeName: 'مندوب', date: '2026-12-05', notes: '',
+    items: [{ productId: 'p1', productName: 'صنفp1', quantity: 5, unitPrice: 36, manualUnitValue: 90 }], totalValue: 360 }));
+  check(ok === true, 'U-098 مرتجع مندوب مختلط 5 (3@60+2 مجهول بقيمة يدوية 90) اتحفظ');
   let d = savedData();
   const rr = d.representativeReturns[0];
-  eq(rr.totalValue, 180, 'U-029 قيمة مرتجع المندوب المعروفة 180');
+  eq(rr.totalValue, 360, 'U-029 قيمة المرتجع 180 معروفة + 180 يدوية');
+  eq(rr.items[0].knownCostTotal, 180, 'U-029 التكلفة المعروفة 180 بس بلا اختراع');
   eq(rr.costUnknownQty, 2, 'U-029 المجهول مسجل على المرتجع نفسه (2)');
   eq(rr.items[0].costUnknownQty, 2, 'U-029 المجهول مسجل على بند المرتجع');
   const bal = repBalance(d, 'r1');
-  check(bal.balanceKnown === false, 'U-029 رصيد المندوب مش معروف مع مجهول مرتجع');
-  eq((bal as any).returnsUnknownQty, 2, 'U-029 repBalance يعدّ مجهول المرتجعات');
-  check(repBalanceCell(bal as any).text === '—', 'مصفوفة: قائمة المندوبين تعرض — لا رقم واثق');
+  check(bal.balanceKnown === true, 'U-029/1.7.46 الرصيد محسوب بعد القيمة اليدوية');
+  eq((bal as any).returnsUnknownQty, 0, 'U-029 لا مجهول غير مقيّم بعد اليدوي');
+  check(repBalanceCell(bal as any).text !== '—', 'مصفوفة: قائمة المندوبين تعرض رقمًا محسوبًا');
   const stmtPage = readFileSync(new URL('../../src/pages/RepresentativeStatement.tsx', import.meta.url), 'utf8');
-  check(/repReturnUnknownQtyWithLegacy\(data, ret\)[\s\S]{0,300}unknownQty,/.test(stmtPage), 'U-029 سطر مرتجع كشف المندوب يحمل unknownQty (شامل كشف القديم)');
+  check(/repReturnUnvaluedUnknownQty\(data, ret\)[\s\S]{0,300}unknownQty,/.test(stmtPage), 'U-029 سطر مرتجع كشف المندوب يحمل unknownQty غير المقيّم');
   // الحذف: ترجع 3@60 معروفة + 2 مجهولة، لا 5@36 معروفة
   const del = await act(app, () => store.deleteRepresentativeReturn(rr.id));
   check(del === true, 'U-023 حذف مرتجع المندوب نجح');

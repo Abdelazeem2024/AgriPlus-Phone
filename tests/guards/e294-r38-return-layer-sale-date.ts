@@ -55,7 +55,7 @@ async function boot(seedObj: any) {
   await app.unmount();
 }
 
-// ── ٢) مرتجع بلا فاتورة مرتبطة ⇒ تاريخ المرتجع (مفيش بديل) ──
+// ── ٢) مرتجع غير مرتبط (1.7.46): الطبقة بتاريخ بيع العميل المصدر لا تاريخ المرتجع ──
 {
   const { app, store } = await boot({
     customers: [cust], products: [prod({ currentStock: 5 })],
@@ -74,7 +74,7 @@ async function boot(seedObj: any) {
   const d = savedData();
   const retLayer = (d.inventoryLayers || []).find((l: any) => String(l.receiptId || '').startsWith('ret-'));
   assert.ok(retLayer, 'فيه طبقة للمرتجع');
-  assert.strictEqual(retLayer.date, '2026-12-14', `بلا فاتورة ⇒ تاريخ المرتجع — طلع ${retLayer.date}`);
+  assert.strictEqual(retLayer.date, '2026-11-01', `غير مرتبط ⇒ تاريخ فاتورة بيع العميل المصدر — طلع ${retLayer.date}`);
   await app.unmount();
 }
 

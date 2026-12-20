@@ -22,7 +22,7 @@ const seedInvoice = {
   items: [{ productId: 'p1', productName: 'سماد يوريا', quantity: 5, unitPrice: 20, total: 100 }],
   discount: 0, total: 100
 };
-W().localStorage.setItem(STORAGE_KEY, JSON.stringify(makeData({ products: [product], inventoryLayers: layers, invoices: [seedInvoice] as any })));
+W().localStorage.setItem(STORAGE_KEY, JSON.stringify(makeData({ customers: [{ id: 'c1', name: 'أحمد', phone: '', address: '', notes: '', openingBalance: 0, createdAt: '2026-12-01', updatedAt: '2026-12-01' }], products: [product], inventoryLayers: layers, invoices: [seedInvoice] as any })));
 W().window.confirm = () => true;
 W().window.alert = () => {};
 

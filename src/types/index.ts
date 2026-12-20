@@ -91,6 +91,10 @@ export interface InvoiceItem {
   total: number;
   /** B2: سطر الفاتورة الأصلية اللي البند مربوط بيه (مرتجع سطرين بسعرين) */
   lineIndex?: number;
+  /** 1.7.46: مصدر سعر مرتجع غير مرتبط — آخر فاتورة بيع للعميل أو قيمة يدوية */
+  priceSourceInvoiceNumber?: string;
+  priceSourceDate?: string;
+  priceManual?: boolean;
 }
 
 export interface Invoice {
@@ -307,8 +311,10 @@ export interface RepresentativeReturn {
   representativeName: string;
   items: { productId: string; productName: string; quantity: number; unitPrice?: number;
     /** B2/B4: وحدات مجهولة/معروفة وشرائح تكلفة بالمصدر */
-    costUnknownQty?: number; knownQty?: number; knownCostTotal?: number; costSlices?: CostSlice[] }[];
-  totalValue: number; // قيمة البضاعة المرجعة (لحساب الرصيد) — **المعروفة بس**
+    costUnknownQty?: number; knownQty?: number; knownCostTotal?: number; costSlices?: CostSlice[];
+    /** 1.7.46: قيمة يدوية إجبارية لوحدات بلا طبقة تكلفة — قيمة تسوية للرصيد، لا تكلفة مخترعة */
+    manualUnitValue?: number; manualValueTotal?: number }[];
+  totalValue: number; // قيمة البضاعة المرجعة (لحساب الرصيد) — المعروفة + اليدوية الموثقة
   /**
    * E-08b (r46): عدد الوحدات اللي تكلفتها غير معروفة في المرتجع ده.
    * كانت بتتحسب صفر بصامت: المحل بيرجّع بضاعة ويتحاسب عليها ٠ والرصيد ما بيتحركش.

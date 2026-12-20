@@ -45,7 +45,7 @@ const ctx = () => app.ctx();
 await app.act(async () => {
   ctx().addRepresentativeReturn({
     representativeId: 'rep1', representativeName: 'مندوب', date: '2026-12-05', notes: '',
-    items: [{ productId: 'p1', productName: 'مبيد', quantity: 8, unitPrice: 0 }],
+    items: [{ productId: 'p1', productName: 'مبيد', quantity: 8, unitPrice: 0, manualUnitValue: 50 }],
     totalValue: 150, costUnknownQty: 3
   } as any);
 });
@@ -64,13 +64,13 @@ assert.strictEqual(Number(saved.costUnknownQty), 3, `وعدد الوحدات ا�
   const app2 = await renderApp(Screen);
   await app2.act(async () => { await new Promise(r => setTimeout(r, 30)); });
   const body = ((globalThis as any).document.body.textContent || '') as string;
-  assert.ok(/قيمة غير معروفة/.test(body), `الكشف بيقول «قيمة غير معروفة» بالكلام — ${body.slice(0, 200)}`);
+  assert.ok(/قيمة يدوية محسوبة/.test(body), `الكشف بيقول «قيمة يدوية محسوبة» بالكلام — ${body.slice(0, 200)}`);
 }
 
 {
   const page = fs.readFileSync(path.join(here, '../../src/pages/RepresentativeReturns.tsx'), 'utf8');
-  assert.ok(/قيمة غير معروفة/.test(page), 'فورم المرتجع بيعرض «قيمة غير معروفة»');
+  assert.ok(/تكلفة غير معروفة/.test(page) && /يدويًا/.test(page), 'فورم المرتجع بيعرض التكلفة المجهولة والقيمة اليدوية');
   assert.ok(/costUnknownQty:\s*unknownQty/.test(page), 'وبيبعت العدد للمتجر');
 }
 
-console.log('PASS E358: مرتجع المندوب المجهول بقى مكتوب عليه «قيمة غير معروفة» — في الفورم والكشف، مش ٠ بصامت');
+console.log('PASS E358: مرتجع المندوب المجهول بقيمة يدوية موثقة ومكتوبة في الفورم والكشف، مش ٠ بصامت');

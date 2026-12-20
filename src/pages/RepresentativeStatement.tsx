@@ -5,7 +5,7 @@ import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate, localDateString, formatBalance } from '../lib/utils';
 import { exportArabicTablePdf } from '../lib/pdf';
 import { isCapacitorNative } from '../db/capacitorDb';
-import { repBalance, statementBalanceText, belongsToRep, statementPeriod, repReturnUnknownQtyWithLegacy, legacyAssumedUnknownQty, repOpeningRows } from '../lib/repBalance';
+import { repBalance, statementBalanceText, belongsToRep, statementPeriod, repReturnUnvaluedUnknownQty, legacyAssumedUnknownQty, repOpeningRows } from '../lib/repBalance';
 
 /**
  * كشف حساب مندوب محاسبي كامل (صفحة مستقلة)
@@ -111,7 +111,7 @@ export default function RepresentativeStatement() {
     for (const ret of (data.representativeReturns || []).filter(r => belongsToRep(r, rep, data))) {
       // B2 (U-029): سطر المرتجع يحمل مجهوله — الرصيد الجاري بعده «مش محسوب»
       // والفترة اللي فيها المجهول ما تتحكمش برقم واثق.
-      const unknownQty = repReturnUnknownQtyWithLegacy(data, ret);
+      const unknownQty = repReturnUnvaluedUnknownQty(data, ret);
       allRows.push({
         date: ret.date,
         type: 'مرتجع بضاعة',
@@ -121,6 +121,8 @@ export default function RepresentativeStatement() {
         unknownQty,
         unknownRef: unknownQty > 0 ? `مرتجع ${ret.date} (${String(ret.id).slice(0, 8)})` : undefined,
         notes: ret.items.map(i => `${i.productName}×${i.quantity}`).join('، ') + (ret.notes ? ` | ${ret.notes}` : '') +
+          ((ret.items || []).some((i: any) => Number(i.manualValueTotal) > 0)
+            ? ` | قيمة يدوية محسوبة: ${(ret.items || []).reduce((sum: number, i: any) => sum + (Number(i.manualValueTotal) || 0), 0)} (التكلفة غير معروفة)` : '') +
           (unknownQty > 0
             ? (legacyAssumedUnknownQty(data, ret) > 0
               ? ` | قيمة غير مؤكدة بافتراض آمن: ${Math.round(unknownQty * 100) / 100} وحدة مكافئة (قد يكون خصمًا متفقًا عليه)`
