@@ -71,6 +71,8 @@ interface AppContextType {
   deleteExpense: (id: string) => WriteResult;
   // Returns
   addReturn: (r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>, options?: { requestId?: string }) => boolean;
+  /** 1.7.48 (قرار المالك ٢٩ ديسمبر): تعديل مرتجع عميل — استبدال كامل بنفس المعرّف */
+  updateReturn: (id: string, r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>) => WriteResult;
   deleteReturn: (id: string) => WriteResult;
   /** إلغاء مرتجع. لو اتدفع كاش، لازم قرار صريح: العميل رجّع المبلغ؟ (مفيش اختيار بدال المستخدم) */
   cancelReturn: (id: string, reason: string, opts?: { cashReturned?: boolean; cashReturnedAmount?: number }) => WriteResult;
@@ -100,6 +102,8 @@ interface AppContextType {
   updatePayment: (id: string, p: Omit<Payment, 'id' | 'createdAt'>) => WriteResult;
   // Representative Returns (مرتجعات المندوبين)
   addRepresentativeReturn: (r: Omit<RepresentativeReturn, 'id' | 'createdAt'>) => WriteResult;
+  /** 1.7.48 (قرار المالك ٢٩ ديسمبر): تعديل مرتجع مندوب — استبدال كامل بنفس المعرّف */
+  updateRepresentativeReturn: (id: string, r: Omit<RepresentativeReturn, 'id' | 'createdAt'>) => WriteResult;
   deleteRepresentativeReturn: (id: string) => WriteResult;
   // Settings
   updateSettings: (s: Partial<CompanySettings>) => void;
@@ -2798,7 +2802,97 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   // Returns - restore stock + تكلفة من الفاتورة الأصلية (ليس سعر اليوم)
-  const addReturn = (r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>, options?: { requestId?: string }): boolean => {
+
+  /**
+   * 1.7.48 (قرار المالك ٢٩ ديسمبر — يلغي قرار ١٣/١٤ ديسمبر «مايتحذفش/مفيش
+   * تعديل»): سحب أثر مرتجع عميل ساري بالكامل من حالة معطاة **بلا حفظ** —
+   * أساس الحذف (حفظ الحالة المسحوبة) والتعديل (سحب ثم تطبيق الجديد بمسار
+   * addReturn نفسه على الحالة المسحوبة، فالتحقق/السقوف/التسعير/الكاش كلها
+   * تُحسب والقديم خارج الحساب، والفرق وحده هو اللي بيتحرك).
+   * نفس حرّاس الإلغاء: مخزون غير كافٍ أو جزء من بضاعة المرتجع اتباع بعدها
+   * (طبقته اتستهلكت جزئيًا) = رفض مسمّى، بلا تبديل طبقات بضاعة تانية.
+   */
+  const withdrawCustomerReturn = (state: AppData, ret: Return, verb: string, movementNote: string):
+    { products: any[]; stockMovements: any[]; inventoryLayers: InventoryLayer[]; returns: Return[]; invoices: any[] } | null => {
+    const needed = new Map<string, { qty: number; name: string }>();
+    for (const item of ret.items || []) {
+      const prev = needed.get(item.productId);
+      needed.set(item.productId, { qty: (prev?.qty || 0) + (Number(item.quantity) || 0), name: prev?.name || item.productName });
+    }
+    const recordedRestored = (ret as any).restoredLayerQtyByProduct as Record<string, number> | undefined;
+    for (const [productId, need] of needed) {
+      const product = (state.products || []).find((x: any) => x.id === productId);
+      const available = product?.currentStock ?? 0;
+      const effectiveNeed = recordedRestored
+        ? Math.min(need.qty, Number(recordedRestored[productId]) || 0)
+        : need.qty;
+      if (effectiveNeed > 0.00001 && available < effectiveNeed - 0.00001) {
+        appAlert(`لا يمكن ${verb} المرتجع: المخزون الحالي للصنف "${need.name}" هو ${available} أقل من المطلوب ${effectiveNeed} (مجموع سطور المرتجع) — جزء من البضاعة المرتجعة اتباع بعد المرتجع.`);
+        return null;
+      }
+      const remainingRet = (state.inventoryLayers || [])
+        .filter((l: any) => l.productId === productId && l.receiptId === 'ret-' + ret.id)
+        .reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
+      const restoredQty = recordedRestored && Object.prototype.hasOwnProperty.call(recordedRestored, productId)
+        ? Number(recordedRestored[productId]) || 0 : null;
+      const partiallyConsumed = restoredQty != null
+        ? remainingRet < restoredQty - 0.00001
+        : (remainingRet > 0.00001 && remainingRet < need.qty - 0.00001);
+      if (partiallyConsumed) {
+        appAlert(
+          `لا يمكن ${verb} المرتجع: جزء من بضاعة «${need.name}» المرتجعة اتباع بعد المرتجع `
+          + `(باقي من طبقة المرتجع ${Math.round(remainingRet * 100) / 100} من ${restoredQty ?? need.qty}). `
+          + 'العملية دلوقتي هتبدّل طبقات بضاعة تانية وتضيّع فرق قيمتها من المخزون. '
+          + 'التصحيح: سجّل الفرق مستندًا جديدًا (مرتجع/فاتورة) بقيمته.'
+        );
+        return null;
+      }
+    }
+    let products = [...(state.products || [])];
+    const movements = [...(state.stockMovements || [])];
+    let layers: InventoryLayer[] = (state.inventoryLayers || []).map((l: any) => ({ ...l }));
+    const now = new Date().toISOString();
+    for (const item of ret.items || []) {
+      products = products.map((x: any) => (
+        x.id === item.productId ? { ...x, currentStock: x.currentStock - item.quantity } : x
+      ));
+      const returnTag = 'ret-' + ret.id;
+      let need = Number(item.quantity) || 0;
+      layers = layers.map(l => {
+        if (need <= 0.00001 || l.productId !== item.productId || l.receiptId !== returnTag || l.quantity <= 0) return l;
+        const take = Math.min(l.quantity, need);
+        need -= take;
+        return { ...l, quantity: l.quantity - take };
+      });
+      if (need > 0.00001 && !recordedRestored) {
+        const anyRetLayer = layers.some(l => l.productId === item.productId && l.receiptId === returnTag && l.quantity > 0.00001);
+        if (!anyRetLayer) consumeLayers(layers, item.productId, need);
+      }
+      movements.push({
+        id: generateId(), createdAt: now,
+        productId: item.productId, productName: item.productName,
+        type: 'out', quantity: item.quantity,
+        reference: ret.id + '-REV', date: localDateString(), notes: movementNote
+      } as any);
+    }
+    const returnsAfter = (state.returns || []).filter((r: any) => r.id !== ret.id);
+    return {
+      products, stockMovements: movements,
+      inventoryLayers: layers.filter(l => Number(l.quantity) > 0.00001),
+      returns: returnsAfter as Return[],
+      invoices: ret.invoiceId
+        ? syncInvoicesAfterCollections(state.collections || [], new Set([String(ret.invoiceId)]), returnsAfter as any[])
+        : state.invoices
+    };
+  };
+
+  const addReturn = (r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>, options?: {
+    requestId?: string;
+    /** 1.7.48: استبدال مرتجع قائم (تعديل) — نفس المعرّف والإنشاء، وتدقيق قبل/بعد */
+    replaceReturnId?: string; replaceCreatedAt?: string; replaceDate?: string;
+    replaceCustomerId?: string; replaceProductIds?: string[];
+    auditBefore?: { total: number; refundAmount: number; customerName: string };
+  }): boolean => {
     // دوسة مزدوجة على «حفظ المرتجع» كانت بتعمل مرتجعين ومخزون يتضاعف.
     // المفتاح لا يُستهلك إلا بعد نجاح الحفظ (نفس قاعدة الفواتير).
     // B5/U-086: تكرار المرتجع لا يرجع نجاحًا صامتًا، ويُفحص ضد المحفوظ
@@ -2809,7 +2903,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
     // R31 (A-06): مرتجع بتاريخ فاسد مايتحفظش
-    const returnDate = requireDate(r.date, 'المرتجع');
+    const returnDate = requireDate(r.date, 'المرتجع', options?.replaceReturnId ? { unchangedFrom: options.replaceDate } : undefined);
     if (!returnDate) return false;
     // F-9 (R37): مرتجع بكمية صفر كان بيتقبل ⇒ مرتجع بلا بضاعة ولا أثر
     for (const it of (r.items || []) as any[]) {
@@ -2847,7 +2941,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return false;
         }
       }
-      if (retCustomer && isInactiveCustomer(retCustomer)) {
+      if (retCustomer && isInactiveCustomer(retCustomer)
+        && !(options?.replaceReturnId && options.replaceCustomerId === retCustomer.id)) {
         appAlert(`العميل "${retCustomer.name}" موقوف — مش ينفع يتسجل له مرتجع. شغّله الأول وبعدها سجّل المرتجع.`);
         return false;
       }
@@ -2858,7 +2953,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           appAlert(`صنف المرتجع «${it.productName || it.productId}» مش موجود في القايمة — اختار صنفًا صحيحًا. لن يُحفظ مرتجع بصنف شبح.`);
           return false;
         }
-        if (isInactiveRow(product)) {
+        if (isInactiveRow(product)
+          && !(options?.replaceReturnId && (options.replaceProductIds || []).includes(product.id))) {
           appAlert(`الصنف "${product.name}" موقوف — مش ينفع يتسجل في مرتجع جديد. شغّله الأول.`);
           return false;
         }
@@ -3110,8 +3206,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       totalCost,
       refundAmount,
       requestId: options?.requestId,
-      id: generateId(),
-      createdAt: new Date().toISOString()
+      id: options?.replaceReturnId || generateId(),
+      createdAt: options?.replaceCreatedAt || new Date().toISOString()
     };
 
     let products = [...dataRef.current.products];
@@ -3200,7 +3296,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
     // A-21: سطر تدقيق بمبلغ المرتجع والطرف والاتجاه (كان ناقص خالص)
-    addAudit('create', 'return', ret.id, ret.customerName, { amount: Number(ret.total) || 0, party: ret.customerName, direction: 'out', effectDate: ret.date });
+    // 1.7.48: التعديل سطر «update» واحد قبل/بعد — لا سطر إنشاء وهمي.
+    if (options?.replaceReturnId && options.auditBefore) {
+      addAudit('update', 'return', ret.id,
+        `${options.auditBefore.customerName} | تعديل مرتجع: قبل ${options.auditBefore.total} (مسترد نقدي ${options.auditBefore.refundAmount}) ← بعد ${ret.total} (مسترد نقدي ${refundAmount}) | العميل: ${ret.customerName}`,
+        { amount: Number(ret.total) || 0, party: ret.customerName, direction: 'out', effectDate: ret.date });
+    } else {
+      addAudit('create', 'return', ret.id, ret.customerName, { amount: Number(ret.total) || 0, party: ret.customerName, direction: 'out', effectDate: ret.date });
+    }
     return true;
   };
 
@@ -3402,24 +3505,99 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   /**
-   * الحذف: مرفوض — للمرتجع الساري **وللملغي**.
-   *
-   * قرار المالك (١٣ ديسمبر): «المرتجع مايتحذفش: بيتلغى ويفضل في السجل» — وهو
-   * نفسه المكتوب في `src/types/index.ts` ورسالة نسخة الكمبيوتر المسلَّمة.
-   * كان هنا قرار مشرف (١٥ ديسمبر) بيتيح حذف الملغي نهائيًا؛ اتشال: قرار وكيل
-   * ما بيلغيش قرار المالك، والصف الملغي أصلًا مش محسوب في أي رصيد، فمفيش حاجة
-   * بتتحبس — السجل بيفضل كامل، والخروج من الخطأ بـ«تعديل» أو «إلغاء».
+   * 1.7.48 (قرار المالك ٢٩ ديسمبر — يلغي «المرتجع مايتحذفش» بتاع ١٣ ديسمبر):
+   * حذف مرتجع عميل حقيقي: عكس كامل (مخزون/طبقات/حركة عكسية/رصيد/كاش مسترد/
+   * مزامنة فاتورة) + سطر تدقيق قبل الحذف بالمبلغ والعميل.
+   * الملغي: أثره مسحوب أصلًا وقت الإلغاء، فحذفه حذف سجل فقط بلا عكس تاني —
+   * إلا لو عليه كاش غير مردود/قيد مراجعة: الحذف مرفوض لحد الحسم، عشان
+   * المديونية ما تتمسحش مع الصف.
    */
   const deleteReturn = (id: string): boolean => {
     const ret = dataRef.current.returns.find(r => r.id === id);
     if (!ret) return false;
-    // U-32: رسالة صادقة — مفيش «تعديل مرتجع» في البرنامج، فلا وعد به.
-    appAlert(
-      `المرتجع بتاريخ ${ret.date} ما بيتمسحش ومفيش تعديل مباشر عليه (قرار المالك: السجل يفضل كامل).\n`
-      + 'التصحيح: الغِ المرتجع بسبب مكتوب (الملغي بيفضل في السجل ومش محسوب)، وبعدها سجّل مرتجعًا جديدًا بالكمية والقيمة الصحيحة. '
-      + 'لو جزء من بضاعة المرتجع اتباع بعدها والإلغاء اترفض، سجّل البضاعة الراجعة للعميل فاتورة بيع جديدة بقيمة المرتجع.'
-    );
-    return false;
+    if (ret.cancelledAt) {
+      const outstanding = Number((ret as any).cashRefundOutstanding) || 0;
+      if (outstanding > 0.005 || (ret as any).cashRefundReviewNeeded === true) {
+        appAlert(
+          `لا يمكن حذف المرتجع الملغي بتاع "${ret.customerName}" بقيمة ${ret.total}: `
+          + (outstanding > 0.005
+            ? `عليه كاش مسترد غير مردود ${outstanding} مستحق على العميل — حذفه هيمسح المديونية. `
+            : 'كاشه المسترد قيد المراجعة ولسه ما اتحسمش. ')
+          + 'احسم الكاش الأول من زرار «مراجعة الكاش الملغي»، وبعدها احذف السجل.'
+        );
+        return false;
+      }
+      if (!appConfirm(`حذف سجل المرتجع الملغي بتاع "${ret.customerName}" بقيمة ${ret.total} نهائيًا؟\nأثره ملغي أصلًا ومش محسوب — الحذف للسجل فقط ومفيش أي رقم هيتحرك.`)) return false;
+      const returnsAfter = dataRef.current.returns.filter(r => r.id !== id);
+      const savedCancelledDelete = persist({
+        ...dataRef.current, returns: returnsAfter,
+        invoices: ret.invoiceId
+          ? syncInvoicesAfterCollections(dataRef.current.collections || [], new Set([String(ret.invoiceId)]), returnsAfter as any[])
+          : dataRef.current.invoices
+      });
+      if (savedCancelledDelete === false) return false;
+      addAudit('delete', 'return', id,
+        `${ret.customerName} | حذف سجل مرتجع ملغي بقيمة ${ret.total} (مسترد نقدي ${Number(ret.refundAmount) || 0}) — بلا عكس تاني`,
+        { amount: Number(ret.total) || 0, party: ret.customerName || '', direction: 'in', effectDate: localDateString() });
+      return true;
+    }
+    if (!appConfirm(
+      `حذف مرتجع "${ret.customerName}" بقيمة ${ret.total} نهائيًا؟\n`
+      + 'المخزون والطبقات هينقصوا بالبضاعة المرتجعة، ورصيد العميل هيرجع يزيد بقيمة المرتجع'
+      + (Number(ret.refundAmount) > 0 ? `، والمسترد النقدي ${Number(ret.refundAmount)} هيتشال من حساب الكاش` : '')
+      + '. سطر التدقيق هيفضل مسجّل الحذف بالمبلغ.'
+    )) return false;
+    const withdrawn = withdrawCustomerReturn(dataRef.current, ret, 'حذف', 'حذف مرتجع عميل');
+    if (!withdrawn) return false;
+    const savedDelete = persist({ ...dataRef.current, ...withdrawn });
+    if (savedDelete === false) return false;
+    addAudit('delete', 'return', id,
+      `${ret.customerName} | حذف مرتجع بقيمة ${ret.total} (مسترد نقدي ${Number(ret.refundAmount) || 0}) بتاريخ ${ret.date}`,
+      { amount: Number(ret.total) || 0, party: ret.customerName || '', direction: 'in', effectDate: localDateString() });
+    return true;
+  };
+
+  /**
+   * 1.7.48: تعديل مرتجع عميل = سحب أثر القديم كاملًا ثم تطبيق الجديد بمسار
+   * addReturn نفسه (نفس التحقق والسقوف والتسعير من الفاتورة وتكلفة FIFO
+   * والخصم وسقف الكاش) على الحالة المسحوبة، بنفس المعرّف وتاريخ الإنشاء.
+   * لو الجديد اترفض لأي سبب، الحالة الأصلية بترجع زي ما كانت بالحرف —
+   * مفيش حفظ وسيط ومفيش فقد. الملغي لا يُعدَّل (أثره مسحوب؛ سجّل جديدًا).
+   */
+  const updateReturn = (id: string, r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>): boolean => {
+    const old = dataRef.current.returns.find(x => x.id === id);
+    if (!old) { appAlert('المرتجع مش موجود — يمكن اتحذف. حدّث القايمة.'); return false; }
+    if (old.cancelledAt) {
+      appAlert(`المرتجع الملغي بتاع "${old.customerName}" ما بيتعدّلش — أثره ملغي ومش محسوب. سجّل مرتجعًا جديدًا بالقيمة الصحيحة، أو احذف سجل الملغي.`);
+      return false;
+    }
+    const withdrawn = withdrawCustomerReturn(dataRef.current, old, 'تعديل', 'تعديل مرتجع عميل — سحب القديم');
+    if (!withdrawn) return false;
+    const original = dataRef.current;
+    dataRef.current = { ...original, ...withdrawn } as AppData;
+    let saved = false;
+    try {
+      saved = addReturn(r, {
+        replaceReturnId: old.id,
+        replaceCreatedAt: old.createdAt,
+        replaceDate: old.date,
+        replaceCustomerId: old.customerId,
+        replaceProductIds: (old.items || []).map((i: any) => i.productId),
+        auditBefore: {
+          total: Number(old.total) || 0,
+          refundAmount: Number(old.refundAmount) || 0,
+          customerName: old.customerName
+        }
+      });
+    } finally {
+      if (!saved) {
+        // الرفض/فشل الحفظ: الأصل يرجع كاملًا (ذاكرة وكاش وشاشة)
+        dataRef.current = original;
+        restoreMemoryCache(original);
+        setData({ ...original });
+      }
+    }
+    return saved;
   };
 
   /**
@@ -5143,9 +5321,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   // Representative Returns (مرتجعات المندوبين) - يخصم من رصيد المندوب ويخصم من المخزون
-  const addRepresentativeReturn = (r: Omit<RepresentativeReturn, 'id' | 'createdAt'>): boolean => {
+  const addRepresentativeReturn = (r: Omit<RepresentativeReturn, 'id' | 'createdAt'>, options?: {
+    /** 1.7.48: استبدال مرتجع مندوب قائم (تعديل) — نفس المعرّف والإنشاء، وتدقيق قبل/بعد */
+    replaceReturnId?: string; replaceCreatedAt?: string; replaceDate?: string;
+    replaceRepId?: string; replaceProductIds?: string[];
+    auditBefore?: { totalValue: number; representativeName: string };
+  }): boolean => {
     // R31 (A-06): مرتجع مندوب بتاريخ فاسد مايتحفظش
-    const repReturnDate = requireDate(r.date, 'مرتجع المندوب');
+    const repReturnDate = requireDate(r.date, 'مرتجع المندوب', options?.replaceReturnId ? { unchangedFrom: options.replaceDate } : undefined);
     if (!repReturnDate) return false;
     // B1/M-031: ربط باستلام غير موجود مرفوض من الباب — كان بيدخل من
     // نداء API ويبقى يتيماً يمنع استرجاع النسخة بعد حذف الاستلام.
@@ -5162,7 +5345,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!rrRep || !Array.isArray(r.items) || r.items.length === 0) {
         appAlert('مرتجع المندوب لازم يكون لمندوب موجود وفيه صنف واحد على الأقل.'); return false;
       }
-      if (rrRep && isInactiveRow(rrRep)) {
+      if (rrRep && isInactiveRow(rrRep)
+        && !(options?.replaceReturnId && options.replaceRepId === rrRep.id)) {
         appAlert(`المندوب "${rrRep.name}" موقوف — مش ينفع يتسجل له مرتجع جديد. شغّله الأول.`);
         return false;
       }
@@ -5170,7 +5354,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       for (const item of (r.items || []) as any[]) {
         const product = (dataRef.current.products || []).find((x: any) => x.id === item.productId);
         if (!product) { appAlert('صنف مرتجع المندوب مش موجود في القايمة — اختار صنفًا صحيحًا.'); return false; }
-        if (product && isInactiveRow(product)) {
+        if (product && isInactiveRow(product)
+          && !(options?.replaceReturnId && (options.replaceProductIds || []).includes(product.id))) {
           appAlert(`الصنف "${product.name}" موقوف — مش ينفع يتسجل في مرتجع مندوب جديد. شغّله الأول.`);
           return false;
         }
@@ -5324,7 +5509,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // نسخة من البنود: التسعير بيكتب unitPrice، ولو كتبناه في بند المستدعي نفسه
     // فنداء تاني بنفس المدخلات بيبان «مختلف» لمنع التكرار المزدوج (E140) وبيتسجل مرتين.
     const retItems: any[] = (r.items || []).map((it: any) => ({ ...it }));
-    const ret: RepresentativeReturn = { ...r, date: repReturnDate, items: retItems, id: generateId(), createdAt: new Date().toISOString() };
+    const ret: RepresentativeReturn = { ...r, date: repReturnDate, items: retItems, id: options?.replaceReturnId || generateId(), createdAt: options?.replaceCreatedAt || new Date().toISOString() };
     let products = [...dataRef.current.products];
     const movements = [...(dataRef.current.stockMovements || [])];
     const repReturns = [...(dataRef.current.representativeReturns || [])];
@@ -5412,20 +5597,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         `${ret.representativeName}: ${shortfallQty} وحدة خرجت من غير طبقة تكلفة — التكلفة غير معروفة`);
       appAlert(`تنبيه: ${shortfallQty} وحدة من مرتجع المندوب مالهاش طبقة تكلفة — اتسجّلت تكلفتها «غير معروفة» وقيمتها اليدوية محسوبة في رصيد المندوب.`);
     }
-    addAudit('create', 'representativeReturn', ret.id, r.representativeName, { amount: Number((ret as any).totalValue) || 0, party: r.representativeName, direction: 'out' });
+    if (options?.replaceReturnId && options.auditBefore) {
+      addAudit('update', 'representativeReturn', ret.id,
+        `${options.auditBefore.representativeName} | تعديل مرتجع مندوب: قبل ${options.auditBefore.totalValue} ← بعد ${Number((ret as any).totalValue) || 0} | المندوب: ${r.representativeName}`,
+        { amount: Number((ret as any).totalValue) || 0, party: r.representativeName, direction: 'out', effectDate: repReturnDate });
+    } else {
+      addAudit('create', 'representativeReturn', ret.id, r.representativeName, { amount: Number((ret as any).totalValue) || 0, party: r.representativeName, direction: 'out' });
+    }
     return true;
   };
 
-  const deleteRepresentativeReturn = (id: string): boolean => {
-    const ret = (dataRef.current.representativeReturns || []).find(r => r.id === id);
-    if (!ret) return false;
-    if (!appConfirm('حذف مرتجع المندوب سيعيد الكميات إلى المخزون. هل أنت متأكد؟')) return false;
-
-    let products = [...dataRef.current.products];
-    const movements = [...(dataRef.current.stockMovements || [])];
+  /**
+   * 1.7.48: سحب أثر مرتجع مندوب بالكامل من حالة معطاة **بلا حفظ** — أساس
+   * الحذف (حفظ الحالة المسحوبة) والتعديل (سحب ثم تطبيق الجديد بمسار
+   * addRepresentativeReturn نفسه: سقف المستلم من نفس المندوب وقيمة يدوية
+   * للمجهول وFIFO كلها تُحسب والقديم خارج الحساب).
+   */
+  const withdrawRepresentativeReturn = (state: AppData, ret: RepresentativeReturn, movementNote: string):
+    { products: any[]; stockMovements: any[]; inventoryLayers: InventoryLayer[]; representativeReturns: RepresentativeReturn[] } | null => {
+    let products = [...state.products || []];
+    const movements = [...(state.stockMovements || [])];
     // R13: نسخة **عميقة** — consumeLayers بتنقص الطبقة في نفس الكائن، فالنسخة
     // السطحية بتخلي اللقطة/الرجوع ياكل الطبقة (مخزون 10 وطبقات 8 وقيمة 480 بدل 600)
-    let layers: InventoryLayer[] = (dataRef.current.inventoryLayers || []).map(l => ({ ...l }));
+    let layers: InventoryLayer[] = (state.inventoryLayers || []).map(l => ({ ...l }));
 
     // B2 (U-023/U-098): توزيع مجهول قديم مسجل على المرتجع كله بلا بنود —
     // الإجمالي المجهول يفضل زي ما هو، ويتوزّع على البنود بلا وسم تناسبيًا.
@@ -5458,7 +5652,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // (سعر×كمية)، وكمية المعروف بأصغر حد متسق مع المصادر (القيمة ÷ أعلى
       // تكلفة مصدر) والباقي مجهول موسوم — لا قيمة تضيع ولا مجهول يبقى معروفًا.
       const legacyMixed = unknownQty <= 0.00001
-        ? legacyRepReturnItemUnknown(dataRef.current, ret, item) : null;
+        ? legacyRepReturnItemUnknown(state, ret, item) : null;
       if (legacyMixed) {
         knownTotal = (Number(item.unitPrice) || 0) * qty;
         knownQty = Math.min(qty, knownTotal / legacyMixed.maxSourceCost);
@@ -5479,7 +5673,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         quantity: item.quantity,
         reference: ret.id + '-REV',
         date: (ret as any).date || localDateString(),
-        notes: 'إلغاء مرتجع مندوب - إعادة مخزون'
+        notes: movementNote
       });
     });
 
@@ -5493,22 +5687,62 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimNotes: string[] = [];
       for (const pid of new Set((ret.items || []).map((i: any) => i.productId))) {
         const finalStock = products.find(p => p.id === pid)?.currentStock ?? 0;
-        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, finalStock), dataRef.current);
+        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, finalStock), state);
         if (trimmed.unknownQty > 0.00001) trimNotes.push(`${products.find(p => p.id === pid)?.name || pid}: ${Math.round(trimmed.unknownQty * 100) / 100} وحدة`);
       }
-      if (!confirmTrimUnknown(trimNotes)) return false;
+      if (!confirmTrimUnknown(trimNotes)) return null;
     }
-    const savedRepReturnDelete = persist({
-      ...data,
-      representativeReturns: (dataRef.current.representativeReturns || []).filter(r => r.id !== id),
-      products,
-      stockMovements: movements,
-      inventoryLayers: layers.filter(l => Number(l.quantity) > 0.00001)
-    });
-    // U-020: حذف مرتجع مندوب فشل حفظه كان بيكتب تدقيق حذف ويرجع بلا قيمة
+    return {
+      products, stockMovements: movements,
+      inventoryLayers: layers.filter(l => Number(l.quantity) > 0.00001),
+      representativeReturns: (state.representativeReturns || []).filter((r: any) => r.id !== ret.id)
+    };
+  };
+
+  const deleteRepresentativeReturn = (id: string): boolean => {
+    const ret = (dataRef.current.representativeReturns || []).find(r => r.id === id);
+    if (!ret) return false;
+    if (!appConfirm(`حذف مرتجع المندوب "${ret.representativeName}" بقيمة ${ret.totalValue} نهائيًا؟\nالكميات هترجع للمخزون وطبقاتها، ورصيد المندوب هيرجع يزيد بقيمة المرتجع. سطر التدقيق هيفضل مسجّل الحذف بالمبلغ.`)) return false;
+    const withdrawn = withdrawRepresentativeReturn(dataRef.current, ret, 'حذف مرتجع مندوب - إعادة مخزون');
+    if (!withdrawn) return false;
+    const savedRepReturnDelete = persist({ ...dataRef.current, ...withdrawn });
     if (!savedRepReturnDelete) return false;
-    addAudit('delete', 'representativeReturn', id, ret.representativeName);
+    addAudit('delete', 'representativeReturn', id,
+      `${ret.representativeName} | حذف مرتجع مندوب بقيمة ${ret.totalValue} بتاريخ ${ret.date}`,
+      { amount: Number(ret.totalValue) || 0, party: ret.representativeName || '', direction: 'in', effectDate: localDateString() });
     return true;
+  };
+
+  /**
+   * 1.7.48 (قرار المالك ٢٩ ديسمبر): تعديل مرتجع مندوب = سحب أثر القديم
+   * كاملًا ثم تطبيق الجديد بمسار الإضافة نفسه بنفس المعرّف وتاريخ الإنشاء.
+   * رفض الجديد يرجّع الحالة الأصلية بالحرف — بلا حفظ وسيط.
+   */
+  const updateRepresentativeReturn = (id: string, r: Omit<RepresentativeReturn, 'id' | 'createdAt'>): boolean => {
+    const old = (dataRef.current.representativeReturns || []).find(x => x.id === id);
+    if (!old) { appAlert('مرتجع المندوب مش موجود — يمكن اتحذف. حدّث القايمة.'); return false; }
+    const withdrawn = withdrawRepresentativeReturn(dataRef.current, old, 'تعديل مرتجع مندوب — سحب القديم');
+    if (!withdrawn) return false;
+    const original = dataRef.current;
+    dataRef.current = { ...original, ...withdrawn } as AppData;
+    let saved = false;
+    try {
+      saved = addRepresentativeReturn(r, {
+        replaceReturnId: old.id,
+        replaceCreatedAt: old.createdAt,
+        replaceDate: old.date,
+        replaceRepId: old.representativeId,
+        replaceProductIds: (old.items || []).map((i: any) => i.productId),
+        auditBefore: { totalValue: Number(old.totalValue) || 0, representativeName: old.representativeName }
+      });
+    } finally {
+      if (!saved) {
+        dataRef.current = original;
+        restoreMemoryCache(original);
+        setData({ ...original });
+      }
+    }
+    return saved;
   };
 
   // Settings
@@ -5925,12 +6159,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addInvoice, updateInvoice: guarded('updateInvoice', updateInvoice, { stateScoped: true }), deleteInvoice: guarded('deleteInvoice', deleteInvoice),
       addCollection: guarded('addCollection', addCollection), deleteCollection: guarded('deleteCollection', deleteCollection),
       addExpense: guarded('addExpense', addExpense), updateExpense: guarded('updateExpense', updateExpense), deleteExpense: guarded('deleteExpense', deleteExpense),
-      addReturn, deleteReturn: guarded('deleteReturn', deleteReturn), cancelReturn: guarded('cancelReturn', cancelReturn), resolveCancelledReturnCash: guarded('resolveCancelledReturnCash', resolveCancelledReturnCash),
+      addReturn, updateReturn: guarded('updateReturn', updateReturn, { stateScoped: true }), deleteReturn: guarded('deleteReturn', deleteReturn), cancelReturn: guarded('cancelReturn', cancelReturn), resolveCancelledReturnCash: guarded('resolveCancelledReturnCash', resolveCancelledReturnCash),
       addStockReceipt: guarded('addStockReceipt', addStockReceipt), deleteStockReceipt: guarded('deleteStockReceipt', deleteStockReceipt), updateStockReceipt: guarded('updateStockReceipt', updateStockReceipt, { stateScoped: true }), addPayment: guarded('addPayment', addPayment), deletePayment: guarded('deletePayment', deletePayment), updatePayment: guarded('updatePayment', updatePayment, { stateScoped: true }),
       createOpeningDoc, updateOpeningDoc, deleteOpeningDoc, approveOpeningDoc, previewOpeningDoc, cancelOpeningDoc,
       safetyBackups: listSafetyBackups, restoreSafetyBackup: restoreSafetyBackupDb,
       addOpeningExtraLot, addOpeningStocktake,
-      addRepresentativeReturn: guarded('addRepresentativeReturn', addRepresentativeReturn), deleteRepresentativeReturn: guarded('deleteRepresentativeReturn', deleteRepresentativeReturn),
+      addRepresentativeReturn: guarded('addRepresentativeReturn', addRepresentativeReturn), updateRepresentativeReturn: guarded('updateRepresentativeReturn', updateRepresentativeReturn, { stateScoped: true }), deleteRepresentativeReturn: guarded('deleteRepresentativeReturn', deleteRepresentativeReturn),
       updateSettings: guarded('updateSettings', updateSettings, { stateScoped: true }), clearAllData,
       trialDaysLeft, licenseValid, activateLicense, activateLicenseSecure, deactivateLicense, issueLicenseTransfer, redeemLicenseTransfer, correctUnknownCost: guarded('correctUnknownCost', correctUnknownCost, { stateScoped: true }), recordProfitAudit,
       storageReady, storageLoadFailed, storageRescueKind, storageWarning, integrityNotice, dismissIntegrityNotice: () => { dismissIntegrityNoticeDb(); setIntegrityNotice(null); },

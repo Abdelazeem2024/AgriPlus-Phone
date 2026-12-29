@@ -1,7 +1,7 @@
 {
   "name": "agri-plus",
   "private": true,
-  "version": "1.7.47",
+  "version": "1.7.48",
   "packageManager": "npm@10.9.9",
   "description": "Agri Plus - Professional Accounting for Agricultural Pesticide Stores (SQLite)",
   "author": "Agri Plus",
@@ -154,8 +154,8 @@
     ],
     "npmRebuild": true,
     "android": {
-      "versionCode": 1070470,
-      "versionName": "1.7.47"
+      "versionCode": 1070480,
+      "versionName": "1.7.48"
     }
   },
   "engines": {

@@ -1,20 +1,14 @@
 /**
- * E947 (قرار المالك ١٣ ديسمبر — مطابق لنسخة الكمبيوتر المسلَّمة): المرتجع
- * **مايتحذفش**، لا الساري ولا الملغي. الملغي بيتلغى ويفضل في السجل ومش محسوب في
- * أي رصيد، والصف ما بيتمسحش من الدفاتر أبدًا.
- *
- * كان هنا قرار مشرف (١٥ ديسمبر) بيتيح حذف الملغي نهائيًا بتأكيد — الشجرة
- * نفّذته، والكمبيوتر المسلَّم رفضه. القرار اتصلح لصالح المالك، والحارس ده بقى
- * بيثبّت القاعدة الصح بدل ما يفرض قرار وكيل.
- *
- * المقاس على r59d: `deleteReturn` على ملغي بيرجع فورًا بلا أي حذف، والشاشة بلا
- * زرار حذف ⇒ القاعدة قايمة. الحارس بيحميها من الانحدار (اللي حصل فعلًا).
+ * E947 (1.7.48، قرار المالك ٢٩ ديسمبر — يلغي قرار ١٣ ديسمبر «مايتحذفش»):
+ * المرتجع **الملغي** سجلّه يتحذف بزرار حذف وتأكيد يسمّي العميل والمبلغ —
+ * حذف سجل فقط بلا عكس تاني (أثره اتسحب وقت الإلغاء)، وسطر تدقيق بالمبلغ.
+ * الملغي اللي عليه كاش غير مردود حذفُه مرفوض لحد الحسم (بيغطيه e1008).
  */
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { setupDom, renderApp, makeData, savedData } from './lib/harness';
 
-console.log('E947 · قرار المالك · المرتجع الملغي مايتحذفش ويفضل في السجل');
+console.log('E947 · قرار المالك ٢٩ ديسمبر · سجل المرتجع الملغي يتحذف بلا عكس تاني');
 
 const storeMod: any = await import('../../src/db/storage');
 
@@ -33,27 +27,30 @@ storeMod.restoreMemoryCache(JSON.parse(JSON.stringify(seed)));
 const W = () => (globalThis as any).window;
 const alerts: string[] = [];
 W().alert = (m: string) => { alerts.push(String(m)); };
-W().confirm = () => true; // حتى لو المستخدم أكّد، الحذف مرفوض
+const confirms: string[] = [];
+W().confirm = (m: string) => { confirms.push(String(m)); return true; };
 
 const app = await renderApp();
 const ctx: any = app.ctx();
 const returns = () => savedData()?.returns || [];
+const stock = () => savedData().products.find((x: any) => x.id === 'p1').currentStock;
 
-let result: any = true;
+let result: any = false;
 await app.act(async () => { result = ctx.deleteReturn('ret-c1'); });
-assert.strictEqual(result, false, 'deleteReturn على مرتجع ملغي بيرجع false — مش true');
-assert.strictEqual(returns().length, 1, 'والصف لسه في السجل (ما اتمسحش)');
-assert.strictEqual(returns()[0].id, 'ret-c1', 'ونفس الصف موجود بمعرّفه');
-assert.ok(alerts.some(a => /ما بيتمسحش/.test(a) && /قرار المالك/.test(a)),
-  'والرسالة بتقول «ما بيتمسحش (قرار المالك)» وبتقول البديل — اللي ظهر: ' + alerts.join(' | '));
+assert.strictEqual(result, true, 'deleteReturn على مرتجع ملغي بيحذف السجل (قرار ٢٩ ديسمبر)');
+assert.strictEqual(returns().length, 0, 'والصف اتحذف من السجل');
+assert.strictEqual(stock(), 0, 'والمخزون ما اتحركش — مفيش عكس تاني، طلع ' + stock());
+assert.ok(confirms.some(m => m.includes('عميل') && m.includes('100')),
+  'وتأكيد الحذف سمّى العميل والمبلغ — اللي ظهر: ' + confirms.join(' | '));
 const deleteAudit = (savedData()?.auditLogs || []).filter((l: any) => l.action === 'delete' && l.entity === 'return');
-assert.strictEqual(deleteAudit.length, 0, `ومفيش سطر تدقيق حذف مرتجع — لقيت ${deleteAudit.length}`);
+assert.strictEqual(deleteAudit.length, 1, 'وفيه سطر تدقيق حذف واحد');
+assert.strictEqual(deleteAudit[0].amount, 100, 'بمبلغ المرتجع ١٠٠');
 
-// الشاشة: مفيش زرار حذف للمرتجع (ولا أي نداء لـdeleteReturn من الصفحة)
+// الشاشة: زرارا تعديل وحذف موجودان، والملغي لسه موسوم
 const page = readFileSync(new URL('../../src/pages/CustomerReturns.tsx', import.meta.url), 'utf8');
-assert.ok(!/deleteReturn\s*\(/.test(page),
-  'شاشة المرتجعات ما بتناديش deleteReturn — الزرار اتشال (قرار المالك)');
+assert.ok(/deleteReturn\s*\(r\.id\)/.test(page), 'شاشة المرتجعات فيها زرار حذف بينادي deleteReturn');
+assert.ok(/openEdit\(r\)/.test(page), 'وشاشة المرتجعات فيها زرار تعديل');
 assert.ok(/ملغي — مابيتحسبش/.test(page), 'والصف الملغي لسه بيبان موسوم «ملغي — مابيتحسبش»');
 
 await app.unmount();
-console.log('PASS E947: المرتجع الملغي مايتحذفش حتى مع تأكيد — الصف فضل، مفيش سطر حذف، ومفيش زرار في الشاشة');
+console.log('PASS E947: سجل الملغي اتحذف بتأكيد مسمّى وتدقيق ١٠٠ والمخزون ما اتحركش، وزرارا تعديل/حذف في الشاشة');

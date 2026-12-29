@@ -17,9 +17,11 @@ import { moneyOverLimit, qtyOverLimit, moneyLimitMessage, MAX_QUANTITY } from '.
  * يتم خصم الكمية من المخزون وخصم القيمة من رصيد المندوب.
  */
 export default function RepresentativeReturns() {
-  const { data, addRepresentativeReturn, deleteRepresentativeReturn } = useApp();
+  const { data, addRepresentativeReturn, updateRepresentativeReturn, deleteRepresentativeReturn } = useApp();
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
+  // 1.7.48: تعديل مرتجع مندوب قائم بنفس النموذج معبّأ
+  const [editingId, setEditingId] = useState<string | null>(null);
 
   // Form state
   const [repId, setRepId] = useState('');
@@ -65,7 +67,28 @@ export default function RepresentativeReturns() {
 
   // R9: المعروض = اللي المتجر هيحفظه بالظبط: تكلفة الطبقات (FIFO) مش آخر سعر شراء.
   // كان 6×70 = 420 على الشاشة و370 في الدفاتر لنفس المرتجع.
-  const preview = previewLayerCost(data.inventoryLayers, items, date);
+  const editingReturn = editingId ? (data.representativeReturns || []).find((r: any) => r.id === editingId) : null;
+  const previewLayers = editingReturn
+    ? [...(data.inventoryLayers || []), ...(editingReturn.items || []).flatMap((it: any) => {
+        const slices = Array.isArray(it.costSlices) && it.costSlices.length ? it.costSlices : null;
+        if (slices) return slices.map((sl: any) => ({
+          id: 'edit-preview-' + it.productId + '-' + sl.quantity, productId: it.productId,
+          quantity: Number(sl.quantity) || 0, unitCost: Number(sl.unitCost) || 0,
+          costUnknown: sl.costUnknown, costZeroKnown: sl.costZeroKnown,
+          receiptId: sl.receiptId || 'edit-preview', date: sl.date || editingReturn.date
+        }));
+        const unknown = Number(it.costUnknownQty) || 0;
+        const known = Math.max(0, (Number(it.quantity) || 0) - unknown);
+        const layers: any[] = [];
+        if (known > 0) layers.push({ id: 'edit-preview-k-' + it.productId, productId: it.productId,
+          quantity: known, unitCost: known > 0 ? (Number(it.knownCostTotal ?? (Number(it.unitPrice) || 0) * known)) / known : 0,
+          receiptId: 'edit-preview', date: editingReturn.date });
+        if (unknown > 0) layers.push({ id: 'edit-preview-u-' + it.productId, productId: it.productId,
+          quantity: unknown, unitCost: 0, costUnknown: true, receiptId: 'edit-preview', date: editingReturn.date });
+        return layers;
+      })]
+    : data.inventoryLayers;
+  const preview = previewLayerCost(previewLayers as any, items, date);
   // 1.7.46: قيمة الوحدات بلا طبقة يدوية إجبارية قبل الحفظ — تدخل الإجمالي
   // ورصيد المندوب، والتكلفة تفضل مجهولة موسومة بلا اختراع.
   const manualTotal = items.reduce((sum, i, idx) =>
@@ -77,6 +100,23 @@ export default function RepresentativeReturns() {
   const displayTotal = (_i: { productId: string; quantity: number; unitPrice: number }, idx: number) =>
     preview.itemTotals[idx] ?? 0;
 
+  const resetForm = () => {
+    setEditingId(null); setRepId(''); setItems([]); setNotes('');
+    setDate(localDateString()); setSelectedProductId(''); setProductSearch('');
+  };
+  const openEdit = (r: any) => {
+    setEditingId(r.id);
+    setRepId(r.representativeId);
+    setDate(String(r.date || '').slice(0, 10) || localDateString());
+    setNotes(r.notes || '');
+    setItems((r.items || []).map((i: any) => ({
+      productId: i.productId, productName: i.productName,
+      quantity: Number(i.quantity) || 0, unitPrice: Number(i.unitPrice) || 0,
+      manualUnitValue: i.manualUnitValue
+    })));
+    setSelectedProductId(''); setProductSearch('');
+    setShowForm(true);
+  };
   const handleSubmit = (e: React.FormEvent) => {
     // E194: خانة فلوس فيها نص مش رقم ⇒ الحفظ يترفض بدل ما يكمّل بالقيمة القديمة بصمت
     const badMoney = invalidMoneyText();
@@ -101,7 +141,7 @@ export default function RepresentativeReturns() {
     }
     if (moneyOverLimit(totalValue)) { appAlert(moneyLimitMessage('إجمالي مرتجع المندوب', totalValue)); return; }
     // B-11 (R37): ما نقفلش النموذج غير لما المتجر يقول إنه حفظ
-    const saved = addRepresentativeReturn({
+    const payload = {
       representativeId: repId,
       representativeName: rep.name,
       items: items.map(i => ({ productId: i.productId, productName: i.productName, quantity: i.quantity, unitPrice: i.unitPrice, manualUnitValue: i.manualUnitValue })),
@@ -109,12 +149,11 @@ export default function RepresentativeReturns() {
       costUnknownQty: unknownQty,
       date,
       notes
-    });
+    };
+    const saved = editingId ? updateRepresentativeReturn(editingId, payload) : addRepresentativeReturn(payload);
     if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShowForm(false);
-    setRepId('');
-    setItems([]);
-    setNotes('');
+    resetForm();
   };
 
   return (
@@ -123,7 +162,7 @@ export default function RepresentativeReturns() {
         <div>
           <h2 className="text-2xl font-bold">مرتجعات المندوبين</h2>
         </div>
-        <button onClick={() => setShowForm(true)} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
+        <button onClick={() => { resetForm(); setShowForm(true); }} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Plus className="w-4 h-4" /> تسجيل مرتجع مندوب
         </button>
       </div>
@@ -177,10 +216,16 @@ export default function RepresentativeReturns() {
                 </td>
                 <td className="p-4 text-slate-500">{r.notes || '—'}</td>
                 <td className="p-4">
-                  <button onClick={() => appConfirm('حذف هذا المرتجع؟') && deleteRepresentativeReturn(r.id)}
-                    className="p-2.5 ms-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-red-50">
-                    <Trash2 className="w-4 h-4 text-danger" />
-                  </button>
+                  <span className="flex flex-wrap gap-1">
+                    <button onClick={() => openEdit(r)}
+                      className="px-2 py-1 text-xs rounded-lg bg-blue-50 text-blue-700 dark:text-blue-300 font-medium">
+                      تعديل
+                    </button>
+                    <button onClick={() => deleteRepresentativeReturn(r.id)}
+                      className="px-2 py-1 text-xs rounded-lg bg-red-50 text-danger font-medium inline-flex items-center gap-1">
+                      <Trash2 className="w-3.5 h-3.5" /> حذف
+                    </button>
+                  </span>
                 </td>
               </tr>
             ))}
@@ -193,7 +238,7 @@ export default function RepresentativeReturns() {
         <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={handleSubmit}
             className="bg-surface rounded-2xl p-6 w-full max-w-lg shadow-xl space-y-4 my-8">
-            <h3 className="text-lg font-bold">تسجيل مرتجع إلى مندوب</h3>
+            <h3 className="text-lg font-bold">{editingId ? 'تعديل مرتجع مندوب' : 'تسجيل مرتجع إلى مندوب'}</h3>
 
             <div>
               <label className="text-sm font-medium mb-1 block">المندوب *</label>
@@ -201,6 +246,9 @@ export default function RepresentativeReturns() {
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary">
                 <option value="">اختر المندوب</option>
                 {activeRepresentatives(data).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                {repId && !activeRepresentatives(data).some(r => r.id === repId) && (
+                  <option value={repId}>{data.representatives.find(r => r.id === repId)?.name || repId}</option>
+                )}
               </select>
             </div>
 
@@ -241,7 +289,11 @@ export default function RepresentativeReturns() {
                 <ul className="mt-3 space-y-1 text-sm">
                   {items.map((i, idx) => (
                     <li key={`${i.productId}-${idx}`} className="flex justify-between items-center bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
-                      <span>{i.productName} × {i.quantity}
+                      <span>{i.productName} ×
+                        <NumberInput value={Number(i.quantity) || 0}
+                          onChange={v => setItems(items.map((it, j) => j === idx ? { ...it, quantity: v } : it))}
+                          min={MIN_QUANTITY} placeholder="الكمية"
+                          className="w-20 mx-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-center text-sm outline-none" />
                         {preview.itemUnknownQty[idx] > 0 && (
                           <span className="block text-xs text-amber-700">
                             {preview.itemUnknownQty[idx]} وحدة بلا طبقة تكلفة — اكتب قيمة الوحدة يدويًا *
@@ -254,6 +306,9 @@ export default function RepresentativeReturns() {
                           placeholder="قيمة الوحدة" className="w-24 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-center text-sm outline-none" />
                       )}
                       <span className="font-medium">{formatCurrency(displayTotal(i, idx) + (Number(i.manualUnitValue) > 0 ? Number(i.manualUnitValue) * (preview.itemUnknownQty[idx] || 0) : 0))}</span>
+                      <button type="button" aria-label="حذف البند"
+                        onClick={() => setItems(items.filter((_, j) => j !== idx))}
+                        className="text-danger text-xs font-medium">حذف</button>
                     </li>
                   ))}
                   <li className="flex justify-between font-bold pt-2 border-t border-slate-200 dark:border-slate-600">
@@ -273,8 +328,8 @@ export default function RepresentativeReturns() {
               rows={2} className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
 
             <div className="flex gap-3">
-              <button type="submit" className="flex-1 bg-secondary text-white py-2.5 rounded-xl font-medium">حفظ المرتجع</button>
-              <button type="button" onClick={() => setShowForm(false)} className="flex-1 bg-slate-100 dark:bg-slate-700 py-2.5 rounded-xl font-medium">إلغاء</button>
+              <button type="submit" className="flex-1 bg-secondary text-white py-2.5 rounded-xl font-medium">{editingId ? 'حفظ التعديل' : 'حفظ المرتجع'}</button>
+              <button type="button" onClick={() => { setShowForm(false); resetForm(); }} className="flex-1 bg-slate-100 dark:bg-slate-700 py-2.5 rounded-xl font-medium">إلغاء</button>
             </div>
           </form>
         </div>

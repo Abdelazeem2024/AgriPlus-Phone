@@ -1,7 +1,7 @@
 /**
  * E141: إلغاء المرتجع بدل الحذف — الصف بيفضل، والأرقام بترجع.
  *
- * قرار المالك (١٣ ديسمبر، منقول للهاتف): المرتجع مايتحذفش. الصف بيفضل موسوم
+ * الإلغاء: الصف بيفضل موسوم
  * `[ملغي …] السبب`، والمخزون والرصيد والأرباح و«المتاح للإرجاع» بيرجعوا لحالتهم
  * قبل المرتجع، وحركة مخزون واحدة + سطر تدقيق واحد. والحارس ده بيقيس الأرقام
  * نفسها من المتجر والقرّاء الحقيقيين (كشف العميل، لوحة اليوم، سقف الإرجاع).
@@ -96,33 +96,35 @@ await app.act(async () => {
 assert.strictEqual(activeReturns(savedData().returns).length, 1, 'مرتجع كامل جديد عدّى بعد الإلغاء (الكمية رجعت متاحة)');
 assert.strictEqual(stock(), 10, 'والمخزون بقى ١٠');
 
-// ── الحذف مابيمسحش ─────────────────────────────────────────────────────
-// ── الحذف: مرفوض للساري والملغي — قرار المالك (١٣ ديسمبر) ─────────────
-// «المرتجع مايتحذفش: بيتلغى ويفضل في السجل»، ومطابق لنسخة الكمبيوتر المسلَّمة.
-// الحارس e947 بيغطي الملغي، وe962 بيغطي الساري (مايتحوّلش إلغاء بصامت).
-const countBefore = returns().length;
-const activeRow = returns().find((r: any) => !r.cancelledAt);
-let activeDelete: any;
-await app.act(async () => { activeDelete = ctx().deleteReturn(activeRow.id); });
-assert.strictEqual(activeDelete, false, 'deleteReturn على مرتجع ساري بيرجع false (رفض صريح)');
-assert.strictEqual(returns().length, countBefore, 'ومامسحش أي صف');
-assert.ok(!returns().find((r: any) => r.id === activeRow.id)?.cancelledAt,
-  'وما غيّرش حالته لـ«ملغي» بصمت — الإلغاء ليه زراره وسببه');
-let cancelledDelete: any = true;
-await app.act(async () => { cancelledDelete = ctx().deleteReturn(cancelled.id); });
-assert.strictEqual(cancelledDelete, false, 'والمرتجع الملغي كمان مايتحذفش (قرار المالك ١٣ ديسمبر)');
-assert.strictEqual(returns().length, countBefore, 'والصف الملغي لسه في السجل');
-assert.ok(returns().find((r: any) => r.id === cancelled.id), 'بمعرّفه — مشي من الدفاتر ممنوع');
-
-// ── سطر تدقيق واحد بالسبب ──────────────────────────────────────────────
-const audit = (savedData().auditLogs || []).filter((l: any) => l.action === 'cancel' && l.entity === 'return').pop();
-assert.ok(audit, 'فيه سطر تدقيق للإلغاء');
-assert.ok(String(audit.details).includes('العميل رجع البضاعة تاني'), 'وفيه السبب: ' + audit.details);
-
-// ── إلغاء تاني مرفوض ───────────────────────────────────────────────────
+// ── الحذف (1.7.48، قرار المالك ٢٩ ديسمبر): الساري يتحذف بعكس كامل،
+// وسجل الملغي يتحذف بلا عكس تاني — والإلغاء فضل شغال جنبهم ──
+// إلغاء تاني مرفوض (قبل حذف السجل)
 let second = true;
 await app.act(async () => { second = ctx().cancelReturn(cancelled.id, 'تاني'); });
 assert.strictEqual(second, false, 'إلغاء مرتجع ملغي بالفعل مرفوض');
 
+const countBefore = returns().length;
+const activeRow = returns().find((r: any) => !r.cancelledAt);
+let activeDelete: any;
+await app.act(async () => { activeDelete = ctx().deleteReturn(activeRow.id); });
+assert.strictEqual(activeDelete, true, 'deleteReturn على مرتجع ساري بيحذف (قرار ٢٩ ديسمبر)');
+assert.strictEqual(returns().length, countBefore - 1, 'ومسح الصف الساري بس');
+assert.strictEqual(stock(), 0, 'والمخزون رجع ٠ بعكس كامل، طلع ' + stock());
+assert.strictEqual(balance(), 200, 'والرصيد رجع ٢٠٠، طلع ' + balance());
+assert.ok(returns().find((r: any) => r.id === cancelled.id), 'والصف الملغي لسه في السجل');
+let cancelledDelete: any = false;
+await app.act(async () => { cancelledDelete = ctx().deleteReturn(cancelled.id); });
+assert.strictEqual(cancelledDelete, true, 'وسجل الملغي يتحذف كمان (قرار ٢٩ ديسمبر)');
+assert.strictEqual(returns().length, 0, 'والسجل فضي');
+assert.strictEqual(stock(), 0, 'وبلا عكس تاني للمخزون');
+assert.strictEqual(balance(), 200, 'وبلا عكس تاني للرصيد');
+
+// ── سطر تدقيق واحد بالسبب ──
+const audit = (savedData().auditLogs || []).filter((l: any) => l.action === 'cancel' && l.entity === 'return').pop();
+assert.ok(audit, 'فيه سطر تدقيق للإلغاء');
+assert.ok(String(audit.details).includes('العميل رجع البضاعة تاني'), 'وفيه السبب: ' + audit.details);
+const deleteAudits = (savedData().auditLogs || []).filter((l: any) => l.action === 'delete' && l.entity === 'return');
+assert.strictEqual(deleteAudits.length, 2, 'وسطرا تدقيق حذف (ساري + سجل ملغي)');
+
 await app.unmount();
-console.log('PASS E141: إلغاء المرتجع بيسيب الصف موسوم بالسبب، والمخزون (٤→٠) والرصيد (١٢٠→٢٠٠) والتقييم (٤٠→٠) و«المتاح للإرجاع» (٦→١٠) كلهم بيرجعوا، والحذف مابيمسحش');
+console.log('PASS E141: إلغاء المرتجع بيسيب الصف موسوم بالسبب، والمخزون (٤→٠) والرصيد (١٢٠→٢٠٠) والتقييم (٤٠→٠) و«المتاح للإرجاع» (٦→١٠) كلهم بيرجعوا، والحذف (1.7.48) بيعكس الساري ويمسح سجل الملغي بلا عكس تاني');

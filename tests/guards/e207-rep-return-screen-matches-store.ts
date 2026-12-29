@@ -33,7 +33,7 @@ assert.strictEqual(saved.totalValue, 370, `المحفوظ 370 — طلع ${saved
 assert.strictEqual(preview.total, saved.totalValue, `الشاشة (${preview.total}) = المحفوظ (${saved.totalValue})`);
 const screen = readFileSync(new URL('../../src/pages/RepresentativeReturns.tsx', import.meta.url), 'utf8');
 assert.ok(/from '\.\.\/lib\/layerCost'/.test(screen), 'الشاشة بتاخد التكلفة من دالة الطبقات المشتركة');
-assert.ok(/previewLayerCost\(data\.inventoryLayers/.test(screen), 'الشاشة بتحسب المعاينة من الطبقات');
+assert.ok(/previewLayerCost\(previewLayers/.test(screen) && /data\.inventoryLayers/.test(screen), 'الشاشة بتحسب المعاينة من الطبقات (1.7.48: previewLayers = طبقات البيانات + طبقات المرتجع المعدَّل المستعادة)');
 assert.ok(!/const totalValue = items\.reduce/.test(screen), 'ممنوع حساب المعروض من سعر الشراء');
 assert.ok(/displayTotal\(i, idx\)/.test(screen), 'B2: سطر الصنف بيعرض قيمة البند من الطبقات كما ستُحفظ');
 assert.strictEqual(preview.itemTotals[0], 370, 'B2: قيمة البند المعروضة 370 لا 61.67×6');

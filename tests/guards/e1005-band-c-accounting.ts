@@ -330,7 +330,8 @@ const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed
   eq(d.stockReceipts.find((s: any) => s.id === rec.id).items[0].unitCost, 110, 'U33 approve saves');
   eq(computeProfit(d.invoices, d.returns, d.products).netProfit, 680, 'U33 profit 700->680 (200->180 on that sale)');
 
-  // U-32 honest delete message + cancel/new correction
+  // U-32 (1.7.48، قرار المالك ٢٩ ديسمبر): التعديل والحذف بقوا حقيقيين —
+  // مرتجع إضافي ١×٥٠ يتحذف بعكس كامل، والأصلي يتلغي زي ما كان
   await app.act(async () => {
     app.ctx().addReturn({ invoiceId: '', customerId: 'c1', customerName: 'عميل', date: '2026-01-06', notes: '', refundAmount: 0,
       items: [{ productId: 'pg', productName: 'هدية', quantity: 3, unitPrice: 50, total: 150, priceManual: true }], total: 150 });
@@ -338,10 +339,20 @@ const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed
   d = savedData();
   const ret = d.returns.find((r: any) => !r.cancelledAt && r.total === 150);
   assert.ok(ret, 'return saved');
-  alerts.length = 0;
-  await app.act(async () => { app.ctx().deleteReturn(ret.id); });
-  assert.ok(alerts.some(m => m.includes('مفيش تعديل مباشر')), 'U32 honest message: ' + alerts.join(' | '));
-  assert.ok(!alerts.some(m => m.includes('عدّل المرتجع')), 'U32 no edit promise');
+  await app.act(async () => {
+    app.ctx().addReturn({ invoiceId: '', customerId: 'c1', customerName: 'عميل', date: '2026-01-06', notes: '', refundAmount: 0,
+      items: [{ productId: 'pg', productName: 'هدية', quantity: 1, unitPrice: 50, total: 50, priceManual: true }], total: 50 });
+  });
+  d = savedData();
+  const retExtra = d.returns.find((r: any) => !r.cancelledAt && r.total === 50);
+  assert.ok(retExtra, 'U32 extra return saved');
+  const balWithExtra = customerBalance('c1', d);
+  let delOk: any;
+  await app.act(async () => { delOk = app.ctx().deleteReturn(retExtra.id); });
+  assert.strictEqual(delOk, true, 'U32 delete works (1.7.48)');
+  d = savedData();
+  assert.ok(!d.returns.find((r: any) => r.id === retExtra.id), 'U32 deleted row gone');
+  eq(customerBalance('c1', d), balWithExtra + 50, 'U32 delete reverses balance exactly');
   // partial cash cancel: refund return then cancel with 40 of 100 returned
   await app.act(async () => { app.ctx().cancelReturn(ret.id, 'تصحيح كمية', { cashReturnedAmount: 0 }); });
   d = savedData();
@@ -360,7 +371,7 @@ const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed
   const preview = storage.previewImportFromJSON(json);
   assert.strictEqual(preview.success, true, 'roundtrip import preview: ' + preview.message);
   await app.unmount();
-  console.log('store ok U31 partial/full, gift 500, U33 decline/approve 700->680, U32 honest, roundtrip exact');
+  console.log('store ok U31 partial/full, gift 500, U33 decline/approve 700->680, U32 delete reverses (1.7.48), roundtrip exact');
 }
 
 /* ---------- random multi-round vs independent model (pure core) ---------- */

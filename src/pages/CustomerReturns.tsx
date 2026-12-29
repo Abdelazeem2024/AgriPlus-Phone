@@ -20,7 +20,7 @@ import { useProfitGateLocked, PROFIT_MASKED_VALUE } from '../lib/profitGate';
  * - خصم قيمة المرتجع من رصيد العميل (المبيعات - التحصيلات - المرتجعات)
  */
 export default function CustomerReturns() {
-  const { data, addReturn, cancelReturn, resolveCancelledReturnCash } = useApp();
+  const { data, addReturn, updateReturn, deleteReturn, cancelReturn, resolveCancelledReturnCash } = useApp();
   // U-04 (فئة كل أسطح التكلفة): تكلفة المرتجع على بوابة الأرباح
   const profitLocked = useProfitGateLocked(data.settings);
   const [search, setSearch] = useState('');
@@ -28,6 +28,9 @@ export default function CustomerReturns() {
   const [cancelDraft, setCancelDraft] = useState<{ id: string; reason: string; cashReturned?: boolean; cashReturnedAmount?: number } | null>(null);
   const [reviewDraft, setReviewDraft] = useState<{ id: string; returnedAmount: number } | null>(null);
   const [showForm, setShowForm] = useState(false);
+  // 1.7.48: تعديل مرتجع قائم بنفس النموذج معبّأ — السقوف/المعاينة بلا القديم
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const effectiveReturns = data.returns.filter((r: any) => r.id !== editingId);
   // مفتاح واحد للنموذج: دوسة مزدوجة على الحفظ ما تعملش مرتجعين (E24)
   const requestIdRef = useRef<string>(crypto.randomUUID());
 
@@ -63,7 +66,7 @@ export default function CustomerReturns() {
       // السقف الباقي بعد مرتجعات سابقة: الاقتراح قابل للحفظ أو منبّهًا به
       const caps = unlinkedReturnCaps(
         data.invoices.filter((i: any) => i.customerId === custId && i.dataDamaged !== true) as any,
-        data.returns.filter((r: any) => r.customerId === custId && !r.cancelledAt && r.dataDamaged !== true) as any,
+        effectiveReturns.filter((r: any) => r.customerId === custId && !r.cancelledAt && r.dataDamaged !== true) as any,
         [{ productId, productName: '', quantity: qty, unitPrice: last.unitPrice, total: qty * last.unitPrice } as any], asOf);
       const cap = caps[0];
       let shown = last.unitPrice;
@@ -110,7 +113,7 @@ export default function CustomerReturns() {
     // AGP-127 (P-076 / B-15): «المتاح» بقى من دالة واحدة قابلة للاختبار:
     // كمية السطر − بنود النموذج − المرتجعات السارية المحفوظة على نفس السطر.
     const takenOn = (idx: number) => (Number(invLines[idx]?.quantity) || 0)
-      - availableRoomForLine(Number(invLines[idx]?.quantity) || 0, items as any, data.returns as any, selectedInvoice?.id, idx, selectedInvoice as any);
+      - availableRoomForLine(Number(invLines[idx]?.quantity) || 0, items as any, effectiveReturns as any, selectedInvoice?.id, idx, selectedInvoice as any);
     let lineIndex: number | undefined;
     let invItem: any = null;
     let addQty = qty;
@@ -145,7 +148,7 @@ export default function CustomerReturns() {
     if (!selectedInvoice && customerId) {
       const caps = unlinkedReturnCaps(
         data.invoices.filter((i: any) => i.customerId === customerId && i.dataDamaged !== true) as any,
-        data.returns.filter((r: any) => r.customerId === customerId && !r.cancelledAt && r.dataDamaged !== true) as any,
+        effectiveReturns.filter((r: any) => r.customerId === customerId && !r.cancelledAt && r.dataDamaged !== true) as any,
         [...items.filter((i: any) => i.productId === product.id),
          { productId: product.id, productName: product.name, quantity: qty, unitPrice, total: qty * unitPrice } as any], date);
       const cap = caps[0];
@@ -189,14 +192,14 @@ export default function CustomerReturns() {
   // B-15: التسعير من الاختيار الحالي، والمعروض والمحفوظ = نفس السطور المسعّرة
   // B-13: اللي اترجع قبل كده من نفس الفاتورة — عشان المعروض = المحفوظ
   // B2: السابق المجمّع لكل سطر شامل القديم بلا lineIndex — المعاينة = الحفظ
-  const returned = selectedInvoice ? returnedByLine(selectedInvoice as any, data.returns as any) : new Map();
+  const returned = selectedInvoice ? returnedByLine(selectedInvoice as any, effectiveReturns as any) : new Map();
   const alreadyReturnedByLine = new Map<number, number>([...returned.entries()].map(([idx, v]: any) => [idx, v.value]));
   const alreadyReturnedQtyByLine = new Map<number, number>([...returned.entries()].map(([idx, v]: any) => [idx, v.qty]));
   const priced = buildReturnSave(items, selectedInvoice, data.products, {
     alreadyReturnedByLine, alreadyReturnedQtyByLine,
     ...(!selectedInvoice ? {
       customerInvoices: data.invoices.filter((i: any) => i.customerId === customerId && i.dataDamaged !== true),
-      priorReturns: data.returns.filter((r: any) => r.customerId === customerId && !r.cancelledAt && r.dataDamaged !== true),
+      priorReturns: effectiveReturns.filter((r: any) => r.customerId === customerId && !r.cancelledAt && r.dataDamaged !== true),
       asOfDate: date
     } : {})
   });
@@ -206,6 +209,23 @@ export default function CustomerReturns() {
   const [refundInvalid, setRefundInvalid] = useState<string | null>(null);
   // E204: خانة الكمية كانت من غير onInvalid ⇒ نص غلط بيتعرض رسالة والصنف بيتضاف
   const [qtyInvalid, setQtyInvalid] = useState<string | null>(null);
+  const resetForm = () => {
+    setEditingId(null);
+    setCustomerId(''); setInvoiceId(''); setItems([]); setNotes('');
+    setRefundAmount(0); setDate(localDateString());
+    setSelectedProductId(''); setProductSearch(''); clearPriceSuggestion();
+  };
+  const openEdit = (r: any) => {
+    setEditingId(r.id);
+    setCustomerId(r.customerId);
+    setInvoiceId(r.invoiceId || '');
+    setDate(String(r.date || '').slice(0, 10) || localDateString());
+    setNotes(r.notes || '');
+    setRefundAmount(Number(r.refundAmount) || 0);
+    setItems((r.items || []).map((i: any) => ({ ...i })));
+    setSelectedProductId(''); setProductSearch(''); clearPriceSuggestion();
+    setShowForm(true);
+  };
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     // خانة «المبلغ المسترد» فيها نص مش رقم: بنرفض الحفظ بدل ما نحفظ صفر بصمت
@@ -243,7 +263,7 @@ export default function CustomerReturns() {
     if (invoiceId) {
       const invoice = data.invoices.find(i => i.id === invoiceId);
       if (invoice) {
-        const prevByLine = returnedByLine(invoice as any, data.returns as any);
+        const prevByLine = returnedByLine(invoice as any, effectiveReturns as any);
         const wantedByLine = new Map<number, { qty: number; name: string }>();
         for (const item of displayItems as any[]) {
           if (item.lineIndex == null) continue;
@@ -269,7 +289,7 @@ export default function CustomerReturns() {
     }
 
     // B-11 (R37): الحفظ المرفوض مايقفلش النموذج ولا يستهلك مفتاح الطلب
-    const saved = addReturn({
+    const payload = {
       invoiceId: invoiceId || '',
       customerId,
       customerName: customer.name,
@@ -278,15 +298,14 @@ export default function CustomerReturns() {
       refundAmount,
       date,
       notes
-    }, { requestId: requestIdRef.current });
+    };
+    const saved = editingId
+      ? updateReturn(editingId, payload) === true
+      : addReturn(payload, { requestId: requestIdRef.current });
     if (!saved) return;
     requestIdRef.current = crypto.randomUUID();
     setShowForm(false);
-    setCustomerId('');
-    setInvoiceId('');
-    setItems([]);
-    setNotes('');
-    setRefundAmount(0);
+    resetForm();
   };
 
   return (
@@ -295,7 +314,7 @@ export default function CustomerReturns() {
         <div>
           <h2 className="text-2xl font-bold">مرتجعات العملاء</h2>
         </div>
-        <button onClick={() => setShowForm(true)} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
+        <button onClick={() => { resetForm(); setShowForm(true); }} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Plus className="w-4 h-4" /> تسجيل مرتجع عميل
         </button>
       </div>
@@ -364,6 +383,8 @@ export default function CustomerReturns() {
                   {r.cancelledAt ? (
                     <span className="flex flex-col gap-1">
                       <span className="text-xs text-slate-400">ملغي — مابيتحسبش</span>
+                      <button type="button" onClick={() => deleteReturn(r.id)}
+                        className="px-2 py-1 text-xs rounded-lg bg-red-50 text-danger font-medium">حذف السجل</button>
                       {(r as any).cashRefundReviewNeeded === true && (
                         reviewDraft?.id === r.id ? (
                           <span className="flex flex-col gap-1">
@@ -430,10 +451,20 @@ export default function CustomerReturns() {
                       </div>
                     </div>
                   ) : (
-                    <button onClick={() => setCancelDraft({ id: r.id, reason: '' })}
-                      className="px-2 py-1 text-xs rounded-lg bg-red-50 text-danger font-medium">
-                      إلغاء المرتجع
-                    </button>
+                    <span className="flex flex-wrap gap-1">
+                      <button onClick={() => openEdit(r)}
+                        className="px-2 py-1 text-xs rounded-lg bg-blue-50 text-blue-700 dark:text-blue-300 font-medium">
+                        تعديل
+                      </button>
+                      <button onClick={() => deleteReturn(r.id)}
+                        className="px-2 py-1 text-xs rounded-lg bg-red-50 text-danger font-medium">
+                        حذف
+                      </button>
+                      <button onClick={() => setCancelDraft({ id: r.id, reason: '' })}
+                        className="px-2 py-1 text-xs rounded-lg bg-amber-50 text-amber-800 dark:text-amber-300 font-medium">
+                        إلغاء المرتجع
+                      </button>
+                    </span>
                   )}
                 </td>
               </tr>
@@ -447,7 +478,7 @@ export default function CustomerReturns() {
         <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={handleSubmit}
             className="bg-surface rounded-2xl p-6 w-full max-w-lg shadow-xl space-y-4 my-8">
-            <h3 className="text-lg font-bold">تسجيل مرتجع من عميل</h3>
+            <h3 className="text-lg font-bold">{editingId ? 'تعديل مرتجع عميل' : 'تسجيل مرتجع من عميل'}</h3>
 
             <div>
               <label className="text-sm font-medium mb-1 block">العميل *</label>
@@ -467,6 +498,9 @@ export default function CustomerReturns() {
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary">
                 <option value="">اختر العميل</option>
                 {activeCustomers(data).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                {customerId && !activeCustomers(data).some(c => c.id === customerId) && (
+                  <option value={customerId}>{data.customers.find(c => c.id === customerId)?.name || customerId}</option>
+                )}
               </select>
             </div>
 
@@ -542,7 +576,12 @@ export default function CustomerReturns() {
                 <ul className="mt-3 space-y-1 text-sm">
                   {displayItems.map((i: any, itemIdx: number) => (
                     <li key={`${i.productId}-${i.lineIndex ?? 'x'}-${itemIdx}`} className="flex justify-between items-center gap-2 bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
-                      <span>{i.productName} × {i.quantity}
+                      <span>{i.productName} ×
+                        <NumberInput value={Number(items[itemIdx]?.quantity) || 0}
+                          onChange={v => setItems(items.map((it: any, j: number) => j === itemIdx
+                            ? { ...it, quantity: v, total: v * (Number(it.unitPrice) || 0) } : it))}
+                          min={MIN_QUANTITY} placeholder="الكمية"
+                          className="w-20 mx-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-center text-sm outline-none" />
                         {!invoiceId && i.priceSourceInvoiceNumber && (
                           <span className="block text-xs text-slate-500">{i.priceManual ? 'معدّل من سعر آخر فاتورة بيع للعميل' : 'من آخر فاتورة بيع للعميل'} ({i.priceSourceInvoiceNumber}{i.priceSourceDate ? ` — ${formatDate(i.priceSourceDate)}` : ''})</span>
                         )}
@@ -590,8 +629,8 @@ export default function CustomerReturns() {
               rows={2} className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
 
             <div className="flex gap-3">
-              <button type="submit" className="flex-1 bg-secondary text-white py-2.5 rounded-xl font-medium">حفظ المرتجع</button>
-              <button type="button" onClick={() => setShowForm(false)} className="flex-1 bg-slate-100 dark:bg-slate-700 py-2.5 rounded-xl font-medium">إلغاء</button>
+              <button type="submit" className="flex-1 bg-secondary text-white py-2.5 rounded-xl font-medium">{editingId ? 'حفظ التعديل' : 'حفظ المرتجع'}</button>
+              <button type="button" onClick={() => { setShowForm(false); resetForm(); }} className="flex-1 bg-slate-100 dark:bg-slate-700 py-2.5 rounded-xl font-medium">إلغاء</button>
             </div>
           </form>
         </div>
