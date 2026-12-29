@@ -100,7 +100,7 @@ export function listUnknownCostIssues(data: any): UnknownCostIssue[] {
 
   for (const layer of data?.inventoryLayers || []) {
     const qty = Number(layer?.quantity) || 0;
-    if (qty > EPS && (layer.costUnknown === true || !(Number(layer.unitCost) > 0))) {
+    if (qty > EPS && (layer.costUnknown === true || !(Number(layer.unitCost) > 0)) && layer.costZeroKnown !== true) {
       push({
         id: `layer:${layer.id}`, kind: 'layer', docId: String(layer.id), itemIndex: -1,
         productId: layer.productId, productName: productName(data, layer.productId),
@@ -110,7 +110,7 @@ export function listUnknownCostIssues(data: any): UnknownCostIssue[] {
   }
   for (const rec of data?.stockReceipts || []) {
     (rec.items || []).forEach((item: any, idx: number) => {
-      if (!(Number(item?.unitCost) > 0) && Number(item?.quantity) > EPS) {
+      if (!(Number(item?.unitCost) > 0) && item?.costZeroKnown !== true && Number(item?.quantity) > EPS) {
         push({
           id: `receipt:${rec.id}:${idx}`, kind: 'receipt', docId: rec.id, itemIndex: idx,
           productId: item.productId, productName: productName(data, item.productId, item.productName),
@@ -165,7 +165,7 @@ export function listUnknownCostIssues(data: any): UnknownCostIssue[] {
   for (const doc of data?.openingStockDocs || []) {
     if (doc.status !== 'approved') continue;
     (doc.lines || []).forEach((line: any, idx: number) => {
-      if (line.costKnown === false || line.unitCost == null || !(Number(line.unitCost) > 0)) {
+      if ((line.costKnown === false || line.unitCost == null || !(Number(line.unitCost) > 0)) && line.costZeroKnown !== true) {
         const layer = (data?.inventoryLayers || []).find((l: any) => l.id === line.layerId);
         push({
           id: `opening:${doc.id}:${idx}`, kind: 'opening', docId: doc.id, itemIndex: idx,
@@ -190,7 +190,7 @@ function fillItemUnknown(item: any, qtyToFill: number, unitCost: number, record:
     const next: any[] = [];
     for (const sl of slices) {
       const q = Number(sl.quantity) || 0;
-      const known = sl.unitCost != null && Number(sl.unitCost) > 0;
+      const known = sl.unitCost != null && (Number(sl.unitCost) > 0 || sl.costZeroKnown === true) && sl.costUnknown !== true;
       if (!known && remaining > EPS && q > EPS) {
         const take = Math.min(q, remaining);
         next.push({ ...sl, quantity: take, unitCost, costCorrection: record });
@@ -241,7 +241,7 @@ function fillLayers(data: any, match: (l: any) => boolean, qtyToFill: number, un
     const layer = layers[i];
     if (!match(layer)) continue;
     const qty = Number(layer.quantity) || 0;
-    if (!(qty > EPS) || !(layer.costUnknown === true || !(Number(layer.unitCost) > 0))) continue;
+    if (!(qty > EPS) || layer.costZeroKnown === true || !(layer.costUnknown === true || !(Number(layer.unitCost) > 0))) continue;
     const take = Math.min(qty, remaining);
     if (take < qty - EPS) {
       layers.splice(i + 1, 0, { ...layer, id: `${layer.id}-u${Math.round(record.quantity * 1000)}-${i}`, quantity: qty - take });
@@ -264,20 +264,20 @@ function fillSourceSlices(data: any, receiptId: string, productId: string, unitC
       for (const item of doc.items || []) {
         if (item.productId !== productId || !Array.isArray(item.costSlices)) continue;
         const unknownFromSource = item.costSlices
-          .filter((sl: any) => String(sl.receiptId || '') === receiptId && !(Number(sl.unitCost) > 0))
+          .filter((sl: any) => String(sl.receiptId || '') === receiptId && !(Number(sl.unitCost) > 0) && sl.costZeroKnown !== true)
           .reduce((s: number, sl: any) => s + (Number(sl.quantity) || 0), 0);
         if (unknownFromSource <= EPS) continue;
         // ملء شرائح المصدر فقط: بنمرّر الكمية وبنقصر الشرائح المعدّلة على المصدر
         let remaining = unknownFromSource;
         for (const sl of item.costSlices) {
           if (remaining <= EPS) break;
-          if (String(sl.receiptId || '') !== receiptId || Number(sl.unitCost) > 0) continue;
+          if (String(sl.receiptId || '') !== receiptId || Number(sl.unitCost) > 0 || sl.costZeroKnown === true) continue;
           sl.unitCost = unitCost;
           sl.costCorrection = record;
           remaining -= Number(sl.quantity) || 0;
         }
         if (isRep) {
-          const known = item.costSlices.filter((sl: any) => Number(sl.unitCost) > 0);
+          const known = item.costSlices.filter((sl: any) => Number(sl.unitCost) > 0 || sl.costZeroKnown === true);
           item.knownQty = known.reduce((s: number, sl: any) => s + (Number(sl.quantity) || 0), 0);
           item.knownCostTotal = round2(known.reduce((s: number, sl: any) => s + (Number(sl.quantity) || 0) * Number(sl.unitCost), 0));
           const stillUnknown = Math.max(0, (Number(item.quantity) || 0) - item.knownQty);
@@ -372,9 +372,9 @@ export function applyUnknownCostCorrection(data: any, issueId: string, input: Co
     // M-001: طبقة مرتجعة أصلها استلام/أول مدة — التصحيح على الأصل.
     const originId = String(layer.originReceiptId || layer.receiptId || '');
     const receipt = (next.stockReceipts || []).find((r: any) => r.id === originId);
-    const receiptIdx = receipt ? (receipt.items || []).findIndex((it: any) => it.productId === issue.productId && !(Number(it.unitCost) > 0)) : -1;
+    const receiptIdx = receipt ? (receipt.items || []).findIndex((it: any) => it.productId === issue.productId && !(Number(it.unitCost) > 0) && it.costZeroKnown !== true) : -1;
     const opening = (next.openingStockDocs || []).find((d: any) => d.id === originId);
-    const openingIdx = opening ? (opening.lines || []).findIndex((ln: any) => ln.productId === issue.productId && (ln.costKnown === false || !(Number(ln.unitCost) > 0))) : -1;
+    const openingIdx = opening ? (opening.lines || []).findIndex((ln: any) => ln.productId === issue.productId && (ln.costKnown === false || !(Number(ln.unitCost) > 0)) && ln.costZeroKnown !== true) : -1;
     if (receipt && receiptIdx >= 0) {
       return applyUnknownCostCorrection(data, `receipt:${receipt.id}:${receiptIdx}`, { ...input, quantity: undefined });
     }

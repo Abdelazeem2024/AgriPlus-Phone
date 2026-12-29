@@ -153,15 +153,24 @@ export default function Reports() {
     [stockReport]
   );
 
+  // U-34: أعمدة واحدة للمخزون Excel وPDF، وبوابة التكلفة على الاتنين
+  const stockHeaders = ['الصنف', 'التجاري', 'المخزون', 'الحد الأدنى', 'شراء', 'بيع', 'قيمة المخزون (طبقات)', 'بلا تكلفة', 'الحالة'];
+  const stockExportRows = [...stockRows, ['الإجمالي', '', '', '', '', '', stockTotal, '', '']];
   const exportStockExcel = () => {
     if (!guardProfitExport()) return;
     return exportExcel(
-      [['الصنف', 'التجاري', 'المخزون', 'الحد الأدنى', 'شراء', 'بيع', 'قيمة المخزون (طبقات)', 'بلا تكلفة', 'الحالة'],
-       ...stockRows,
-       ['الإجمالي', '', '', '', '', '', stockTotal, '', '']],
+      [stockHeaders, ...stockExportRows],
       'المخزون',
       `تقرير-المخزون-${localDateString()}.xlsx`,
       { qtyCols: [2, 3], moneyCols: [4, 5, 6] }
+    );
+  };
+  const exportStockPdf = () => {
+    if (!guardProfitExport()) return;
+    return exportPdf(
+      'تقرير المخزون', stockHeaders, stockExportRows,
+      `تقرير-المخزون-${localDateString()}.pdf`,
+      companyName, companyPhone, companyLogo
     );
   };
 
@@ -176,7 +185,7 @@ export default function Reports() {
     );
 
   const exportMovementsPdf = () => exportPdf(
-      `كشف حركة المخزون — ${movementExport.summary}`,
+      'حركة المخزون',
       // AGP-085: العناوين كانت ٦ والقيم ٧ (عمود «الرصيد بعد الحركة» مضاف
       // للصفوف بس) فكل عمود كان بيتزح.
       ['التاريخ', 'الصنف', 'النوع', 'الكمية', 'الرصيد بعد الحركة', 'المرجع', 'ملاحظات'],
@@ -242,9 +251,14 @@ export default function Reports() {
         <div className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700 space-y-3">
           <h3 className="font-bold flex items-center gap-2"><FileSpreadsheet className="w-5 h-5 text-secondary" /> تقرير المخزون</h3>
           <p className="text-xs text-slate-500">{data.products.length} صنف</p>
-          <button onClick={runExport('stock-xlsx', exportStockExcel)} disabled={!!exporting} className="w-full flex items-center justify-center gap-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 py-2 rounded-xl text-sm disabled:opacity-50">
-            <FileSpreadsheet className="w-4 h-4" /> {exporting === 'stock-xlsx' ? 'جاري التصدير' : 'Excel'}
-          </button>
+          <div className="flex gap-2">
+            <button onClick={runExport('stock-xlsx', exportStockExcel)} disabled={!!exporting} className="flex-1 flex items-center justify-center gap-1 bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300 py-2 rounded-xl text-sm disabled:opacity-50">
+              <FileSpreadsheet className="w-4 h-4" /> {exporting === 'stock-xlsx' ? 'جاري التصدير' : 'Excel'}
+            </button>
+            <button onClick={runExport('stock-pdf', exportStockPdf)} disabled={!!exporting} data-testid="stock-pdf-export" className="flex-1 flex items-center justify-center gap-1 bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300 py-2 rounded-xl text-sm disabled:opacity-50">
+              {exporting === 'stock-pdf' ? 'جاري التصدير' : 'PDF'}
+            </button>
+          </div>
         </div>
 
         <div className="bg-surface rounded-2xl p-5 shadow-soft border border-slate-100 dark:border-slate-700 space-y-3">

@@ -6,6 +6,7 @@ import { formatCurrency, formatDate, localDateString, formatBalance } from '../l
 import { exportArabicTablePdf } from '../lib/pdf';
 import { isCapacitorNative } from '../db/capacitorDb';
 import { repBalance, statementBalanceText, belongsToRep, statementPeriod, repReturnUnvaluedUnknownQty, legacyAssumedUnknownQty, repOpeningRows } from '../lib/repBalance';
+import { periodInverted, shortReportTitle, periodSubtitle } from '../lib/reportPeriod';
 
 /**
  * كشف حساب مندوب محاسبي كامل (صفحة مستقلة)
@@ -26,6 +27,7 @@ export default function RepresentativeStatement() {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [exporting, setExporting] = useState(false);
+  const invertedPeriod = periodInverted(fromDate, toDate);
 
   const rep = data.representatives.find(r => r.id === id);
 
@@ -42,6 +44,7 @@ export default function RepresentativeStatement() {
       /** R20: وحدات بتكلفة غير معروفة في السطر ده (0 = السطر سليم) */
       unknownQty?: number;
       unknownRef?: string;
+      mismatchNote?: string;
       /** R38: مبلغ بياني (دفعة زيادة) — بيتعرض ومايدخلش في الرصيد ولا في الإجماليات */
       infoAmount?: number;
     };
@@ -63,17 +66,26 @@ export default function RepresentativeStatement() {
       // عشان الاستلام المختلط ما يطلعش «مديون 100» بلا تنبيه.
       let known = 0;
       let unknownItems = 0;
+      let giftQty = 0;
       for (const item of rec.items) {
         const raw = (item as any).unitCost;
         const unitCost = raw == null
           ? (data.products.find(p => p.id === item.productId)?.purchasePrice || 0)
           : Number(raw);
-        if (!(unitCost > 0)) unknownItems += Number(item.quantity) || 0;
+        // U-13: هدية صفر مؤكدة معروفة — لا مجهولة
+        if (unitCost === 0 && (item as any).costZeroKnown) giftQty += Number(item.quantity) || 0;
+        else if (!(unitCost > 0)) unknownItems += Number(item.quantity) || 0;
         else known += unitCost * (Number(item.quantity) || 0);
       }
       if (rec.totalValue != null && rec.totalValue > 0) val = rec.totalValue;
       else val = known;
       unknownQty = Math.max(unknownItems, Number((rec as any).costUnknownQty) || 0);
+      // U-29: خلاف إجمالي الاستلام مع بنوده مسمّى في السطر والرصيد غير محسوب
+      const mismatchNote = unknownQty <= 0 && rec.items.length > 0
+        && rec.totalValue != null && Number.isFinite(Number(rec.totalValue))
+        && Math.abs(Number(rec.totalValue) - known) > 0.01
+        ? `خلاف إجمالي: مسجل ${formatCurrency(Number(rec.totalValue))} ومجموع البنود ${formatCurrency(known)} — الرصيد غير محسوب حتى يُصحَّح الاستلام`
+        : undefined;
       allRows.push({
         date: rec.date,
         type: 'استلام بضاعة',
@@ -83,8 +95,11 @@ export default function RepresentativeStatement() {
         debit: val,
         credit: 0,
         unknownQty,
+        mismatchNote,
         unknownRef: unknownQty > 0 ? `استلام ${rec.date} (${String(rec.id).slice(0, 8)})` : undefined,
         notes: rec.items.map(i => `${i.productName}×${i.quantity}`).join('، ') + (rec.notes ? ` | ${rec.notes}` : '') +
+          (giftQty > 0 ? ` | هدية بتكلفة صفر مؤكدة: ${giftQty} وحدة` : '') +
+          (mismatchNote ? ` | ${mismatchNote}` : '') +
           (unknownQty > 0 ? ` | تكلفة غير معروفة: ${unknownQty} وحدة` : '')
       });
     }
@@ -161,7 +176,7 @@ export default function RepresentativeStatement() {
 
     // B5/U-074/U-090: نفس اليوم المدين قبل الدائن (الترتيب الأبجدي للنوع
     // كان بيقدّم الدائن)، والبيان آخرًا.
-    const typeRank: Record<string, number> = { 'بضاعة أول المدة': 0, 'استلام بضاعة': 0, 'مرتجع بضاعة': 1, 'دفعة': 2, 'دفعة زيادة': 3 };
+    const typeRank: Record<string, number> = { 'بضاعة أول المدة': 0, 'استلام بضاعة': 0, 'مرتجع بضاعة': 1, 'دفعة': 2, 'مكافأة مندوب': 2, 'خصم مندوب': 2, 'دفعة زيادة': 3 }; // U-36
     allRows.sort((a, b) => a.date.localeCompare(b.date)
       || (typeRank[a.type] ?? 9) - (typeRank[b.type] ?? 9)
       || a.ref.localeCompare(b.ref));
@@ -257,23 +272,24 @@ export default function RepresentativeStatement() {
         {/* U-037: window.print() صامتة في WebView الهاتف — الزرار للكمبيوتر بس،
             وعلى الهاتف زرار PDF اللي جنبه بيشارك ملفًا حقيقيًا */}
         {!isCapacitorNative() && (
-          <button onClick={() => window.print()}
+          <button onClick={() => window.print()} disabled={invertedPeriod}
             className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">طباعة المتصفح</button>
         )}
         <button
-          disabled={exporting}
+          disabled={exporting || invertedPeriod}
+          data-testid="rep-statement-export"
           onClick={async () => {
-            if (!statement || exporting) return;
+            if (!statement || exporting || invertedPeriod) return;
             setExporting(true);
             try {
             await exportArabicTablePdf({
-              // M-015: الفترة وهاتف المندوب على المطبوع، ووقت الطباعة موسوم باسمه
-              title: `كشف حساب مندوب — ${rep.name} — الفترة: ${fromDate ? formatDate(fromDate) : 'من البداية'} إلى ${toDate ? formatDate(toDate) : 'لحد النهاردة'}${rep.phone ? ` | هاتف المندوب: ${rep.phone}` : ''}`,
+              // U-38: عنوان قصير، والفترة/الهاتف سطر واحد تحته
+              title: shortReportTitle('كشف حساب مندوب', rep.name),
               companyName: data.settings?.name,
               companyPhone: data.settings?.phone,
               companyLogo: data.settings?.logo,
-              subtitle: `الفترة: ${fromDate ? formatDate(fromDate) : 'من البداية'} إلى ${toDate ? formatDate(toDate) : 'لحد النهاردة'}${rep.phone ? ` | هاتف المندوب: ${rep.phone}` : ''} | وقت الطباعة: ${new Date().toLocaleString('ar-EG')}`,
-              headers: ['التاريخ', 'النوع', 'المرجع', 'دائن للمندوب (يزيد المستحق له)', 'مدين على المندوب (يقلّل المستحق له)', 'الرصيد', 'ملاحظات'],
+              subtitle: periodSubtitle(fromDate, toDate, formatDate, 'هاتف المندوب', rep.phone),
+              headers: ['التاريخ', 'النوع', 'المرجع', 'دائن للمندوب', 'مدين على المندوب', 'الرصيد', 'ملاحظات'],
               rows: [
                 ...((statement.opening !== 0 || !statement.openingKnown) ? [[
                   fromDate ? formatDate(fromDate) : '—', 'رصيد مُرحَّل', '—',
@@ -297,7 +313,7 @@ export default function RepresentativeStatement() {
               // R21: الورقة اللي بتوصل للمندوب لازم تقول إن الرصيد ناقص، مش تطبع أرقام واثقة
               footerNote: statement.balanceKnown
                 ? undefined
-                : `الرصيد مش محسوب — قيمة غير معروفة (أول مدة/استلام/مرتجع) ${statement.periodLabel}: قبل الفترة ${statement.unknownBeforeQty} وحدة، أول مدة واستلامات الفترة ${statement.periodUnknownReceiptQty} وحدة، مرتجعات الفترة ${statement.periodUnknownReturnQty} وحدة). المعروف دائن للمندوب ${formatCurrency(statement.totalDebit)} ومدين على المندوب ${formatCurrency(statement.totalCredit)}`,
+                : `الرصيد مش محسوب — قيمة غير معروفة ${statement.periodLabel}. المعروف دائن للمندوب ${formatCurrency(statement.totalDebit)} ومدين على المندوب ${formatCurrency(statement.totalCredit)}`,
               fileName: `كشف-حساب-مندوب-${rep.name}-${localDateString()}.pdf`,
               ltrColumns: [3, 4, 5]
             });
@@ -309,6 +325,9 @@ export default function RepresentativeStatement() {
         </button>
       </div>
 
+      {invertedPeriod && (
+        <p data-testid="rep-statement-inverted" className="text-sm text-amber-700 dark:text-amber-300">تاريخ «من» بعد تاريخ «إلى» — صحّح الفترة.</p>
+      )}
       {statement && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -375,8 +394,8 @@ export default function RepresentativeStatement() {
                   <th className="text-right p-3 font-medium">التاريخ</th>
                   <th className="text-right p-3 font-medium">النوع</th>
                   <th className="text-right p-3 font-medium">المرجع</th>
-                  <th className="text-right p-3 font-medium">دائن للمندوب (يزيد المستحق له)</th>
-                  <th className="text-right p-3 font-medium">مدين على المندوب (يقلّل المستحق له)</th>
+                  <th className="text-right p-3 font-medium">دائن للمندوب</th>
+                  <th className="text-right p-3 font-medium">مدين على المندوب</th>
                   <th className="text-right p-3 font-medium">الرصيد</th>
                   <th className="text-right p-3 font-medium">ملاحظات</th>
                 </tr>

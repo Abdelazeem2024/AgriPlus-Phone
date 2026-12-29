@@ -129,8 +129,30 @@ app.on('ready', () => {
   });
 });
 
+// U-23: نفس تنقية التشخيص في الواجهة — أسماء/مبالغ/مسارات ما تتسجلش حرفيًا
+function sanitizeLogText(input) {
+  return String(input ?? '')
+    .replace(/«[^»]*»|"[^"\n]*"|'[^'\n]*'/g, '[محذوف]')
+    .replace(/https?:\/\/\S+/g, '[محذوف]')
+    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[محذوف]')
+    .replace(/[A-Za-z]:\\[^\s"']+/g, '[محذوف]')
+    .replace(/(?:file:\/\/)?(?:\/[\w.\-~%]+)+\/?/g, '[محذوف]')
+    .replace(/(العميل|عميل|المندوب|مندوب|المورد|مورد|الصنف|صنف|الاسم|اسم|المحل|محل)\s+[\u0600-\u06FF]+(?:\s+[\u0600-\u06FF]+){0,2}/g, '$1 [محذوف]')
+    .replace(/[A-Za-z0-9+/=_-]{24,}/g, '[محذوف]')
+    .replace(/[0-9\u0660-\u0669\u06F0-\u06F9][0-9\u0660-\u0669\u06F0-\u06F9.,٬٫_-]*/g, '[رقم]')
+    .slice(0, 1000);
+}
+
 // سجل أخطاء ملفي على جهاز العميل، مع تدوير عند 1 ميجابايت
 function appendErrorLog(entry) {
+  entry = {
+    ...entry,
+    message: sanitizeLogText(entry?.message || ''),
+    stack: entry?.stack ? String(entry.stack).split('\n').slice(0, 30)
+      .map((line) => (/^\s*at\s/.test(line)
+        ? line.replace(/(?:file:\/\/)?(?:\/[\w.\-~%]+)+\//g, '').slice(0, 300)
+        : sanitizeLogText(line))).join('\n').slice(0, 4000) : undefined
+  };
   try {
     const file = path.join(app.getPath('userData'), 'errors.log');
     try {

@@ -3,12 +3,13 @@ import { AlertTriangle, Loader2, Upload } from 'lucide-react';
 import { FilePicker } from '@capawesome/capacitor-file-picker';
 import { isCapacitorNative } from '../db/capacitorDb';
 import {
-  importFromJSON, previewImportFromJSON, IMPORT_SECTION_LABELS,
+  importFromData, previewImportText, IMPORT_SECTION_LABELS,
   listRecoveryBackups, listSafetyBackups, restoreSafetyBackup
 } from '../db/storage';
-import { isEncryptedEnvelope, decryptTextAtRest } from '../lib/atRestCrypto';
+import { backupEnvelopeNeedsPassword } from '../lib/backupEnvelope';
+import { Filesystem, Encoding } from '@capacitor/filesystem';
 import { importFileTooLarge, importTooLargeMessage } from '../db/importValidation';
-import { appConfirm } from '../lib/dialogs';
+import { appConfirm, appPromptPassword } from '../lib/dialogs';
 
 /**
  * E975 (عيبا ١ و٢): شاشة إنقاذ مقيدة — استيراد/استرجاع بس.
@@ -31,59 +32,73 @@ export default function RescueImport({ message, onRetryLoad }: {
       setError(importTooLargeMessage(rawJson.length));
       return;
     }
-    let json = rawJson;
-    if (isEncryptedEnvelope(json.trim())) {
-      const decrypted = await decryptTextAtRest(json.trim());
-      if (!decrypted) {
-        setError('الملف ده نسخة داخلية مشفّرة بمفتاح جهاز تاني أو مفتاح ضاع ومش بتتفك هنا. استخدم ملف التصدير الشامل اليدوي اللي عملته من الإعدادات.');
-        return;
-      }
-      json = decrypted;
+    let password: string | undefined;
+    if (backupEnvelopeNeedsPassword(rawJson)) {
+      const entered = await appPromptPassword('النسخة دي مشفرة بكلمة سر البرنامج. اكتبها:');
+      if (entered == null) return;
+      password = entered;
     }
-    const preview = previewImportFromJSON(json);
-    if (!preview.success || !preview.incoming || !preview.current) {
+    let preview = await previewImportText(rawJson, password);
+    if (!preview.success && preview.needsPassword) {
+      const entered = await appPromptPassword('النسخة دي مشفرة بكلمة سر البرنامج. اكتبها:');
+      if (entered == null) return;
+      preview = await previewImportText(rawJson, entered);
+    }
+    if (!preview.success || !preview.incoming) {
       setError(preview.message || 'الملف مش نسخة احتياطية صالحة.');
       return;
     }
-    // تأكيد بأعداد الملف بس — مفيش بيانات/أعداد محل حالية بتتعرض في الإنقاذ
+    // تأكيد بأعداد الملف وأسماء الأقفال بس — مفيش بيانات/أعداد محل حالية
     const lines = Object.entries(IMPORT_SECTION_LABELS)
       .filter(([k]) => !preview.present || preview.present.includes(k))
       .map(([k, label]) => `• ${label}: ${(preview.incoming as any)[k] ?? 0}`);
+    const lockLines = preview.lockChanges?.length
+      ? '\n\nالأقفال اللي هتتبدّل:\n' + preview.lockChanges.map(l => '• ' + l).join('\n')
+      : '';
     const ok = appConfirm(
-      'الملف اللي اخترته فيه:\n' + lines.join('\n')
+      'الملف اللي اخترته فيه:\n' + lines.join('\n') + lockLines
       + '\n\nالاستيراد هيبدّل بيانات الجهاز باللي في الملف. تكمل؟'
     );
     if (!ok) return;
     setBusy(true);
     try {
-      const result = await importFromJSON(json, { acknowledgeMissing: true });
+      const result = await importFromData(preview.data, {
+        acknowledgeMissing: true, acknowledgeLocks: true
+      });
       if (result.success) {
         setDone('تم الاستيراد بنجاح — البرنامج هيعيد التحميل دلوقتي.');
         setTimeout(() => { try { window.location.reload(); } catch { /* بيئة اختبار */ } }, 600);
-      } else {
-        setError(result.message);
-      }
+      } else setError(result.message);
     } catch (e: any) {
       setError('تعذّر الاستيراد: ' + (e?.message || 'خطأ غير معروف'));
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   };
 
   const pickMobile = async () => {
     setError('');
     try {
-      const result = await FilePicker.pickFiles({ types: ['application/json'], readData: true, limit: 1 });
-      const file = result.files?.[0];
-      if (!file?.data) { setError('لم يتم اختيار أي ملف'); return; }
-      if (typeof (file as any).size === 'number' && importFileTooLarge((file as any).size)) {
-        setError(importTooLargeMessage((file as any).size));
+      // الحجم قبل القراءة — ملف ضخم أجنبي بيترفض بلا تحميل
+      const result = await FilePicker.pickFiles({ types: ['application/json'], readData: false, limit: 1 });
+      const file: any = result.files?.[0];
+      if (!file) { setError('لم يتم اختيار أي ملف'); return; }
+      if (typeof file.size === 'number' && importFileTooLarge(file.size)) {
+        setError(importTooLargeMessage(file.size));
         return;
       }
-      const binary = atob(file.data);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      await runImport(new TextDecoder('utf-8').decode(bytes));
+      let jsonStr: string;
+      if (file.path) {
+        const read = await Filesystem.readFile({ path: file.path, encoding: Encoding.UTF8 });
+        jsonStr = typeof read.data === 'string' ? read.data : String((read as any).data ?? '');
+      } else if (file.data) {
+        const binary = atob(file.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        jsonStr = new TextDecoder('utf-8').decode(bytes);
+      } else {
+        setError('تعذّر قراءة الملف المختار من مكانه — جرّب تنقله لمجلد المستندات وتختاره تاني.');
+        return;
+      }
+      await runImport(jsonStr);
     } catch (e: any) {
       if (e?.message?.includes('cancel')) return;
       setError('تعذّر اختيار الملف: ' + (e?.message || 'خطأ غير معروف'));
@@ -111,7 +126,18 @@ export default function RescueImport({ message, onRetryLoad }: {
     if (!appConfirm('استرجاع النسخة دي؟ بيانات الجهاز هتتبدّل باللي فيها.')) return;
     setBusy(true);
     try {
-      const res = await restoreSafetyBackup(key);
+      let res: any = await restoreSafetyBackup(key);
+      if (!res.success && res.needsPassword) {
+        const entered = await appPromptPassword('النسخة دي مشفرة بكلمة سر البرنامج. اكتبها:');
+        if (entered == null) { setBusy(false); return; }
+        res = await restoreSafetyBackup(key, { password: entered });
+      }
+      if (!res.success && res.needsAcknowledgement && res.lockChanges?.length) {
+        if (!appConfirm('الاسترجاع هيبدّل الأقفال دي:\n' + res.lockChanges.map((l: string) => '• ' + l).join('\n'))) {
+          setBusy(false); return;
+        }
+        res = await restoreSafetyBackup(key, { acknowledgeLocks: true });
+      }
       if (res.success) {
         setDone('تم الاسترجاع بنجاح — البرنامج هيعيد التحميل دلوقتي.');
         setTimeout(() => { try { window.location.reload(); } catch { /* بيئة اختبار */ } }, 600);

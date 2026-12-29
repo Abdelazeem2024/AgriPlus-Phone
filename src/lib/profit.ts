@@ -34,6 +34,10 @@ export interface ProfitSummary {
   /** ربح الجزء المعروف وحده: (knownSales−cost) − (knownReturns−returnsCost) */
   knownProfit: number;
   hasKnownPart: boolean;
+  /** U-20: المصروفات منفصلة عن ربح الوحدات المعروفة ما دام فيه مجهول */
+  expensesTotal: number;
+  knownQty: number;
+  returnsKnownQty: number;
 }
 
 /**
@@ -46,14 +50,19 @@ export function profitValueLabel(p: ProfitSummary, fmt: (n: number) => string): 
   // B5/U-096: «المعروف» = ربح الوحدات معروفة التكلفة فقط. كان بيجمع إيراد
   // المجهول كمان: معروف ٦٠/تكلفة ٢٠ + مجهول ١٤٠ كان بيقول ١٨٠ والصح ٤٠.
   const knownPart = p.hasKnownPart ? `المعروف ${fmt(p.knownProfit)}` : 'مفيش جزء معروف';
-  return `غير معروف (${knownPart} — ناقص ${p.unknownQty} وحدة بتكلفة غير معروفة)`;
+  const expenses = Number((p as any).expensesTotal) > 0 ? ` — مصروفات ${fmt(Number((p as any).expensesTotal))} منفصلة` : '';
+  return `غير معروف (${knownPart}${expenses} — ناقص ${p.unknownQty} وحدة بتكلفة غير معروفة)`;
 }
 
 export function computeProfit(
-  invoices: Invoice[],
-  returns: CustomerReturn[],
+  invoicesIn: Invoice[],
+  returnsIn: CustomerReturn[],
   products: Product[]
 ): ProfitSummary {
+  // U-40: الفلترة داخل الدالة نفسها — أي مستدعٍ يمرر الملغي أثره صفر،
+  // لا اعتماد على أن كل شاشة تتذكر activeReturns.
+  const invoices = (invoicesIn || []).filter((i: any) => i && !(i as any).cancelledAt);
+  const returns = (returnsIn || []).filter((r: any) => r && !r.cancelledAt);
   const sales = (invoices || []).reduce((s, i) => s + i.total, 0);
   const invoiceCosts = (invoices || []).map(inv => summarizeCost(inv.items, products));
   const cost = invoiceCosts.reduce((s, c) => s + c.cost, 0);
@@ -126,6 +135,8 @@ export function computeProfit(
     // وأثر المرتجعات، ثم الصافي
     salesProfit: sales - cost,
     returnsNet: returnsCost - returnsTotal,
-    knownSales, knownReturns, knownProfit, hasKnownPart
+    knownSales, knownReturns, knownProfit, hasKnownPart, expensesTotal: 0,
+    knownQty: invoiceCosts.reduce((sum,c)=>sum+c.knownQty,0),
+    returnsKnownQty: returnCosts.reduce((sum,c)=>sum+c.knownQty,0)
   };
 }

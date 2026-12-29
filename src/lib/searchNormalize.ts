@@ -36,3 +36,20 @@ export function matchesSearch(query: unknown, ...fields: unknown[]): boolean {
     return dq.length >= 2 && digitsOnly(v).includes(dq);
   });
 }
+
+/** U-28: نص بحث مجهّز مرة لكل سجل — القائمة لا تطبّع كل رسم */
+export interface PreparedSearchField { text: string; compactText: string; digits: string }
+export function prepareSearchFields(...fields: unknown[]): PreparedSearchField[] {
+  return fields.map(f => {
+    const text = normalizeSearchText(f);
+    return { text, compactText: compact(text), digits: digitsOnly(text) };
+  }).filter(f => f.text);
+}
+export function matchesPreparedSearch(query: unknown, prepared: PreparedSearchField[]): boolean {
+  const q = normalizeSearchText(query);
+  if (!q) return true;
+  const cq = compact(q);
+  const dq = digitsOnly(q);
+  return prepared.some(f => f.text.includes(q) || f.compactText.includes(cq)
+    || (dq.length >= 2 && f.digits.includes(dq)));
+}

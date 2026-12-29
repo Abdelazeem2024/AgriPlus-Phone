@@ -21,6 +21,19 @@ export interface CostSummary {
 export interface ItemCostDetail { cost: number; knownQty: number; unknownQty: number }
 
 /**
+ * U-13: التكلفة معروفة لو موجبة، أو صفر **مؤكد صراحة** بعلم الهدية
+ * (`costZeroKnown`). الصفر/الفراغ بلا علم (بيانات قديمة) يبقى مجهولًا —
+ * لا نخترع ربحًا ولا نمحو دين مندوب بتعميم الصفر.
+ */
+export function isKnownUnitCost(unitCost: unknown, costZeroKnown?: unknown, costUnknown?: unknown): boolean {
+  if (costUnknown === true) return false;
+  if (unitCost == null || unitCost === '') return false;
+  const c = Number(unitCost);
+  if (!Number.isFinite(c) || c < 0) return false;
+  return c > 0 || costZeroKnown === true;
+}
+
+/**
  * تكلفة الوحدة: costAtSale المسجَّلة وقت البيع فقط.
  * ممنوع الرجوع لسعر الشراء الحالي: البند اللي اتخزن بتكلفة null (نقص طبقات)
  * أو فاتورة قديمة بلا تكلفة تبقى «غير معروفة»، لا رقماً مؤكداً.
@@ -30,7 +43,7 @@ export function itemUnitCost(item: InvoiceItem, _products?: Product[]): number |
   if (item.costShortfallQty && item.costShortfallQty > 0) return null;
   // C-14 (المراجع): `costAtSale === 0` كان بيتحسب «تكلفة معروفة = صفر» ⇒ ربح
   // بكامل قيمة البيع لبند تكلفته مش مسجَّلة. الصفر معناه «مش عارف» مش «ببلاش».
-  if (item.costAtSale != null && Number.isFinite(item.costAtSale) && Number(item.costAtSale) > 0) {
+  if (isKnownUnitCost(item.costAtSale, (item as any).costZeroKnown, (item as any).costUnknown)) {
     return Number(item.costAtSale);
   }
   return null;
@@ -50,7 +63,7 @@ export function itemCostDetail(item: InvoiceItem, products?: Product[]): ItemCos
         const q = Math.min(Math.max(0, Number(sl.quantity) || 0), Math.max(0, qty - covered));
         if (q <= 0) continue;
         covered += q;
-        if (sl.unitCost != null && Number(sl.unitCost) > 0) { known += q * Number(sl.unitCost); knownQty += q; }
+        if (isKnownUnitCost(sl.unitCost, sl.costZeroKnown, sl.costUnknown)) { known += q * Number(sl.unitCost); knownQty += q; }
         else unknown += q;
       }
       if (covered < qty - 0.00001) unknown += qty - covered;
@@ -68,7 +81,8 @@ export function itemCostDetail(item: InvoiceItem, products?: Product[]): ItemCos
       let knownTotal = Math.max(0, Number((item as any).knownCostTotal) || 0);
       const rawKnownQty = Math.max(0, Number((item as any).knownQty) || 0);
       if (rawKnownQty > qty && rawKnownQty > 0) knownTotal = knownTotal * (qty / rawKnownQty);
-      if (!(knownQty > 0 && knownTotal > 0)) {
+      const zeroKnownPart = (item as any).costZeroKnown === true && knownQty > 0 && knownTotal === 0;
+      if (!(knownQty > 0 && (knownTotal > 0 || zeroKnownPart))) {
         const shortfall = Math.min(qty, Math.max(0, Number(item.costShortfallQty) || 0));
         const legacyUnit = Number(item.costAtSale) > 0 ? Number(item.costAtSale) : 0;
         if (legacyUnit > 0 && shortfall > 0 && shortfall < qty) {
@@ -76,7 +90,7 @@ export function itemCostDetail(item: InvoiceItem, products?: Product[]): ItemCos
           knownTotal = knownQty * legacyUnit;
         }
       }
-      if (knownQty > 0 && knownTotal > 0) {
+      if (knownQty > 0 && (knownTotal > 0 || zeroKnownPart)) {
         cost += knownTotal;
         knownQtyTotal += knownQty;
         unknownQty += Math.max(0, qty - knownQty);

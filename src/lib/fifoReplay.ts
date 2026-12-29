@@ -28,6 +28,7 @@ export interface FifoReplayResult {
 interface PoolEntry {
   qty: number;
   unitCost: number | null;
+  costZeroKnown?: boolean;
   date: string;
   originReceiptId?: string;
   sourceLineIndex?: number;
@@ -45,7 +46,8 @@ function applyItemCost(item: any, slices: any[]): any {
     knownCostTotal: sum.knownCostTotal > EPS ? sum.knownCostTotal : undefined,
     costShortfallQty: sum.unknownQty > EPS ? sum.unknownQty : undefined,
     costUnknown: sum.unknownQty > EPS ? true : undefined,
-    costAtSale: sum.unknownQty > EPS ? null : (qty > EPS ? sum.knownCostTotal / qty : item.costAtSale)
+    costAtSale: sum.unknownQty > EPS ? null : (qty > EPS ? sum.knownCostTotal / qty : item.costAtSale),
+    costZeroKnown: sum.unknownQty <= EPS && sum.knownQty > EPS && sum.knownCostTotal <= EPS ? true : undefined
   };
 }
 
@@ -76,11 +78,12 @@ export function replayFifoForProducts(
     let seq = 0;
     let supplyQty = 0;
     let supplyKnownValue = 0;
-    const addSupply = (date: string, qty: number, unitCost: number | null, receiptId: string, lineIdx: number) => {
+    const addSupply = (date: string, qty: number, unitCost: number | null, receiptId: string, lineIdx: number, costZeroKnown = false) => {
       supplyQty += qty;
       if (unitCost != null && unitCost > 0) supplyKnownValue += qty * unitCost;
       const entry: PoolEntry = {
-        qty, unitCost: unitCost != null && unitCost > 0 ? unitCost : null,
+        qty, unitCost: unitCost != null && (unitCost > 0 || costZeroKnown) ? unitCost : null,
+        costZeroKnown: costZeroKnown && unitCost === 0 ? true : undefined,
         date, originReceiptId: receiptId, sourceLineIndex: lineIdx,
         layerReceiptId: receiptId, seq: seq++
       };
@@ -91,7 +94,7 @@ export function replayFifoForProducts(
         if (it.productId !== productId) return;
         const qty = Number(it.quantity) || 0;
         if (qty > EPS) addSupply(String(rec.date || ''), qty,
-          it.unitCost == null ? null : Number(it.unitCost), String(rec.id), idx);
+          it.unitCost == null ? null : Number(it.unitCost), String(rec.id), idx, it.costZeroKnown === true);
       });
     });
     (next.openingStockDocs || []).forEach((doc: any) => {
@@ -107,7 +110,7 @@ export function replayFifoForProducts(
         const qty = Number(line.quantity) || 0;
         if (qty > EPS) addSupply(String(doc.date || ''), qty,
           line.costKnown === false || line.unitCost == null ? null : Number(line.unitCost),
-          String(doc.id), idx);
+          String(doc.id), idx, line.costZeroKnown === true);
       });
     });
     if (events.some(e => e.kind === 'bad')) {
@@ -128,6 +131,7 @@ export function replayFifoForProducts(
         slices.push({
           quantity: Math.round(take * 10000) / 10000,
           unitCost: entry.unitCost,
+          ...(entry.costZeroKnown ? { costZeroKnown: true } : {}),
           date: entry.date,
           receiptId: entry.originReceiptId,
           sourceLineIndex: entry.sourceLineIndex
@@ -186,6 +190,7 @@ export function replayFifoForProducts(
               unitPrice: qty > EPS ? sum.knownCostTotal / qty : 0,
               knownQty: sum.knownQty > EPS ? sum.knownQty : undefined,
               knownCostTotal: sum.knownCostTotal > EPS ? sum.knownCostTotal : undefined,
+              costZeroKnown: sum.unknownQty <= EPS && sum.knownQty > EPS && sum.knownCostTotal <= EPS ? true : undefined,
               costUnknownQty: sum.unknownQty > EPS ? sum.unknownQty : undefined
             };
           }
@@ -224,7 +229,8 @@ export function replayFifoForProducts(
               if (!(Number(sl.quantity) > EPS)) continue;
               pool.push({
                 qty: Number(sl.quantity),
-                unitCost: sl.unitCost != null && Number(sl.unitCost) > 0 ? Number(sl.unitCost) : null,
+                unitCost: sl.unitCost != null && (Number(sl.unitCost) > 0 || sl.costZeroKnown === true) ? Number(sl.unitCost) : null,
+                costZeroKnown: sl.costZeroKnown === true && Number(sl.unitCost) === 0 ? true : undefined,
                 date: String(sl.date || ret.date || ''),
                 originReceiptId: sl.receiptId,
                 sourceLineIndex: sl.sourceLineIndex,
@@ -288,7 +294,8 @@ export function replayFifoForProducts(
       productId,
       quantity: Math.round(e.qty * 10000) / 10000,
       unitCost: e.unitCost ?? 0,
-      costUnknown: e.unitCost ? undefined : true,
+      costUnknown: e.unitCost != null ? undefined : true,
+      ...(e.costZeroKnown ? { costZeroKnown: true } : {}),
       receiptId: e.layerReceiptId,
       originReceiptId: e.layerReceiptId.startsWith('ret-') ? e.originReceiptId : undefined,
       sourceLineIndex: e.sourceLineIndex,

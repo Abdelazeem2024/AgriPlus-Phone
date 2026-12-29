@@ -1,11 +1,11 @@
 import { Link } from 'react-router-dom';
 import { matchesSearch } from '../lib/searchNormalize';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Plus, Search, Pencil, Trash2, Phone, MapPin, FileText } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import type { Customer } from '../types';
 import { appAlert, appConfirm } from '../lib/dialogs';
-import { customerAmbiguousWarnings } from '../lib/statement';
+import { ambiguousWarningsByName, normalizeCustomerNameKey } from '../lib/statement';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { localDateString } from '../lib/utils';
 
@@ -20,6 +20,8 @@ export default function Customers() {
   const filtered = data.customers.filter(c =>
     matchesSearch(search, c.name, c.phone, c.region)
   );
+  // U-27: تحذيرات الاسم الملتبس مرة واحدة للقائمة لا لكل صف
+  const ambiguousByName = useMemo(() => ambiguousWarningsByName(data), [data]);
 
   useEffect(() => { setVisibleCount(50); }, [search]);
 
@@ -92,7 +94,7 @@ export default function Customers() {
               <tr key={c.id} className="border-t border-slate-100 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50">
                 <td className="p-4 font-medium">
                   {c.name}
-                  {customerAmbiguousWarnings(c, data) > 0 && (
+                  {(ambiguousByName.get(normalizeCustomerNameKey(c.name)) || 0) > 0 && (
                     <span data-testid="ambiguous-orphan-customer-badge" className="ms-2 inline-block rounded bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
                       فيه فاتورة باسمك معرّفها مش موجود ومش قادر أحدد أنها لمين
                     </span>

@@ -6,6 +6,7 @@
  */
 import type { CostSlice, InventoryLayer } from '../types';
 import { localDateString } from './utils';
+import { isKnownUnitCost } from './costs';
 
 export function sortLayersFifo<T extends { date: string }>(layers: T[]): T[] {
   const rank = (d: unknown) => (/^\d{4}-\d{2}-\d{2}/.test(String(d || '')) ? 0 : 1);
@@ -30,8 +31,8 @@ export function consumeLayers(
   // تسوية لتحت فقط: المجهولة أولًا حتى لا تتحول المعروفة لصفر. البيع/التعديل FIFO صارم.
   if (opts.preferUnknown) {
     productLayers = [
-      ...productLayers.filter(l => !(Number(l.unitCost) > 0)),
-      ...productLayers.filter(l => Number(l.unitCost) > 0)
+      ...productLayers.filter(l => !isKnownUnitCost(l.unitCost, (l as any).costZeroKnown, (l as any).costUnknown)),
+      ...productLayers.filter(l => isKnownUnitCost(l.unitCost, (l as any).costZeroKnown, (l as any).costUnknown))
     ];
   }
   let unknownQty = 0;
@@ -39,11 +40,12 @@ export function consumeLayers(
   for (const layer of productLayers) {
     if (remaining <= 0.00001) break;
     const take = Math.min(layer.quantity, remaining);
-    const known = Number(layer.unitCost) > 0 && !(layer as any).costUnknown;
+    const known = isKnownUnitCost(layer.unitCost, (layer as any).costZeroKnown, (layer as any).costUnknown);
     if (known) cost += take * layer.unitCost; else unknownQty += take;
     slices.push({
       quantity: Math.round(take * 10000) / 10000,
       unitCost: known ? Number(layer.unitCost) : null,
+      ...(known && Number(layer.unitCost) === 0 ? { costZeroKnown: true } : {}),
       date: String(layer.date || ''),
       receiptId: String((layer as any).originReceiptId || layer.receiptId || '') || undefined,
       layerId: layer.id,
@@ -81,7 +83,7 @@ export function summarizeSlices(slices: CostSlice[] | undefined): { knownQty: nu
   let knownQty = 0, knownCostTotal = 0, unknownQty = 0;
   for (const s of slices || []) {
     const q = Number(s.quantity) || 0;
-    if (s.unitCost != null && Number(s.unitCost) > 0) { knownQty += q; knownCostTotal += q * Number(s.unitCost); }
+    if (isKnownUnitCost(s.unitCost, (s as any).costZeroKnown, (s as any).costUnknown)) { knownQty += q; knownCostTotal += q * Number(s.unitCost); }
     else unknownQty += q;
   }
   return { knownQty, knownCostTotal: Math.round(knownCostTotal * 100) / 100, unknownQty };

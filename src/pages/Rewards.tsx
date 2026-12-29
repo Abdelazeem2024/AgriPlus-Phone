@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Gift, Copy, Check, MessageCircle, Users, UserPlus, Trophy, Sparkles } from 'lucide-react';
 import { useApp } from '../store/AppContext';
+import { copyText, COPY_FAILED_MESSAGE } from '../lib/clipboard';
+import { appAlert } from '../lib/dialogs';
 
 const CONTACT_PHONE = '01037235921';
 
@@ -121,18 +123,9 @@ export default function Rewards() {
 
   const handleCopy = async () => {
     if (!inviteCode) return;
-    try {
-      await navigator.clipboard.writeText(inviteCode);
-    } catch {
-      const el = document.createElement('textarea');
-      el.value = inviteCode;
-      el.style.position = 'fixed';
-      el.style.opacity = '0';
-      document.body.appendChild(el);
-      el.select();
-      try { document.execCommand('copy'); } catch { /* ignore */ }
-      document.body.removeChild(el);
-    }
+    // U-19: «تم النسخ» عند نجاح فعلي بس، والفشل رسالته صريحة
+    const res = await copyText(inviteCode);
+    if (!res.ok) { setCopied(false); appAlert(COPY_FAILED_MESSAGE); return; }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };

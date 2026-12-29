@@ -11,6 +11,7 @@ import { moneyOverLimit, qtyOverLimit, moneyLimitMessage, MAX_QUANTITY } from '.
 import SearchSelect from '../components/SearchSelect';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { activeProducts, activeCustomers } from '../lib/activeLists';
+import { useProfitGateLocked, PROFIT_MASKED_VALUE } from '../lib/profitGate';
 
 /**
  * مرتجعات العملاء:
@@ -19,10 +20,13 @@ import { activeProducts, activeCustomers } from '../lib/activeLists';
  * - خصم قيمة المرتجع من رصيد العميل (المبيعات - التحصيلات - المرتجعات)
  */
 export default function CustomerReturns() {
-  const { data, addReturn, cancelReturn } = useApp();
+  const { data, addReturn, cancelReturn, resolveCancelledReturnCash } = useApp();
+  // U-04 (فئة كل أسطح التكلفة): تكلفة المرتجع على بوابة الأرباح
+  const profitLocked = useProfitGateLocked(data.settings);
   const [search, setSearch] = useState('');
   // إلغاء المرتجع: بناخد السبب قبل التنفيذ، والصف بيفضل في السجل موسوم
-  const [cancelDraft, setCancelDraft] = useState<{ id: string; reason: string; cashReturned?: boolean } | null>(null);
+  const [cancelDraft, setCancelDraft] = useState<{ id: string; reason: string; cashReturned?: boolean; cashReturnedAmount?: number } | null>(null);
+  const [reviewDraft, setReviewDraft] = useState<{ id: string; returnedAmount: number } | null>(null);
   const [showForm, setShowForm] = useState(false);
   // مفتاح واحد للنموذج: دوسة مزدوجة على الحفظ ما تعملش مرتجعين (E24)
   const requestIdRef = useRef<string>(crypto.randomUUID());
@@ -333,7 +337,7 @@ export default function CustomerReturns() {
                   {/* R20b: تكلفة المرتجع بتتحسب ومحدش كان بيعرضها — مكانها مرتجع العميل */}
                   {(r as any).totalCost != null && (
                     <span className="block text-xs font-normal text-slate-500">
-                      تكلفة المرتجع المعروفة: {formatCurrency(Number((r as any).totalCost))}
+                      تكلفة المرتجع المعروفة: {profitLocked ? PROFIT_MASKED_VALUE : formatCurrency(Number((r as any).totalCost))}
                       {(r.items || []).some((it: any) => Number(it.costShortfallQty) > 0) &&
                         ` + غير معروف (${(r.items || []).reduce((sum: number, it: any) => sum + (Number(it.costShortfallQty) || 0), 0)} وحدة)`}
                     </span>
@@ -344,6 +348,11 @@ export default function CustomerReturns() {
                   {Number((r as any).cashRefundOutstanding || 0) > 0 && (
                     <span className="block text-xs font-medium text-danger">كاش ملغي غير مردود مستحق: {formatCurrency(Number((r as any).cashRefundOutstanding))}</span>
                   )}
+                  {(r as any).cashRefundReviewNeeded === true && (
+                    <span className="block text-xs font-medium text-amber-700 dark:text-amber-300">
+                      كاش مرتجع ملغي قديم ({formatCurrency(Number(r.refundAmount || 0))}) يحتاج مراجعة: العميل رجّع كام منه؟
+                    </span>
+                  )}
                 </td>
                 <td className="p-4 text-slate-500">
                   {r.notes || '—'}
@@ -353,10 +362,31 @@ export default function CustomerReturns() {
                 </td>
                 <td className="p-4">
                   {r.cancelledAt ? (
-                    <span className="flex items-center gap-2">
-                      {/* قرار المالك (١٣ ديسمبر): المرتجع مايتحذفش — الملغي بيفضل في السجل
-                          ومش محسوب في أي رصيد. مفيش زرار حذف (اتشال ١٦ ديسمبر). */}
+                    <span className="flex flex-col gap-1">
                       <span className="text-xs text-slate-400">ملغي — مابيتحسبش</span>
+                      {(r as any).cashRefundReviewNeeded === true && (
+                        reviewDraft?.id === r.id ? (
+                          <span className="flex flex-col gap-1">
+                            <NumberInput min={0} step={0.01} value={reviewDraft.returnedAmount}
+                              onChange={v => setReviewDraft({ id: r.id, returnedAmount: v })}
+                              placeholder="اللي رجّعه العميل فعلًا"
+                              className="w-40 px-2 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
+                            <span className="flex gap-1">
+                              <button type="button" className="px-2 py-1 text-xs rounded-lg bg-secondary text-white"
+                                onClick={() => { if (resolveCancelledReturnCash(r.id, reviewDraft.returnedAmount) === true) setReviewDraft(null); }}>
+                                حفظ الحسم
+                              </button>
+                              <button type="button" className="px-2 py-1 text-xs rounded-lg bg-slate-200 dark:bg-slate-700"
+                                onClick={() => setReviewDraft(null)}>رجوع</button>
+                            </span>
+                          </span>
+                        ) : (
+                          <button type="button" className="px-2 py-1 text-xs rounded-lg bg-amber-100 text-amber-800 font-medium"
+                            onClick={() => setReviewDraft({ id: r.id, returnedAmount: 0 })}>
+                            مراجعة الكاش الملغي
+                          </button>
+                        )
+                      )}
                     </span>
                   ) : cancelDraft?.id === r.id ? (
                     <div className="flex flex-col gap-1">
@@ -371,22 +401,27 @@ export default function CustomerReturns() {
                         <div className="text-[11px] rounded-lg bg-amber-50 dark:bg-amber-900/30 p-2 space-y-1">
                           <div className="font-medium">اتدفع في المرتجع ده {Number(r.refundAmount).toLocaleString('ar-EG')} كاش — العميل رجّع المبلغ؟</div>
                           <div className="flex gap-1">
-                            <button type="button" onClick={() => setCancelDraft({ ...cancelDraft, cashReturned: true })}
-                              className={`px-2 py-1 rounded-lg ${cancelDraft.cashReturned === true ? 'bg-secondary text-white' : 'bg-white dark:bg-slate-700'}`}>أيوه، رجّع الكاش</button>
-                            <button type="button" onClick={() => setCancelDraft({ ...cancelDraft, cashReturned: false })}
+                            <button type="button" onClick={() => setCancelDraft({ ...cancelDraft, cashReturned: true, cashReturnedAmount: Number(r.refundAmount) })}
+                              className={`px-2 py-1 rounded-lg ${cancelDraft.cashReturned === true ? 'bg-secondary text-white' : 'bg-white dark:bg-slate-700'}`}>أيوه، رجّع الكاش كله</button>
+                            <button type="button" onClick={() => setCancelDraft({ ...cancelDraft, cashReturned: false, cashReturnedAmount: 0 })}
                               className={`px-2 py-1 rounded-lg ${cancelDraft.cashReturned === false ? 'bg-danger text-white' : 'bg-white dark:bg-slate-700'}`}>لأ، ما رجّعوش (يفضل مديونية)</button>
                           </div>
+                          <label className="block">أو رجّع جزءًا — المبلغ المردود فعلًا:
+                            <NumberInput min={0} step={0.01} value={cancelDraft.cashReturnedAmount ?? 0}
+                              onChange={v => setCancelDraft({ ...cancelDraft, cashReturnedAmount: v, cashReturned: v > 0 })}
+                              className="mt-1 w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
+                          </label>
                         </div>
                       ) : null}
                       <div className="flex gap-1">
                         <button
                           onClick={() => {
                             if (!cancelDraft.reason.trim()) { appAlert('اكتب سبب الإلغاء'); return; }
-                            if (Number(r.refundAmount || 0) > 0 && cancelDraft.cashReturned === undefined) {
-                              appAlert('حدّد الأول: العميل رجّع المبلغ الكاش؟');
+                            if (Number(r.refundAmount || 0) > 0 && cancelDraft.cashReturnedAmount === undefined) {
+                              appAlert('حدّد الأول: العميل رجّع كام من المبلغ الكاش؟');
                               return;
                             }
-                            const ok = cancelReturn(r.id, cancelDraft.reason, { cashReturned: cancelDraft.cashReturned });
+                            const ok = cancelReturn(r.id, cancelDraft.reason, { cashReturnedAmount: cancelDraft.cashReturnedAmount });
                             if (ok === true) setCancelDraft(null);
                           }}
                           className="px-2 py-1 text-xs rounded-lg bg-danger text-white">تأكيد الإلغاء</button>
@@ -535,7 +570,7 @@ export default function CustomerReturns() {
                   </li>
                   <li className="flex justify-between text-xs text-slate-500">
                     <span>تكلفة المرتجع المعروفة</span>
-                    <span>{formatCurrency(priced.totalCost)}
+                    <span>{profitLocked ? PROFIT_MASKED_VALUE : formatCurrency(priced.totalCost)}
                       {displayItems.some((i: any) => Number(i.costShortfallQty) > 0) &&
                         ` + غير معروف (${displayItems.reduce((sum: number, i: any) => sum + (Number(i.costShortfallQty) || 0), 0)} وحدة)`}
                     </span>

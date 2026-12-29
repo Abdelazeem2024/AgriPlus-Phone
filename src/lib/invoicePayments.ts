@@ -18,6 +18,87 @@ export function linkedInvoiceCollections(invoiceId: string, collections: Collect
   return (collections || []).filter(c => c && (c as any).invoiceId === invoiceId);
 }
 
+/**
+ * U-12: فهرس تحصيلات/مرتجعات لكل فاتورة يُبنى مرة واحدة O(C+R).
+ * كان حساب المتبقي لكل فاتورة يمسح كل التحصيلات والمرتجعات، ففتح/حفظ/
+ * تصدير 10k فاتورة تربيعي (6.5ث مقاسة). الفهرس يحفظ نفس الدلالات حرفيًا:
+ * المدفوع القديم (legacy) ومرآة «مسدد الآن» الموثقة والدفعة الزيادة
+ * والمرتجع الملغي خارج الحساب.
+ */
+export interface InvoicePaymentEntry {
+  linkedSum: number;
+  linkedCount: number;
+  hasLegacyPaidRow: boolean;
+  allDocumentedMirror: boolean;
+  returnedActive: number;
+}
+export interface InvoicePaymentIndex {
+  byInvoice: Map<string, InvoicePaymentEntry>;
+  legacyPaid(invoice: Invoice | null | undefined): number;
+  paidTotal(invoice: Invoice | null | undefined): number;
+  returned(invoice: Invoice | null | undefined): number;
+  remaining(invoice: Invoice | null | undefined): number;
+  overpaid(invoice: Invoice | null | undefined): number;
+}
+
+const isDocumentedMirrorRow = (c: any): boolean =>
+  String(c?.source || '') === 'paidNow'
+  || /مسدد الآن|مع فاتورة|مع الفاتورة/.test(String(c?.notes || ''));
+
+export function buildInvoicePaymentIndex(
+  collections: Collection[] | undefined,
+  returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[]
+): InvoicePaymentIndex {
+  const byInvoice = new Map<string, InvoicePaymentEntry>();
+  const entry = (id: string): InvoicePaymentEntry => {
+    let e = byInvoice.get(id);
+    if (!e) {
+      e = { linkedSum: 0, linkedCount: 0, hasLegacyPaidRow: false, allDocumentedMirror: true, returnedActive: 0 };
+      byInvoice.set(id, e);
+    }
+    return e;
+  };
+  for (const c of collections || []) {
+    if (!c || !(c as any).invoiceId) continue;
+    const e = entry(String((c as any).invoiceId));
+    e.linkedSum += Number((c as any).amount) || 0;
+    e.linkedCount += 1;
+    if (String((c as any).id).startsWith('legacy-paid-')) e.hasLegacyPaidRow = true;
+    if (!isDocumentedMirrorRow(c)) e.allDocumentedMirror = false;
+  }
+  for (const r of returns || []) {
+    if (!r || r.cancelledAt || !r.invoiceId) continue;
+    entry(String(r.invoiceId)).returnedActive += Number(r.total) || 0;
+  }
+  const legacyPaid = (invoice: Invoice | null | undefined): number => {
+    if (!invoice) return 0;
+    const fieldPaid = Number((invoice as any).paid) || 0;
+    if (fieldPaid <= 0.005) return 0;
+    const e = byInvoice.get(String(invoice.id));
+    if (e?.hasLegacyPaidRow) return 0;
+    const linkedSum = e?.linkedSum || 0;
+    if (Math.abs(fieldPaid - linkedSum) > 0.005) return fieldPaid;
+    const documentedMirror = !!e && e.linkedCount > 0 && e.allDocumentedMirror;
+    return documentedMirror ? 0 : fieldPaid;
+  };
+  const paidTotal = (invoice: Invoice | null | undefined): number => {
+    if (!invoice) return 0;
+    return (byInvoice.get(String(invoice.id))?.linkedSum || 0) + legacyPaid(invoice);
+  };
+  const returned = (invoice: Invoice | null | undefined): number =>
+    invoice ? (byInvoice.get(String(invoice.id))?.returnedActive || 0) : 0;
+  return {
+    byInvoice, legacyPaid, paidTotal, returned,
+    remaining: (invoice) => invoice
+      ? Math.max(0, (Number(invoice.total) || 0) - paidTotal(invoice) - returned(invoice)) : 0,
+    overpaid: (invoice) => {
+      if (!invoice) return 0;
+      const over = paidTotal(invoice) + returned(invoice) - (Number(invoice.total) || 0);
+      return Math.round((over > 0 ? over : 0) * 100) / 100;
+    }
+  };
+}
+
 /** المسدَّد الحقيقي: مجموع التحصيلات المرتبطة، أو الحقل القديم لو مفيش تحصيلات */
 /**
  * المدفوع القديم المكتوب في حقل `paid` (مش ممثَّل في التحصيلات).
@@ -26,38 +107,11 @@ export function linkedInvoiceCollections(invoiceId: string, collections: Collect
  * الاستثناء الوحيد: صفوف «مسدد الآن» القديمة اللي كانت بتكتب الحقل مرآة لها.
  */
 export function legacyPaidOnInvoice(invoice: Invoice | null | undefined, collections: Collection[] | undefined): number {
-  if (!invoice) return 0;
-  const fieldPaid = Number((invoice as any).paid) || 0;
-  if (fieldPaid <= 0.005) return 0;
-  const linked = linkedInvoiceCollections(invoice.id, collections);
-  // لو الترحيل اتعمل قبل كده (فيه صف legacy-paid) الحقل بقى أثر — مايتعدّش تاني
-  if (linked.some(c => String((c as any).id).startsWith('legacy-paid-'))) return 0;
-  // الحقل **مرآة** لمجموع التحصيلات وقت الكتابة. لو مطابق ⇒ مش فلوس زيادة.
-  // لو مختلف ⇒ ده مبلغ قديم مستقل (حقل أكبر: دفعة قديمة · أصغر: دفعة مش ممثَّلة)
-  // ⇒ بيتحسب **بالمبلغ كله** مرة واحدة.
-  const linkedSum = linked.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
-  if (Math.abs(fieldPaid - linkedSum) > 0.005) return fieldPaid;
-  // U-053 (غموض قديم): التساوي وحده مش دليل مرآة — paid قديم ٣٠٠ + تحصيل
-  // حقيقي ٣٠٠ كان بيُعدّ مرآة فيضيع ٣٠٠. المرآة الموثقة بس هي صفوف
-  // «مسدد الآن» (source/ملاحظة صريحة) اللي الحقل كان بينعكس منها؛
-  // غير كده الحقل مبلغ مستقل وبيترحّل لصف legacy-paid مرة واحدة.
-  const documentedMirror = linked.length > 0 && linked.every(c =>
-    String((c as any).source || '') === 'paidNow'
-    || /مسدد الآن|مع فاتورة|مع الفاتورة/.test(String((c as any).notes || '')));
-  return documentedMirror ? 0 : fieldPaid;
+  return buildInvoicePaymentIndex(collections).legacyPaid(invoice);
 }
 
 export function invoicePaidTotal(invoice: Invoice | null | undefined, collections: Collection[] | undefined): number {
-  if (!invoice) return 0;
-  const linked = linkedInvoiceCollections(invoice.id, collections);
-  const linkedSum = linked.reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
-  // E195: المدفوع القديم (حقل `paid`) حقيقة حصلت، وبتتجمّع مع التحصيلات —
-  // إلا الجزء اللي اترحّل لصف تحصيل (منعاً للعد المزدوج).
-  // R10: مصدر واحد — التحصيلات + أي حقل قديم **مش مرآة** (بالمبلغ كله).
-  // القاعدة القديمة (الحقل أصغر من التحصيلات ⇒ يتجمّع كله، أكبر ⇒ الفرق) كانت
-  // بتعدّ مرتين: «مسدد الآن» 300 + تحصيل 200 ⇒ 800 بدل 500، وحقل 300 + تحصيل 200
-  // ⇒ 300 بدل 500. القاعدة الحالية مالهاش اتجاهين: الحقل إما مرآة (صفر) أو فلوس.
-  return linkedSum + legacyPaidOnInvoice(invoice, collections);
+  return buildInvoicePaymentIndex(collections).paidTotal(invoice);
 }
 
 /**
@@ -70,21 +124,21 @@ export function migrateLegacyPaidField<T extends { invoices?: any[]; collections
   const invoices = (input.invoices || []) as any[];
   if (!invoices.length) return input;
   const collections = [...((input.collections || []) as any[])];
+  // U-12: فهرس واحد بدل مسح التحصيلات لكل فاتورة
+  const payIndex = buildInvoicePaymentIndex(collections as any);
   let migrated = 0;
   let cleared = 0;
   const nextInvoices = invoices.map(inv => {
     const fieldPaid = Number(inv?.paid) || 0;
     if (fieldPaid <= 0.005) return inv;
-    const linkedSum = collections
-      .filter(c => c && c.invoiceId === inv.id)
-      .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+    const linkedSum = payIndex.byInvoice.get(String(inv.id))?.linkedSum || 0;
     // R10: الحقل `paid` بقى **مش** مصدر وقت القراءة، فأي قيمة فيه فلوس حقيقية
     // لازم تتحوّل صف تحصيل **بالمبلغ كله** — مش بالفرق. الاتجاهين كانوا بيضيّعوا:
     // حقل 300 + تحصيل 200 كان بيدي 300 (200 ضاعت) · حقل 50 + تحصيل 200 كان يدي 250
     // بس بالقاعدة القديمة اللي كانت بتسقط الحالة.
     // الاستثناء الوحيد: صفوف «مسدد الآن» القديمة اللي كانت بتكتب الحقل كمرآة
     // لها (paid = مجموع صفوف paidNow) ⇒ دي بتتفضّى من غير صف جديد، منعاً للعد المزدوج.
-    const gap = Math.round(legacyPaidOnInvoice(inv, collections) * 100) / 100;
+    const gap = Math.round(payIndex.legacyPaid(inv) * 100) / 100;
     if (gap > 0.005) {
       collections.push({
         id: 'legacy-paid-' + inv.id,
@@ -98,6 +152,9 @@ export function migrateLegacyPaidField<T extends { invoices?: any[]; collections
         createdAt: new Date().toISOString()
       });
       migrated += 1;
+      const e = payIndex.byInvoice.get(String(inv.id));
+      if (e) { e.linkedSum += gap; e.linkedCount += 1; e.hasLegacyPaidRow = true; e.allDocumentedMirror = false; }
+      else payIndex.byInvoice.set(String(inv.id), { linkedSum: gap, linkedCount: 1, hasLegacyPaidRow: true, allDocumentedMirror: false, returnedActive: 0 });
     }
     cleared += 1;
     const paid = linkedSum + Math.max(0, gap);
@@ -126,13 +183,7 @@ export function invoiceOverpaid(
   collections: Collection[] | undefined,
   returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[]
 ): number {
-  if (!invoice) return 0;
-  const total = Number(invoice.total) || 0;
-  const returned = (returns || [])
-    .filter(r => !r?.cancelledAt && String(r?.invoiceId || '') === String(invoice.id))
-    .reduce((s, r) => s + (Number(r?.total) || 0), 0);
-  const over = invoicePaidTotal(invoice, collections) + returned - total;
-  return Math.round((over > 0 ? over : 0) * 100) / 100;
+  return buildInvoicePaymentIndex(collections, returns).overpaid(invoice);
 }
 
 export function invoiceRemaining(
@@ -140,10 +191,19 @@ export function invoiceRemaining(
   collections: Collection[] | undefined,
   returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[]
 ): number {
-  if (!invoice) return 0;
-  const total = Number(invoice.total) || 0;
-  const returned = (returns || [])
-    .filter(r => !r?.cancelledAt && String(r?.invoiceId || '') === String(invoice.id))
-    .reduce((s, r) => s + (Number(r?.total) || 0), 0);
-  return Math.max(0, total - invoicePaidTotal(invoice, collections) - returned);
+  return buildInvoicePaymentIndex(collections, returns).remaining(invoice);
+}
+
+/** توافق Band B: نفس فهرس U-12 الواحد، بلا تعريف مكرر. */
+export function legacyPaidFromIndex(invoice: any, index: InvoicePaymentIndex): number {
+  return index.legacyPaid(invoice);
+}
+export function invoicePaidFromIndex(invoice: any, index: InvoicePaymentIndex): number {
+  return index.paidTotal(invoice);
+}
+export function invoiceRemainingFromIndex(invoice: any, index: InvoicePaymentIndex): number {
+  return index.remaining(invoice);
+}
+export function invoiceOverpaidFromIndex(invoice: any, index: InvoicePaymentIndex): number {
+  return index.overpaid(invoice);
 }

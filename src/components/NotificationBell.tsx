@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Bell, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -40,6 +40,8 @@ export default function NotificationBell() {
   const [manifest, setManifest] = useState(() => lastKnownManifest());
   const [seenUpdate, setSeenUpdate] = useState(bellSeenVersionCode);
   const [selected, setSelected] = useState<Announcement | null>(null);
+  // U-18: صورة كاملة باللمس
+  const [fullImage, setFullImage] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const updateAvailable = !!manifest && manifest.versionCode > currentVersionCode() && !wasDismissed(manifest.versionCode);
   const updateUnread = updateAvailable && !!manifest && manifest.versionCode > seenUpdate && !wasSnoozed(manifest.versionCode);
@@ -135,10 +137,13 @@ export default function NotificationBell() {
 
   useEffect(() => {
     if (!selected) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setSelected(null); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (fullImage) setFullImage(null); else setSelected(null);
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [selected]);
+  }, [selected, fullImage]);
 
   const toggle = () => {
     const next = !open;
@@ -190,8 +195,10 @@ export default function NotificationBell() {
                 onClick={() => openAnnouncement(item)}
                 className="block w-full text-right px-4 py-3 border-b border-slate-100 dark:border-slate-700 last:border-b-0 hover:bg-slate-50 dark:hover:bg-slate-800">
                 {item.imageUrl && (
-                  <img src={item.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
-                    className="w-full rounded-xl mb-2 object-cover max-h-40" />
+                  <img src={item.imageUrl} alt={item.title} loading="lazy" referrerPolicy="no-referrer"
+                    data-testid="announcement-list-image"
+                    onClick={e => { e.stopPropagation(); setFullImage(item.imageUrl!); setOpen(false); }}
+                    className="w-full rounded-xl mb-2 object-cover max-h-40 cursor-zoom-in" />
                 )}
                 <span className="block text-sm font-bold">{item.title}</span>
                 {item.body && <span className="block text-xs text-slate-600 dark:text-slate-300 mt-1 whitespace-pre-wrap line-clamp-3">{item.body}</span>}
@@ -227,6 +234,15 @@ export default function NotificationBell() {
           onClick={() => setSelected(null)}>
           <article className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl bg-surface text-slate-900 dark:text-slate-100 shadow-2xl border border-slate-200 dark:border-slate-700"
             onClick={e => e.stopPropagation()}>
+            {selected.imageUrl && (
+              <button type="button" data-testid="announcement-detail-image"
+                aria-label="فتح الصورة كاملة"
+                onClick={() => setFullImage(selected.imageUrl!)}
+                className="block w-full cursor-zoom-in">
+                <img src={selected.imageUrl} alt={selected.title} referrerPolicy="no-referrer"
+                  className="w-full max-h-[45vh] object-contain bg-slate-100 dark:bg-slate-800 rounded-t-3xl" />
+              </button>
+            )}
             <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-3">
               <div className="min-w-0">
                 <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">إعلان</p>
@@ -238,16 +254,24 @@ export default function NotificationBell() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            {selected.imageUrl && (
-              <img src={selected.imageUrl} alt={selected.title} referrerPolicy="no-referrer"
-                className="w-full max-h-[45vh] object-contain bg-slate-100 dark:bg-slate-800" />
-            )}
             {selected.body && <p className="px-5 py-5 text-base leading-8 whitespace-pre-wrap">{selected.body}</p>}
             <div className="px-5 pb-5">
               <button type="button" onClick={() => setSelected(null)}
                 className="w-full py-3 rounded-2xl bg-emerald-700 text-white font-bold">إغلاق</button>
             </div>
           </article>
+        </div>
+      )}
+      {fullImage && (
+        <div data-testid="announcement-full-image" role="dialog" aria-modal="true" aria-label="صورة الإعلان كاملة"
+          className="fixed inset-0 z-[100] bg-black/95 flex items-center justify-center p-2"
+          onClick={() => setFullImage(null)}>
+          <img src={fullImage} alt="" referrerPolicy="no-referrer"
+            className="max-w-full max-h-full object-contain" />
+          <button type="button" aria-label="إغلاق الصورة" onClick={() => setFullImage(null)}
+            className="absolute top-4 left-4 p-3 rounded-full bg-white/15 text-white">
+            <X className="w-6 h-6" />
+          </button>
         </div>
       )}
     </div>

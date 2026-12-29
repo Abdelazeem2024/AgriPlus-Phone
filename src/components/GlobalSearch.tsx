@@ -6,6 +6,7 @@ import { useApp } from '../store/AppContext';
 import { matchIntent } from '../lib/aiEngine';
 import { matchesSearch } from '../lib/searchNormalize';
 import { formatQuantity } from '../lib/utils';
+import { globalSearchTarget } from '../lib/globalSearchTarget';
 
 /**
  * شريط بحث حي حقيقي (كان سابقاً مجرد صندوق نصي بلا أي وظيفة) — يبحث فوراً
@@ -115,14 +116,9 @@ export default function GlobalSearch() {
     setQuery('');
     if (item.kind === 'ai') {
       navigate('/ai-assistant', { state: { autoQuery: item.query } });
-    } else if (item.kind === 'customer') {
-      navigate(`/customers`);
-    } else if (item.kind === 'product') {
-      navigate(`/products`);
-    } else if (item.kind === 'representative') {
-      navigate(`/representatives`);
-    } else if (item.kind === 'invoice') {
-      navigate(`/invoices`);
+    } else {
+      // U-17: السجل نفسه — كشف عميل/مندوب، أو قائمة مركّزة مظللة
+      navigate(globalSearchTarget(item.kind, item.id));
     }
   };
 

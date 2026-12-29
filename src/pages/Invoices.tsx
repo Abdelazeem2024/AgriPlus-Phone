@@ -1,23 +1,59 @@
-import { useState, useEffect } from 'react';
-import { matchesSearch } from '../lib/searchNormalize';
-import { Plus, Search, Trash2, FileText, Pencil } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import { prepareSearchFields, matchesPreparedSearch } from '../lib/searchNormalize';
+import { Plus, Search, Trash2, FileText, Pencil, Printer } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate } from '../lib/utils';
 import { Link } from 'react-router-dom';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { isAmbiguousOrphan } from '../lib/statement';
-import { invoiceRemaining, invoiceOverpaid } from '../lib/invoicePayments';
+import { buildInvoicePaymentIndex } from '../lib/invoicePayments';
+import { useFocusRecord, FOCUS_ROW_CLASS } from '../lib/useFocusRecord';
+import { buildSaleInvoiceDocument } from '../lib/invoiceDocument';
+import { isCapacitorNative } from '../db/capacitorDb';
 
 export default function Invoices() {
   const { data, deleteInvoice } = useApp();
   const [search, setSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(50);
 
-  const filtered = data.invoices.filter(i =>
-    matchesSearch(search, i.number, i.customerName)
-  ).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // U-28: فرز ونص بحث مجهّز وفهرس متبقي مرة لكل تغيّر بيانات — لا كل رسم
+  const prepared = useMemo(() => [...data.invoices]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(inv => ({ inv, searchFields: prepareSearchFields(inv.number, inv.customerName) })),
+  [data.invoices]);
+  const filtered = useMemo(() => prepared
+    .filter(x => matchesPreparedSearch(search, x.searchFields))
+    .map(x => x.inv), [prepared, search]);
+  const payIndex = useMemo(
+    () => buildInvoicePaymentIndex(data.collections, data.returns as any),
+    [data.collections, data.returns]);
 
   useEffect(() => { setVisibleCount(50); }, [search]);
+  const focusId = useFocusRecord(filtered.map(i => i.id), setVisibleCount);
+  const [printingId, setPrintingId] = useState('');
+
+  // U-41: طباعة/مشاركة فاتورة بيع — بلا تكلفة ولا ربح
+  const printInvoice = async (inv: any) => {
+    if (printingId) return;
+    setPrintingId(inv.id);
+    try {
+      const doc = buildSaleInvoiceDocument(inv, {
+        formatMoney: formatCurrency,
+        formatDate,
+        remaining: payIndex.remaining(inv as any)
+      });
+      const { exportArabicTablePdf } = await import('../lib/pdf');
+      await exportArabicTablePdf({
+        title: doc.title, subtitle: doc.subtitle,
+        headers: doc.headers, rows: doc.rows, fileName: doc.fileName,
+        companyName: data.settings?.name,
+        companyPhone: data.settings?.phone,
+        companyLogo: data.settings?.logo
+      });
+    } catch (e: any) {
+      appAlert('تعذّر طباعة الفاتورة: ' + (e?.message || 'خطأ غير معروف'));
+    } finally { setPrintingId(''); }
+  };
 
   return (
     <div className="space-y-6">
@@ -53,7 +89,7 @@ export default function Invoices() {
             {filtered.length === 0 ? (
               <tr><td colSpan={5} className="p-8 text-center text-slate-400">لا توجد فواتير</td></tr>
             ) : filtered.slice(0, visibleCount).map(inv => (
-              <tr key={inv.id} className="border-t border-slate-100 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+              <tr key={inv.id} data-focus-id={inv.id} data-testid={`invoice-row-${inv.id}`} className={`border-t border-slate-100 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50 ${inv.id === focusId ? FOCUS_ROW_CLASS : ''}`}>
                 <td className="p-4 font-medium flex items-center gap-2"><FileText className="w-4 h-4 text-secondary" />{inv.number}</td>
                 <td className="p-4">
                   {inv.customerName}
@@ -66,9 +102,9 @@ export default function Invoices() {
                 <td className="p-4">{formatDate(inv.date)}</td>
                 <td className="p-4 font-bold text-secondary">
                   {formatCurrency(inv.total)}
-                  <span className="block text-[11px] font-normal text-slate-500">متبقي {formatCurrency(invoiceRemaining(inv as any, data.collections, data.returns as any))}</span>
+                  <span className="block text-[11px] font-normal text-slate-500">متبقي {formatCurrency(payIndex.remaining(inv as any))}</span>
                   {(() => {
-                    const gap = invoiceOverpaid(inv as any, data.collections, data.returns as any);
+                    const gap = payIndex.overpaid(inv as any);
                     return gap > 0.005 ? (
                       <span className="block text-[11px] font-bold text-amber-600">دفعة زيادة {formatCurrency(gap)} — رصيد دائن للعميل</span>
                     ) : null;
@@ -76,6 +112,12 @@ export default function Invoices() {
                 </td>
                 <td className="p-4">
                   <div className="flex gap-2">
+                    <button onClick={() => printInvoice(inv)} disabled={!!printingId}
+                      data-testid={`invoice-print-${inv.id}`}
+                      className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 disabled:opacity-50"
+                      title={isCapacitorNative() ? 'مشاركة الفاتورة' : 'طباعة الفاتورة'}>
+                      <Printer className="w-4 h-4 text-slate-500" />
+                    </button>
                     <Link to={`/invoices/${inv.id}/edit`} className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100" title="تعديل">
                       <Pencil className="w-4 h-4 text-slate-500" />
                     </Link>

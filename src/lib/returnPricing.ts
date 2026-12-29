@@ -6,6 +6,7 @@
  */
 import type { Invoice, InvoiceItem, Product } from '../types';
 import { sliceCostSlices, summarizeSlices } from './layerCost';
+import { isKnownUnitCost } from './costs';
 
 const round2 = (x: number) => Math.round((x + Number.EPSILON) * 100) / 100;
 
@@ -55,7 +56,13 @@ export function invoiceLineNetsByIndex(invoice: Invoice | null | undefined): Map
   const out = new Map<number, { net: number; qty: number; productId: string; unitPrice: number }>();
   const items = invoice?.items || [];
   if (!items.length) return out;
-  const values = items.map(ii => (Number(ii.unitPrice) || 0) * (Number(ii.quantity) || 0));
+  // U-09: إجمالي السطر المخزَّن حاكم — سعر وحدة مقرّب (33.33×3=99.99)
+  // كان بيضيّع قرشًا من صافي سطر إجماليه 100.
+  const values = items.map(ii => {
+    const stored = Number(ii.total);
+    return Number.isFinite(stored) && stored > 0
+      ? stored : (Number(ii.unitPrice) || 0) * (Number(ii.quantity) || 0);
+  });
   const subtotal = values.reduce((a, b) => a + b, 0);
   const netTotal = effectiveNetTotal(subtotal, invoice);
   const nets = allocateLargestRemainder(values, netTotal);
@@ -166,6 +173,10 @@ export function returnedByLine(
 export interface LastCustomerSalePrice {
   /** صافي سعر الوحدة بعد خصم الفاتورة — نفس أساس سقف unlinkedReturnCaps */
   unitPrice: number;
+  /** U-09: صافي سطر البيع وكمية السطر — الإجمالي الحاكم للكسري */
+  lineNet: number;
+  lineQty: number;
+  exactUnitPrice: number;
   invoiceId: string;
   invoiceNumber: string;
   date: string;
@@ -204,7 +215,8 @@ export function lastCustomerSalePrice(
       const stamp = `${String((invoice as any).date || '')}|${String((invoice as any).createdAt || '')}|${String(invoice.id || '')}|${String(idx).padStart(6, '0')}`;
       if (!best || stamp > best.stamp) {
         best = {
-          unitPrice, invoiceId: String(invoice.id || ''),
+          unitPrice, lineNet: net.net, lineQty: net.qty, exactUnitPrice: net.net / net.qty,
+          invoiceId: String(invoice.id || ''),
           invoiceNumber: String((invoice as any).number || ''),
           date: String((invoice as any).date || '').slice(0, 10),
           lineIndex: idx, stamp
@@ -215,7 +227,8 @@ export function lastCustomerSalePrice(
   if (!best) return null;
   const found: LastCustomerSalePrice & { stamp: string } = best;
   return {
-    unitPrice: found.unitPrice, invoiceId: found.invoiceId,
+    unitPrice: found.unitPrice, lineNet: found.lineNet, lineQty: found.lineQty,
+    exactUnitPrice: found.exactUnitPrice, invoiceId: found.invoiceId,
     invoiceNumber: found.invoiceNumber, date: found.date, lineIndex: found.lineIndex
   };
 }
@@ -234,22 +247,27 @@ function saleLineSlices(line: any, invoiceDate: string): any[] {
   if (Array.isArray(line?.costSlices) && line.costSlices.length) {
     // M-007: المجهول أولًا — نفس ترتيب المرتجع المرتبط
     return [...line.costSlices].sort((a: any, b: any) =>
-      ((a.unitCost != null && Number(a.unitCost) > 0) ? 1 : 0) - ((b.unitCost != null && Number(b.unitCost) > 0) ? 1 : 0));
+      (isKnownUnitCost(a.unitCost, a.costZeroKnown, a.costUnknown) ? 1 : 0) - (isKnownUnitCost(b.unitCost, b.costZeroKnown, b.costUnknown) ? 1 : 0));
   }
   const lineQty = Number(line?.quantity) || 0;
   if (!(lineQty > 0)) return [];
   const shortfall = Math.min(lineQty, Math.max(0, Number(line.costShortfallQty) || 0));
   let knownQty = Math.min(lineQty, Math.max(0, Number(line.knownQty) || 0));
   let knownTotal = Math.max(0, Number(line.knownCostTotal) || 0);
-  if (!(knownQty > 0 && knownTotal > 0) && Number(line.costAtSale) > 0 && shortfall < lineQty) {
+  if (!(knownQty > 0 && (knownTotal > 0 || line.costZeroKnown === true)) && Number(line.costAtSale) > 0 && shortfall < lineQty) {
     knownQty = lineQty - shortfall;
     knownTotal = knownQty * Number(line.costAtSale);
+  }
+  if (!(knownQty > 0) && line.costZeroKnown === true && Number(line.costAtSale) === 0 && shortfall < lineQty) {
+    knownQty = lineQty - shortfall;
+    knownTotal = 0;
   }
   const unknownQty = Math.max(0, lineQty - knownQty);
   const slices: any[] = [];
   if (unknownQty > 0.00001) slices.push({ quantity: unknownQty, unitCost: null, date: invoiceDate });
-  if (knownQty > 0.00001 && knownTotal > 0) {
-    slices.push({ quantity: knownQty, unitCost: knownTotal / knownQty, date: invoiceDate });
+  if (knownQty > 0.00001 && (knownTotal > 0 || line.costZeroKnown === true)) {
+    slices.push({ quantity: knownQty, unitCost: knownTotal / knownQty, date: invoiceDate,
+      ...(knownTotal === 0 ? { costZeroKnown: true } : {}) });
   } else if (knownQty > 0.00001) {
     slices.push({ quantity: knownQty, unitCost: null, date: invoiceDate });
   }
@@ -369,6 +387,106 @@ export function allocateUnlinkedReturnCosts(
     allocate(String(item.productId || ''), Number(item.unitPrice) || 0, Number(item.quantity) || 0));
 }
 
+
+/**
+ * U-09: قيمة مرتجع غير مرتبط من دفعات بيع العميل نفسها — **الإجمالي حاكم**.
+ * سطر صافيّه 100 على 3 وحدات: سعر الوحدة المقرّب 33.33×3=99.99 يخسر قرشًا.
+ * هنا كل قطعة بقيمتها التناسبية بالقرش، والقطعة اللي بتقفل دفعة البيع
+ * تاخد باقيها بالظبط (33.33+33.33+33.34=100)، وسعر الوحدة المعروض تقريبي.
+ * السابق المرتبط يخصم من دفعته، وغير المرتبط يُعاد بنفس القاعدة بقيمته
+ * الفعلية، والشقيق في نفس النموذج يستهلك تراكميًا.
+ */
+export function allocateUnlinkedReturnValues(
+  customerInvoices: Invoice[] | undefined,
+  priorReturnsIn: any[] | undefined,
+  items: InvoiceItem[],
+  asOfDate?: string
+): { total: number; unitPrice: number }[] {
+  interface ValueLot { invoiceId: string; lineIndex: number; productId: string; qty: number; net: number; qtyLeft: number; valueLeft: number; date: string; createdAt: string }
+  const invoices = (customerInvoices || []).filter(inv => inv && (inv as any).dataDamaged !== true
+    && (!asOfDate || String((inv as any).date || '').slice(0, 10) <= asOfDate));
+  const priorReturns = (priorReturnsIn || []).filter((r: any) =>
+    !asOfDate || String(r?.date || '').slice(0, 10) <= asOfDate);
+  const lotsByProduct = new Map<string, ValueLot[]>();
+  const lotsFor = (productId: string): ValueLot[] => {
+    let lots = lotsByProduct.get(productId);
+    if (lots) return lots;
+    lots = [];
+    const sorted = [...invoices].sort((a: any, b: any) =>
+      String(a.date || '').localeCompare(String(b.date || ''))
+      || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      || String(a.id || '').localeCompare(String(b.id || '')));
+    for (const invoice of sorted) {
+      for (const [idx, net] of invoiceLineNetsByIndex(invoice)) {
+        if (String(net.productId) !== String(productId) || !(net.qty > 0)) continue;
+        lots.push({ invoiceId: String(invoice.id), lineIndex: idx, productId, qty: net.qty, net: net.net,
+          qtyLeft: net.qty, valueLeft: net.net, date: String((invoice as any).date || ''), createdAt: String((invoice as any).createdAt || '') });
+      }
+    }
+    for (const invoice of sorted) {
+      const byLine = returnedByLine(invoice, priorReturns);
+      for (const [idx, totals] of byLine) {
+        const lot = lots.find(l => l.invoiceId === String(invoice.id) && l.lineIndex === idx);
+        if (!lot) continue;
+        lot.qtyLeft = Math.max(0, lot.qty - totals.qty);
+        lot.valueLeft = round2(Math.max(0, lot.net - totals.value));
+      }
+    }
+    lotsByProduct.set(productId, lots);
+    return lots;
+  };
+  const allocate = (productId: string, unitPrice: number, quantity: number, actualTotal?: number): number => {
+    const lots = lotsFor(productId);
+    const priceMatch = (lot: ValueLot) => lot.qty > 0
+      && Math.abs(lot.net / lot.qty - unitPrice) < 0.005;
+    const ordered = [...lots.filter(priceMatch), ...lots.filter(l => !priceMatch(l))];
+    let left = Math.max(0, quantity);
+    let total = 0;
+    let actualLeft = actualTotal;
+    for (const lot of ordered) {
+      if (left <= 0.00001) break;
+      if (lot.qtyLeft <= 0.00001) continue;
+      const take = Math.min(lot.qtyLeft, left);
+      const closesLot = take >= lot.qtyLeft - 0.00001;
+      let value: number;
+      if (actualLeft != null) {
+        value = take >= left - 0.00001 ? actualLeft : round2(actualTotal! * (take / quantity));
+        value = Math.min(value, lot.valueLeft);
+        actualLeft = round2(actualLeft - value);
+      } else {
+        value = closesLot ? lot.valueLeft : Math.min(round2(lot.net * take / lot.qty), lot.valueLeft);
+      }
+      lot.qtyLeft = Math.max(0, lot.qtyLeft - take);
+      lot.valueLeft = round2(Math.max(0, lot.valueLeft - value));
+      total = round2(total + value);
+      left -= take;
+    }
+    if (left > 0.00001) {
+      // بلا دفعة بيع باقية: قيمة الوحدة المؤكدة كما هي (يدوية/سقف يفحص بره)
+      total = round2(total + (actualLeft != null ? actualLeft : round2(unitPrice * left)));
+    }
+    return total;
+  };
+  const priorUnlinked = (priorReturns || [])
+    .filter((r: any) => r && !r.cancelledAt && r.dataDamaged !== true && !r.invoiceId)
+    .slice()
+    .sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || ''))
+      || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      || String(a.id || '').localeCompare(String(b.id || '')));
+  for (const ret of priorUnlinked) {
+    for (const it of ret.items || []) {
+      const qty = Number(it.quantity) || 0;
+      if (qty > 0) allocate(String(it.productId || ''), Number(it.unitPrice) || 0, qty,
+        Number(it.total) || round2((Number(it.unitPrice) || 0) * qty));
+    }
+  }
+  return (items || []).map(item => {
+    const qty = Number(item.quantity) || 0;
+    const total = allocate(String(item.productId || ''), Number(item.unitPrice) || 0, qty);
+    return { total, unitPrice: qty > 0 ? round2(total / qty) : Number(item.unitPrice) || 0 };
+  });
+}
+
 export function priceReturnItems(
   items: InvoiceItem[],
   invoice: Invoice | null | undefined,
@@ -390,6 +508,11 @@ export function priceReturnItems(
   // 1.7.46: غير المرتبط بتكلفة سطور بيع العميل نفسه (شاشة وحفظ من مصدر واحد)
   const unlinkedCosts = (!invoice && options.customerInvoices)
     ? allocateUnlinkedReturnCosts(options.customerInvoices, options.priorReturns, items || [], options.asOfDate)
+    : null;
+  // U-09: قيمة غير المرتبط من دفعات البيع (إجمالي حاكم) ما لم يعدّلها
+  // صاحب المحل يدويًا — المعدّلة إجماليها سعر الوحدة المؤكد × الكمية.
+  const unlinkedValues = (!invoice && options.customerInvoices)
+    ? allocateUnlinkedReturnValues(options.customerInvoices, options.priorReturns, items || [], options.asOfDate)
     : null;
 
   const pricedItems = (items || []).map((item, itemIdx) => {
@@ -413,7 +536,7 @@ export function priceReturnItems(
     }
     const invItem = invIdx >= 0 ? invItems[invIdx] : undefined;
     const share = invIdx >= 0 ? netByIndex.get(invIdx) : undefined;
-    const unitPrice = invItem
+    let unitPrice = invItem
       ? (share && share.qty > 0 ? round2(share.net / share.qty) : invItem.unitPrice)
       : item.unitPrice;
     // B2: تقفيل ترتيبي مجمّع للقيمة (سابق + شقيق) — بلا قرش زائد.
@@ -431,6 +554,13 @@ export function priceReturnItems(
       total = closesLine ? remaining : Math.min(proportional, remaining);
       cumQty.set(invIdx, beforeQty + qty);
       cumValue.set(invIdx, round2(beforeValue + total));
+    } else if (!invItem && (item as any).totalIsGoverning === true && Number(item.total) > 0) {
+      // U-09: إجمالي صريح حاكم — لا يعاد حسابه من سعر وحدة مقرّب
+      total = round2(Number(item.total));
+      if (qty > 0) unitPrice = round2(total / qty);
+    } else if (!invItem && unlinkedValues && (item as any).priceManual !== true) {
+      total = unlinkedValues[itemIdx].total;
+      unitPrice = unlinkedValues[itemIdx].unitPrice;
     }
     // B4: شرائح التكلفة بالمصدر تنتقل بتتابع الاستهلاك متخطية السابق والشقيق؛
     // والقديم بلا شرائح توزيع تناسبي لا يضيّع المعروف ولا يخترع مجهولًا معروفًا.
@@ -441,7 +571,7 @@ export function priceReturnItems(
       // M-007 (قرار المالك ١٨ ديسمبر ٢٠٢٦): المرتجع يتخصص للمجهول
       // التكلفة أولًا، ثم المعروف — ترتيب ثابت للمرتجعات المتتالية.
       const orderedSlices = [...(invItem as any).costSlices].sort((a: any, b: any) =>
-        ((a.unitCost != null && Number(a.unitCost) > 0) ? 1 : 0) - ((b.unitCost != null && Number(b.unitCost) > 0) ? 1 : 0));
+        (isKnownUnitCost(a.unitCost, a.costZeroKnown, a.costUnknown) ? 1 : 0) - (isKnownUnitCost(b.unitCost, b.costZeroKnown, b.costUnknown) ? 1 : 0));
       costSlices = sliceCostSlices(orderedSlices, beforeQty, qty);
       const sum = summarizeSlices(costSlices as any);
       knownQty = sum.knownQty; knownCostTotal = sum.knownCostTotal;
@@ -451,9 +581,13 @@ export function priceReturnItems(
       const shortfall = Math.min(lineQty, Math.max(0, Number(invItem.costShortfallQty) || 0));
       let lineKnownQty = Math.min(lineQty, Math.max(0, Number((invItem as any).knownQty) || 0));
       let lineKnownTotal = Math.max(0, Number((invItem as any).knownCostTotal) || 0);
-      if (!(lineKnownQty > 0 && lineKnownTotal > 0) && Number(invItem.costAtSale) > 0 && shortfall < lineQty) {
+      if (!(lineKnownQty > 0 && (lineKnownTotal > 0 || (invItem as any).costZeroKnown === true)) && Number(invItem.costAtSale) > 0 && shortfall < lineQty) {
         lineKnownQty = lineQty - shortfall;
         lineKnownTotal = lineKnownQty * Number(invItem.costAtSale);
+      }
+      if (!(lineKnownQty > 0) && (invItem as any).costZeroKnown === true && Number(invItem.costAtSale) === 0 && shortfall < lineQty) {
+        lineKnownQty = lineQty - shortfall;
+        lineKnownTotal = 0;
       }
       // M-007: بلا شرائح كمان المجهول أولًا (مع خصم مرتجع سابق استهلكه).
       const lineUnknownQty = Math.max(0, lineQty - lineKnownQty);
@@ -467,22 +601,25 @@ export function priceReturnItems(
       costSlices = alloc.costSlices;
       knownQty = alloc.knownQty;
       knownCostTotal = alloc.knownCostTotal;
-    } else if (Number((item as any).knownQty) > 0 && Number((item as any).knownCostTotal) > 0) {
+    } else if (Number((item as any).knownQty) > 0 && (Number((item as any).knownCostTotal) > 0 || (item as any).costZeroKnown === true)) {
       knownQty = Math.min(qty, Number((item as any).knownQty));
       knownCostTotal = Number((item as any).knownCostTotal);
       costSlices = (item as any).costSlices;
-    } else if (item.costAtSale != null && Number(item.costAtSale) > 0) {
+    } else if (isKnownUnitCost(item.costAtSale, (item as any).costZeroKnown, (item as any).costUnknown)) {
       knownQty = qty; knownCostTotal = Number(item.costAtSale) * qty;
     }
     const unknownQty = Math.max(0, qty - knownQty);
     let costAtSale: number | null = null;
-    if (unknownQty <= 0.00001 && qty > 0 && knownCostTotal > 0) {
+    const zeroKnownAll = unknownQty <= 0.00001 && qty > 0 && knownCostTotal === 0 && knownQty > 0.00001;
+    if (unknownQty <= 0.00001 && qty > 0 && (knownCostTotal > 0 || zeroKnownAll)) {
       knownQty = qty;
       costAtSale = invItem?.costAtSale != null && Number(invItem.costAtSale) > 0 && !costSlices?.length
         ? Number(invItem.costAtSale) : knownCostTotal / qty;
       if (!costSlices?.length) knownCostTotal = costAtSale * qty;
     }
     const out: any = { ...item, unitPrice, total, costAtSale, lineIndex: invIdx >= 0 ? invIdx : undefined };
+    if (!invItem) out.totalIsGoverning = true; // U-09
+    if (zeroKnownAll) out.costZeroKnown = true; else if (knownCostTotal > 0) delete out.costZeroKnown;
     if (costSlices?.length) out.costSlices = costSlices; else delete out.costSlices;
     if (knownQty > 0) { out.knownQty = knownQty; out.knownCostTotal = knownCostTotal; }
     else { delete out.knownQty; delete out.knownCostTotal; }
@@ -529,7 +666,12 @@ export function unlinkReturnItems(
     const last = lastCustomerSalePrice(customerInvoices, customerId, it.productId, asOfDate);
     const price = last ? last.unitPrice : 0;
     const qty = Number(it.quantity) || 0;
-    const out: any = { ...it, unitPrice: price, total: round2(price * qty) };
+    // U-09: قفل سطر البيع كله بإجماليه الصافي، لا بسعر وحدة مقرّب × كمية
+    const governingTotal = last
+      ? (Math.abs(qty - last.lineQty) <= 0.00001 ? last.lineNet : round2(last.lineNet * qty / last.lineQty))
+      : round2(price * qty);
+    const out: any = { ...it, unitPrice: qty > 0 && last ? round2(governingTotal / qty) : price,
+      total: governingTotal, totalIsGoverning: true };
     if (last) {
       out.priceSourceInvoiceNumber = last.invoiceNumber;
       out.priceSourceDate = last.date;
@@ -546,6 +688,7 @@ export function unlinkReturnItems(
     delete out.costSlices;
     delete out.costShortfallQty;
     delete out.costUnknown;
+    delete out.costZeroKnown;
     return out;
   });
 }

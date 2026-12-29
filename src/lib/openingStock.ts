@@ -251,6 +251,13 @@ const lineLabel = (line: OpeningStockLine, index: number): string => {
   return `السطر ${index + 1} («${name}»)`;
 };
 
+/** U-13: سطر أول مدة مجهول التكلفة؟ الصفر المؤكد (هدية) معروف، والفراغ/الصفر القديم مجهول */
+export function isOpeningLineUnknown(line: any): boolean {
+  if (!line || line.costKnown === false || line.unitCost == null) return true;
+  const c = Number(line.unitCost);
+  return !Number.isFinite(c) || c < 0 || (c === 0 && line.costZeroKnown !== true);
+}
+
 /** قواعد سطر واحد — بتتشارك بين الاعتماد والدفعة الإضافية عشان مايفترقوش */
 export function validateOpeningLine(
   line: OpeningStockLine, index: number, products: Product[]
@@ -277,6 +284,8 @@ export function validateOpeningLine(
       errors.push(`${label}: التكلفة «${String(cost)}» مش رقم`);
     } else if (Number(cost) < 0) {
       errors.push(`${label}: التكلفة لا تكون سالبة`);
+    } else if (Number(cost) === 0 && line.costZeroKnown !== true) {
+      errors.push(`${label}: تكلفة صفر لازم تتأكد صراحة «هدية/صفر مؤكد» أو تتوسم «غير معروف» — الصفر وحده مش معروف`);
     } else if (Math.abs(Number(cost) * 100 - Math.round(Number(cost) * 100)) > 1e-6) {
       // A-09 (R37): تكلفة بضاعة أول المدة ٦٠٫٠٠٥ كانت بتتعتمد ok:true — الفلوس بخانتين
       errors.push(`${label}: التكلفة بخانتين عشريتين بس (${cost})`);
@@ -408,7 +417,7 @@ export function openingTotals(lines: OpeningStockLine[] | undefined): OpeningTot
     out.lines += 1;
     out.quantity += qty;
     const cost = line.unitCost;
-    if (line.costKnown === false || cost == null || !Number.isFinite(Number(cost)) || Number(cost) <= 0) {
+    if (isOpeningLineUnknown(line)) {
       out.unknownQty += qty;
       out.unknownLines += 1;
     } else {
@@ -444,7 +453,7 @@ export function groupOpeningLines(lines: OpeningStockLine[] | undefined): Openin
     g.lines += 1;
     g.quantity += qty;
     const cost = line.unitCost;
-    if (line.costKnown === false || cost == null || !Number.isFinite(Number(cost)) || Number(cost) <= 0) {
+    if (isOpeningLineUnknown(line)) {
       g.unknownLines += 1;
     } else {
       g.knownValue += qty * Number(cost);
@@ -457,9 +466,8 @@ export function groupOpeningLines(lines: OpeningStockLine[] | undefined): Openin
 export const UNKNOWN_COST_LABEL = 'تكلفة غير معروفة';
 
 export function openingLineCostLabel(line: OpeningStockLine): string {
-  const cost = line.unitCost;
-  if (line.costKnown === false || cost == null || !Number.isFinite(Number(cost))) return UNKNOWN_COST_LABEL;
-  return String(cost);
+  if (isOpeningLineUnknown(line)) return UNKNOWN_COST_LABEL;
+  return line.costZeroKnown === true && Number(line.unitCost) === 0 ? '0 (هدية مؤكدة)' : String(line.unitCost);
 }
 
 /* ------------------------------------------------------------------ */
@@ -722,6 +730,8 @@ export function csvRowsToOpeningLines(
       quantity: qty,
       unitCost,
       costKnown,
+      // U-13: صفر مكتوب صراحة في CSV = صفر مؤكد؛ الفراغ فوق بقى مجهولًا
+      ...(costKnown && unitCost === 0 ? { costZeroKnown: true } : {}),
       supplierCompany: (v.supplier || '').trim(),
       representativeId: '',
       representativeName: (v.representative || '').trim(),
@@ -820,7 +830,7 @@ export function openingDocCsv(doc: OpeningStockDoc, opts: { hideMoney?: boolean 
     : ['رقم المستند', 'التاريخ', 'الحالة', 'الصنف', 'الوحدة', 'الكمية', 'التكلفة', 'غير معروف', 'القيمة', 'المورد', 'المندوب', 'التشغيلة', 'الانتهاء', 'ملاحظات'];
   const rows = [header.map(csvCell).join(',')];
   for (const line of doc.lines || []) {
-    const unknown = line.costKnown === false || line.unitCost == null;
+    const unknown = isOpeningLineUnknown(line);
     const base = [doc.number, doc.date, doc.status, line.productName, line.unit, line.quantity];
     const tail = [line.supplierCompany, line.representativeName, line.batchNumber, line.expiryDate, line.notes];
     const cells = hide
@@ -832,7 +842,7 @@ export function openingDocCsv(doc: OpeningStockDoc, opts: { hideMoney?: boolean 
   // والإجمالي شامل التسويات فمفيش جمع بيطابق. دلوقتي كل سطر بيتجمع.
   for (const adj of doc.adjustments || []) {
     for (const line of adj.lines || []) {
-      const unknown = line.costKnown === false || line.unitCost == null;
+      const unknown = isOpeningLineUnknown(line);
       const base = [doc.number, adj.date, 'دفعة إضافية', line.productName, line.unit, line.quantity];
       const tail = [line.supplierCompany, line.representativeName, line.batchNumber, line.expiryDate, line.notes || `دفعة إضافية ${adj.date}`];
       const cells = hide
@@ -843,7 +853,7 @@ export function openingDocCsv(doc: OpeningStockDoc, opts: { hideMoney?: boolean 
     for (const row of adj.stocktake || []) {
       const diff = Number(row.diff) || 0;
       if (!diff) continue;
-      const unknown = (row as any).costUnknown === true || row.unitCost == null || !(Number(row.unitCost) > 0);
+      const unknown = (row as any).costUnknown === true || row.unitCost == null || (Number(row.unitCost) === 0 && (row as any).costZeroKnown !== true) || Number(row.unitCost) < 0;
       const knownDelta = (row as any).knownValueDelta != null
         ? Number((row as any).knownValueDelta)
         : (unknown ? 0 : diff * Number(row.unitCost));
@@ -908,7 +918,7 @@ export function openingEffectiveTotals(doc: OpeningStockDoc): {
       if (!q) continue;
       quantity += q;
       extraLotsQty += q;
-      const unknown = line.costKnown === false || line.unitCost == null || !(Number(line.unitCost) > 0);
+      const unknown = isOpeningLineUnknown(line);
       if (unknown) {
         unknownQty += q;
         unknownLines += 1;
@@ -923,7 +933,7 @@ export function openingEffectiveTotals(doc: OpeningStockDoc): {
       if (!diff) continue;
       quantity += diff;
       stocktakeDelta += diff;
-      const unknownCost = (row as any).costUnknown === true || row.unitCost == null || !(Number(row.unitCost) > 0);
+      const unknownCost = (row as any).costUnknown === true || row.unitCost == null || (Number(row.unitCost) === 0 && (row as any).costZeroKnown !== true) || Number(row.unitCost) < 0;
       // U-032: الأثر الدقيق المحفوظ وقت الجرد (مختلط معروف+مجهول) بيقدّم على
       // التخمين من unitCost، ونقص المجهول بينقّص unknownQty (كان ثابتًا).
       if ((row as any).knownValueDelta != null || (row as any).unknownQtyDelta != null) {
@@ -958,10 +968,12 @@ export function openingEffectiveTotals(doc: OpeningStockDoc): {
   };
 }
 
-export function openingSummary(doc: OpeningStockDoc): string {
+export function openingSummary(doc: OpeningStockDoc, opts: { hideMoney?: boolean } = {}): string {
   const t = openingEffectiveTotals(doc);
   const parts = [`${t.lines} سطر`, `كمية افتتاحية صافية ${t.quantity} وحدة`];
-  if (t.knownValue > 0) parts.push(`قيمة معروفة ${t.knownValue}`);
+  // U-04: القيمة المشتقة من التكلفة بتتقنّع مع بوابة الأرباح المقفولة
+  if (opts.hideMoney) parts.push('القيمة مقفولة بكلمة مرور الأرباح');
+  else if (t.knownValue > 0) parts.push(`قيمة معروفة ${t.knownValue}`);
   if (t.unknownLines > 0) parts.push(`${t.unknownLines} سطر ${UNKNOWN_COST_LABEL} (${t.unknownQty} وحدة)`);
   if (t.adjustments > 0) parts.push(`${t.adjustments} تسوية`);
   return parts.join(' · ');
@@ -975,8 +987,10 @@ export function openingLayersFor(
     id: idFactory(),
     productId: line.productId,
     quantity: Number(line.quantity) || 0,
-    // التكلفة المجهولة بتتخزن صفر، ومحرك التكلفة بيعتبرها «غير معروفة» مش صفر
-    unitCost: line.costKnown === false || line.unitCost == null ? 0 : Number(line.unitCost),
+    // التكلفة المجهولة بتتخزن صفر موسومة، والهدية صفر مؤكد بعلمها (U-13)
+    unitCost: isOpeningLineUnknown(line) ? 0 : Number(line.unitCost),
+    ...(isOpeningLineUnknown(line) ? { costUnknown: true } : {}),
+    ...(!isOpeningLineUnknown(line) && Number(line.unitCost) === 0 ? { costZeroKnown: true } : {}),
     receiptId: docId,
     date
   }));

@@ -5,6 +5,7 @@ import { AppProvider, useApp } from './store/AppContext';
 import Layout from './components/Layout';
 import SplashScreen from './components/SplashScreen';
 import BiometricGate from './components/BiometricGate';
+import LockedChildren from './components/LockedChildren';
 import RescueImport from './components/RescueImport';
 import Dashboard from './pages/Dashboard';
 import Customers from './pages/Customers';
@@ -27,6 +28,9 @@ import RepresentativeStatement from './pages/RepresentativeStatement';
 // المساعد بيتحمّل عند الطلب: مش جزء من باندل فتح التطبيق (E175)
 const AIAssistant = lazy(() => import('./pages/AIAssistant'));
 import OpeningStock from './pages/OpeningStock';
+import { getLicenseExpiryMs } from './db/storage';
+import { licensePhase, licenseWarnMinutes, LICENSE_WARN_MS } from './lib/licenseExpiry';
+import { monotonicNowMs } from './lib/trialAnchor';
 
 declare global {
   interface Window {
@@ -81,24 +85,17 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: boolean;
 
 function UpdateChecker() {
   const navigate = useNavigate();
-  // B1/M-044: تحديث معلّق ما اكتملش (لسه على القديم) — بانر قصير
-  // بيودي لنسخ ما قبل التحديث في الإعدادات، بدل رمي النتيجة بصمت.
-  const [pendingUpdateStuck, setPendingUpdateStuck] = useState(false);
-  // الفحص: عند فتح التطبيق، وكل ٦ ساعات والتطبيق مفتوح (جهاز سايب شهور لازم
-  // يشوف التحديث)، وفوراً لما الاتصال يرجع. بيبلّغ بس — التنزيل والتثبيت
-  // بموافقة المستخدم على شاشة النظام، ومفيش تثبيت صامت.
+  // U-21: فحص صامت — لا بانر ولا نص فوق الشاشات. الجديد بيبان في
+  // الجرس الأحمر، والبحث اليدوي في الإعدادات بنص المالك بس.
   useEffect(() => {
     const run = (force = false) => {
       runDailyUpdateCheck(currentVersionCode(), new Date(), { force }).catch(() => { /* الفحص مش حرج */ });
     };
     run();
-    // U-043/U-046: نقرة إشعار التحديث تودّي لشاشة التحديث (الإعدادات) فعلاً،
-    // ومصالحة تحديث معلّق من جلسة قبلها (وصلنا للإصدار ولا لسه على القديم).
     (async () => {
       try {
         const au: any = await import('./lib/appUpdate');
-        const reconciled = au.reconcilePendingUpdate(currentVersionCode());
-        if (reconciled?.state === 'still-old') setPendingUpdateStuck(true);
+        au.reconcilePendingUpdate(currentVersionCode());
         if (au.isPhoneBuild()) {
           const r = await au.updateInstallerIo.consumeOpenUpdate();
           if (r?.openUpdate) navigate('/settings');
@@ -106,7 +103,7 @@ function UpdateChecker() {
       } catch { /* مش حرج */ }
     })();
     const timer = setInterval(() => run(), 6 * 60 * 60 * 1000);
-    (timer as any)?.unref?.(); // E998: ما يعلّقش عملية حراس Node (لا أثر في المتصفح)
+    (timer as any)?.unref?.();
     let onlineTimer: any = null;
     const onOnline = () => { clearTimeout(onlineTimer); onlineTimer = setTimeout(() => run(false), 45000); };
     if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
@@ -116,14 +113,7 @@ function UpdateChecker() {
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
     };
   }, []);
-  if (!pendingUpdateStuck) return null;
-  return (
-    <div className="fixed top-0 inset-x-0 z-[60] bg-amber-100 dark:bg-amber-900/40 border-b border-amber-300 dark:border-amber-700 px-4 py-2 text-sm text-amber-900 dark:text-amber-100 flex items-center gap-3">
-      <span className="flex-1">التحديث ما اكتملش — لسه على النسخة القديمة.</span>
-      <button onClick={() => navigate('/settings')} className="px-3 py-1 rounded-lg bg-amber-600 text-white text-xs">نسخ ما قبل التحديث</button>
-      <button onClick={() => setPendingUpdateStuck(false)} className="px-3 py-1 rounded-lg bg-amber-200 dark:bg-amber-800 text-xs">إخفاء</button>
-    </div>
-  );
+  return null;
 }
 
 export function LicenseGate({ children }: { children: React.ReactNode }) {
@@ -135,6 +125,27 @@ export function LicenseGate({ children }: { children: React.ReactNode }) {
   // البوابة تحجب صفحة الإعدادات أيضاً بلا استثناء، فيصبح كود التفعيل غير
   // قابل للإدخال إطلاقاً بعد انتهاء التجربة — خطأ حقيقي أصلحته الآن)
   const isSettingsPage = location.pathname === '/settings';
+  // U-16: تحذير قبل ساعة من الانتهاء، وقفل في الموعد بلا تأجيل مفتوح.
+  // المسودة محفوظة أصلاً (U-10) فالقفل ما بيضيّعش شغل مكتوب.
+  const [nowMs, setNowMs] = useState(() => monotonicNowMs());
+  const expiryMs = storageReady ? getLicenseExpiryMs() : null;
+  const phase = licensePhase(expiryMs, nowMs);
+  useEffect(() => {
+    if (expiryMs == null) return;
+    const timers: any[] = [];
+    const now = Date.now();
+    for (const at of [expiryMs - LICENSE_WARN_MS, expiryMs]) {
+      if (at > now) {
+        const timer = setTimeout(() => setNowMs(monotonicNowMs()), Math.min(at - now + 50, 2147483647));
+        (timer as any)?.unref?.();
+        timers.push(timer);
+      }
+    }
+    const tick = setInterval(() => setNowMs(monotonicNowMs()), 30000);
+    (tick as any)?.unref?.();
+    timers.push(tick);
+    return () => timers.forEach(clearTimeout);
+  }, [expiryMs]);
 
   // R15: تعديل البيانات = لافتة ظاهرة قابلة للتجاهل (البرنامج بيفتح ويشتغل)
   // R33: تقرير تصحيح التواريخ — بيسمّي الصفوف اللي اتغيّرت واللي محتاجة تصحيح يدوي
@@ -186,9 +197,21 @@ export function LicenseGate({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
-  if (!licenseValid && trialDaysLeft <= 0 && !isSettingsPage) {
+  const licenseWarnBanner = phase === 'warn' && expiryMs != null ? (
+    <div data-testid="license-expiry-warning" role="alert"
+      className="fixed top-0 inset-x-0 z-[70] bg-amber-100 dark:bg-amber-900/60 border-b border-amber-300 dark:border-amber-700 px-4 py-2 text-sm text-amber-900 dark:text-amber-100 flex items-center gap-3">
+      <span className="flex-1">الترخيص/التجربة هينتهي بعد {licenseWarnMinutes(expiryMs, nowMs)} دقيقة — احفظ شغلك، والمسودة محفوظة. بعدها البرنامج هيتقفل عدا التفعيل والتصدير والاسترجاع.</span>
+      <button onClick={() => navigate('/settings')} className="px-3 py-1 rounded-lg bg-amber-600 text-white text-xs shrink-0">التفعيل</button>
+    </div>
+  ) : null;
+
+  if ((!licenseValid && trialDaysLeft <= 0 || phase === 'expired') && !isSettingsPage) {
+    // U-16: طبقة قفل فوق الشجرة الحية — النموذج المفتوح ما بيتفكش،
+    // والمسودة محفوظة وترجع بعد التفعيل.
     return (
-      <div className="fixed inset-0 bg-primary flex items-center justify-center p-6 z-50">
+      <>
+      <LockedChildren>{children}</LockedChildren>
+      <div data-testid="license-locked-overlay" className="fixed inset-0 bg-primary flex items-center justify-center p-6 z-50">
         <div className="bg-surface rounded-2xl p-8 max-w-md text-center space-y-4 shadow-2xl border border-slate-200 dark:border-slate-600">
           <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">انتهت الفترة التجريبية / الترخيص</h2>
           <p className="text-slate-600 dark:text-slate-300">انتهت صلاحية الاستخدام. أرسل معرّف الجهاز للبائع واطلب كود التفعيل.</p>
@@ -200,9 +223,10 @@ export function LicenseGate({ children }: { children: React.ReactNode }) {
           </a>
         </div>
       </div>
+      </>
     );
   }
-  return <>{integrityBanner}{dateBanner}{children}</>;
+  return <>{licenseWarnBanner}{integrityBanner}{dateBanner}{children}</>;
 }
 
 function AppRoutes() {

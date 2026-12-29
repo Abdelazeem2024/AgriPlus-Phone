@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { matchesSearch } from '../lib/searchNormalize';
 import { Plus, Search, Trash2, Wallet } from 'lucide-react';
 import { useApp } from '../store/AppContext';
@@ -6,7 +6,7 @@ import { formatCurrency, formatDate , localDateString, formatBalance } from '../
 import { appAlert, appConfirm } from '../lib/dialogs';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { customerBalance } from '../lib/statement';
-import { invoiceRemaining } from '../lib/invoicePayments';
+import { buildInvoicePaymentIndex } from '../lib/invoicePayments';
 import { openingBalanceRemaining } from '../lib/collectionAllocation';
 import { activeCustomers } from '../lib/activeLists';
 
@@ -30,6 +30,10 @@ export default function Collections() {
   const list = data.collections
     .filter(c => matchesSearch(search, c.customerName, c.notes))
     .sort((a, b) => b.date.localeCompare(a.date));
+  // U-12/U-28: فهرس متبقي واحد لخيارات الفواتير لا مسح لكل فاتورة
+  const payIndex = useMemo(
+    () => buildInvoicePaymentIndex(data.collections, data.returns as any),
+    [data.collections, data.returns]);
 
   const submit = (e: React.FormEvent) => {
     // E194: خانة فلوس فيها نص مش رقم ⇒ الحفظ يترفض بدل ما يكمّل بالقيمة القديمة بصمت
@@ -164,7 +168,7 @@ export default function Collections() {
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary">
                 <option value="">اختار الفاتورة</option>
                 {data.invoices.filter(i => i.customerId === customerId)
-                  .map(i => ({ i, rem: invoiceRemaining(i as any, data.collections, data.returns as any) }))
+                  .map(i => ({ i, rem: payIndex.remaining(i as any) }))
                   .filter(x => x.rem > 0.005)
                   .map(({ i, rem }) => <option key={i.id} value={i.id}>{i.number} — {formatDate(i.date)} — متبقي {formatCurrency(rem)}</option>)}
               </select>

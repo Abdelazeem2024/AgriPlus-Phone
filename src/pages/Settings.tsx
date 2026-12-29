@@ -1,8 +1,11 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../store/AppContext';
 import { licenseBadge } from '../lib/licenseDisplay';
-import { isEncryptedEnvelope, decryptTextAtRest } from '../lib/atRestCrypto';
-import { exportToJSONAsync, importFromJSON, previewImportFromJSON, describeImportPreview, getStorageMode, getLastLegacyLinkReport, getLastLicenseWarning, getClockMark, listCorruptRescueKeys, flushToSqlite } from '../db/storage';
+import { getEncryptionWarning } from '../lib/atRestCrypto';
+import { backupEnvelopeNeedsPassword } from '../lib/backupEnvelope';
+import { planArchive } from '../lib/archiveData';
+import { Filesystem, Encoding } from '@capacitor/filesystem';
+import { exportBackupFile, previewImportText, importFromData, describeImportPreview, getDataCeilingState, getStorageMode, getLastLegacyLinkReport, getLastLicenseWarning, getClockMark, listCorruptRescueKeys, flushToSqlite } from '../db/storage';
 import { verifyIntegrity } from '../lib/dataIntegrity';
 import { importFileTooLarge, importTooLargeMessage } from '../db/importValidation';
 import { buildDiagnostics } from '../lib/errorLog';
@@ -12,14 +15,14 @@ import { saveFileOnDevice } from '../lib/saveFile';
 import { sanitizeExportFilename } from '../lib/shareIo';
 import { getMobileDeviceId } from '../lib/mobileDeviceId';
 import { hashPin, isValidPin, describePinProblem, verifyPin, writeLockMarker } from '../lib/appLock';
-import { autoUpdateCheckEnabled, setAutoUpdateCheckEnabled } from '../lib/appUpdate';
 import { listUnknownCostIssues } from '../lib/unknownCostFix';
 import { writePreUpdateBackup, listUpdateBackupFiles, readUpdateBackupFile, deleteUpdateBackupFile, type UpdateBackupFileInfo } from '../lib/updateSafety';
 import { FilePicker } from '@capawesome/capacitor-file-picker';
 import { Download, Upload, Save, Key, Image as ImageIcon, Trash2 } from 'lucide-react';
-import { appAlert, appConfirm } from '../lib/dialogs';
+import { appAlert, appConfirm, appPromptPassword } from '../lib/dialogs';
 import { localDateString } from '../lib/utils';
-import { profitGateLocked, PROFIT_LOCKED_LABEL } from '../lib/profitGate';
+import { profitGateLocked, useProfitGateLocked, PROFIT_LOCKED_LABEL } from '../lib/profitGate';
+import { copyText, COPY_FAILED_MESSAGE } from '../lib/clipboard';
 import AIVoiceSettings from '../components/AIVoiceSettings';
 import { convertLogoToPng, isSupportedLogoMime, LOGO_FORMAT_MESSAGE } from '../lib/logoImage';
 
@@ -58,8 +61,7 @@ export default function Settings() {
   const [updateVersion, setUpdateVersion] = useState<number | null>(null);
   // B5/F-04: سؤال التحديث ظاهر ومستني موافق/لاحقًا
   const [updatePrompt, setUpdatePrompt] = useState(false);
-  // U-081: فحص تحديث تلقائي — قرار مالك صريح
-  const [autoUpdateCheck, setAutoUpdateCheck] = useState(() => autoUpdateCheckEnabled());
+  // U-21: الفحص التلقائي حماية صامتة بلا مفتاح ولا نص.
   // U-014: رمز نقل الترخيص الموقّع
   const [transferToken, setTransferToken] = useState('');
   const [redeemToken, setRedeemToken] = useState('');
@@ -69,7 +71,22 @@ export default function Settings() {
   const [unknownFixRatio, setUnknownFixRatio] = useState('');
   const [unknownFixSource, setUnknownFixSource] = useState('');
   const unknownCostIssues = useMemo(() => listUnknownCostIssues(data), [data]);
-
+  // U-05: تصحيح التكلفة المجهولة خلف بوابة أرباح مفتوحة (إخفاء + رفض متجر)
+  const profitLocked = useProfitGateLocked(data.settings);
+  // U-19: تأكيد نسخ فعلي بس
+  const [copiedField, setCopiedField] = useState('');
+  const copyWithFeedback = async (field: string, text: string) => {
+    const res = await copyText(text);
+    if (res.ok) {
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(''), 2000);
+    } else {
+      setCopiedField('');
+      appAlert(COPY_FAILED_MESSAGE);
+    }
+  };
+  // U-16: بعد الانتهاء الإعدادات = تفعيل + تصدير + استرجاع بس.
+  const licenseExpired = !licenseValid && trialDaysLeft <= 0;
   /**
    * B5/F-04 (نص المالك حرفياً): «البحث عن تحديثات» ⇒ «جاري البحث» ⇒
    * أحدث نسخة: «أنت على أحدث نسخة من البرنامج» / فيه أحدث:
@@ -92,17 +109,15 @@ export default function Settings() {
       const res = await au.runManualUpdateCheck({
         currentVersionCode: au.currentVersionCode(),
         autoInstall: install,
-        onProgress: (got: number, total: number) => {
-          const pct = total > 0 ? Math.floor((got / total) * 100) : 0;
-          setUpdateMsg(`بينزّل التحديث... ${pct}%`);
-        }
+        // U-21: تنزيل صامت بلا نسبة — نص المالك بس
+        onProgress: () => {}
       });
       if (res.state === 'manifest-404') {
-        setUpdateMsg('قناة التحديث غير منشورة بعد (404) — بيان التحديث مش موجود على GitHub. ده مش معناه إن مفيش تحديث؛ النشر لسه ما حصلش.');
+        setUpdateMsg('تعذّر البحث عن تحديثات دلوقتي.');
         return;
       }
       if ((res as any).offline) {
-        setUpdateMsg('تعذّر الفحص: السيرفر أو الشبكة مش متاحين دلوقتي. هيتم إعادة المحاولة — مش معنى إن مفيش تحديث.');
+        setUpdateMsg('تعذّر البحث عن تحديثات دلوقتي.');
         return;
       }
       setUpdateNeedsPermission(!!(res as any).needsPermission);
@@ -113,19 +128,17 @@ export default function Settings() {
         return;
       }
       const map: Record<string, string> = {
-        disabled: 'التحديث مش متظبّط على الجهاز ده (مفتاح التحديث العام مش موجود).',
+        disabled: 'تعذّر البحث عن تحديثات دلوقتي.',
         none: 'أنت على أحدث نسخة من البرنامج',
         available: (res as any).needsPermission
-          ? 'فيه تحديث، بس محتاج إذن «تثبيت تطبيقات غير معروفة» من إعدادات النظام.'
-          : (res as any).backupFailed
-            ? 'التثبيت اتوقف: ' + (res.reason || 'نسخة البيانات قبل التحديث مأخدتش')
-            : 'فيه تحديث، بس التثبيت ما اتبدأش. جرّب تاني.',
-        rejected: 'التحديث اترفض: ' + (res.reason || 'سبب غير معروف'),
-        'installed-pending': 'فتحت شاشة النظام للتأكيد — كمّل التثبيت من هناك.'
+          ? 'محتاج إذن التثبيت من إعدادات النظام.'
+          : 'تعذّر بدء التحديث. جرّب تاني.',
+        rejected: 'تعذّر التحديث.',
+        'installed-pending': 'كمّل التثبيت من شاشة النظام.'
       };
       setUpdateMsg(map[res.state] || res.state);
     } catch (e: any) {
-      setUpdateMsg('تعذّر التحديث: ' + String(e?.message || e));
+      setUpdateMsg('تعذّر التحديث.');
     } finally {
       setUpdateBusy(false);
     }
@@ -139,10 +152,10 @@ export default function Settings() {
       const au: any = await import('../lib/appUpdate');
       const r = await au.openInstallSettings();
       setUpdateMsg(r.ok
-        ? 'فتحت إعدادات التثبيت. اسمح للبرنامج بـ«تثبيت تطبيقات غير معروفة»، وبعدين اضغط «البحث عن تحديثات» تاني.'
-        : 'تعذّر فتح إعدادات التثبيت: ' + (r.reason || 'سبب غير معروف'));
+        ? 'اسمح بالتثبيت، وبعدين اضغط «البحث عن تحديثات» تاني.'
+        : 'تعذّر فتح إعدادات التثبيت.');
     } catch (e: any) {
-      setUpdateMsg('تعذّر فتح إعدادات التثبيت: ' + String(e?.message || e));
+      setUpdateMsg('تعذّر فتح إعدادات التثبيت.');
     }
   };
 
@@ -250,119 +263,128 @@ export default function Settings() {
 
   const handleRemoveLogo = () => setForm({ ...form, logo: undefined });
 
-  const handleExport = async () => {
+  const handleExport = async (mode: 'plain' | 'encrypted' | 'plain-json' = 'plain') => {
     // M-002: النسخة الشاملة شايلة كل التكاليف — نفس بوابة الأرباح
     if (profitGateLocked(data.settings)) {
       appAlert(`${PROFIT_LOCKED_LABEL} — افتح صفحة الأرباح بكلمة المرور الأول وبعدها صدّر النسخة الشاملة.`);
       return;
     }
     try {
-      const json = await exportToJSONAsync();
-      const filename = sanitizeExportFilename(`نسخة-احتياطية-${localDateString()}.json`, 'نسخة-احتياطية.json');
-
+      let password: string | undefined;
+      if (mode === 'encrypted') {
+        if (!data.settings?.profitPassword) {
+          appAlert('مفيش كلمة سر للبرنامج — النسخة المشفرة بتتشفر بيها ومش بتتكتب صريحة. حط كلمة سر للأرباح الأول.');
+          return;
+        }
+        const entered = await appPromptPassword('اكتب كلمة سر البرنامج لتشفير النسخة:');
+        if (entered == null) return;
+        password = entered;
+      }
+      if (mode === 'plain-json' && !appConfirm(
+        'JSON الصريح شامل حرفياً كل حاجة (تفعيل وكلمات سر) ومقروء لأي حد يوصله. تكمل؟')) return;
+      const json = await exportBackupFile(mode, { password });
+      const label = mode === 'encrypted' ? 'نسخة-مشفرة' : mode === 'plain-json' ? 'نسخة-صريحة' : 'نسخة-احتياطية';
+      const filename = sanitizeExportFilename(`${label}-${localDateString()}.json`, 'نسخة-احتياطية.json');
       if (isCapacitorNative()) {
-        // على الهاتف: أسلوب "<a download>" غير موثوق داخل WebView أندرويد —
-        // نستخدم بدلاً منه كتابة ملف حقيقية + قائمة المشاركة الأصلية لأندرويد.
-        // E974: إلغاء قائمة المشاركة قرار مستخدم ومش بيطلع تنبيه فشل.
         setExporting(true);
         try {
           const res = await exportBackupMobile(json, filename);
           if (!res.success && !res.canceled) {
             appAlert('تعذّر تصدير النسخة الاحتياطية: ' + (res.message || 'خطأ غير معروف'));
           }
-        } finally {
-          setExporting(false);
-        }
+        } finally { setExporting(false); }
         return;
       }
-
-      // سطح المكتب / المتصفح: نفس الأسلوب المعتاد، والاسم معقّم مركزيًا.
       const blob = new Blob([json], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
+      a.href = url; a.download = filename; a.click();
       URL.revokeObjectURL(url);
     } catch (e: any) {
       appAlert('تعذّر تصدير النسخة الاحتياطية: ' + (e?.message || 'خطأ غير معروف'));
     }
   };
-  /**
-   * U-038: المعاينة كانت بتقول «صالح» من غير فحص بصمة، وبعد التأكيد
-   * الاستيراد بيرفض الملف المعدَّل — وعد كاذب. هنا البصمة بتتفحص قبل
-   * المعاينة أصلاً. وكمان: settings حاضرة ناقصة في ملف **بلا بصمة**
-   * كانت بتتبني من الافتراضي فتُصفّر الشعار/الهاتف/العملة؛ الحقول
-   * الغائبة بتتكمّل من إعدادات الجهاز الحالية (الصريح في الملف بيكسب).
-   * الملف الموقّع ما بيتلمسش — أي تعديل بيكسر بصمته؛ إكمال إعداداته
-   * الناقصة لازم يتم في storage بعد التحقق (طلب للمنسق).
-   */
-  const prepareImportJson = (json: string): { json: string; unsigned: boolean; error?: string } => {
-    let parsed: any;
-    try { parsed = JSON.parse(json); } catch { return { json, unsigned: false }; }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { json, unsigned: false };
-    const state = verifyIntegrity(parsed);
-    if (state === 'tampered' || state === 'unverified') {
-      return { json, unsigned: false, error: 'الملف اتعدّل بعد ما اتصدّر (بصمة التحقق مش مطابقة) — مش هيتستورد. استخدم ملف التصدير الأصلي من البرنامج.' };
-    }
-    if (state === 'unsigned') {
-      const incoming = parsed.settings;
-      if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
-        const current: any = data.settings || {};
-        const filled = { ...incoming };
-        for (const key of ['name', 'phone', 'address', 'currency', 'logo']) {
-          if (filled[key] === undefined && current[key] !== undefined) filled[key] = current[key];
-        }
-        parsed = { ...parsed, settings: filled };
-        return { json: JSON.stringify(parsed), unsigned: true };
-      }
-      return { json, unsigned: true };
-    }
-    return { json, unsigned: false };
-  };
 
+  const handleArchive = async () => {
+    if (profitGateLocked(data.settings)) {
+      appAlert(`${PROFIT_LOCKED_LABEL} — افتح صفحة الأرباح الأول وبعدها اعمل الأرشفة.`);
+      return;
+    }
+    const cutoff = `${new Date().getFullYear()}-01-01`;
+    let plan;
+    try { plan = planArchive(data, cutoff); }
+    catch (e: any) { appAlert(e?.message || 'الأرشفة اترفضت.'); return; }
+    if (!plan.totalRemoved) {
+      appAlert(`مفيش بيانات قبل ${cutoff} تتأرشف.`);
+      return;
+    }
+    const countsText = Object.entries(plan.counts).filter(([, n]) => n > 0)
+      .map(([k, n]) => `${k}: ${n}`).join('، ');
+    if (!appConfirm(
+      `أرشفة ما قبل ${cutoff}؟ هيتشال من البرنامج: ${countsText}.\n`
+      + 'أرصدة العملاء هتفضل زي ما هي بالظبط، وتاريخ أرباح الفترة المؤرشفة هيعيش في ملف الأرشيف بس.\n'
+      + 'الخطوة الجاية: حفظ/مشاركة ملف الأرشيف الشامل الأول — لو ألغيتها الأرشفة بتقف.')) return;
+    try {
+      const archiveJson = await exportBackupFile('plain');
+      const filename = sanitizeExportFilename(`أرشيف-قبل-${cutoff}.json`, 'أرشيف.json');
+      if (isCapacitorNative()) {
+        const res = await exportBackupMobile(archiveJson, filename);
+        if (!res.success) {
+          appAlert(res.canceled ? 'الأرشفة وقفت — ملف الأرشيف ما اتحفظش.' : ('تعذّر حفظ ملف الأرشيف: ' + (res.message || '')));
+          return;
+        }
+      } else {
+        const blob = new Blob([archiveJson], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = filename; a.click();
+        URL.revokeObjectURL(url);
+        if (!appConfirm('ملف الأرشيف اتنزّل؟ لو أيوه دوس موافق عشان الباقي يتطبق.')) return;
+      }
+      const result = await importFromData(plan.remaining, {
+        acknowledgeMissing: true, acknowledgeLocks: true
+      });
+      if (result.success) {
+        appAlert(`الأرشفة تمت: اتشال ${plan.totalRemoved} سجل قديم، والأرصدة زي ما هي.`);
+        window.location.reload();
+      } else appAlert('الأرشفة ما اتطبقتش: ' + result.message);
+    } catch (e: any) {
+      appAlert('الأرشفة وقفت: ' + (e?.message || 'خطأ غير معروف'));
+    }
+  };
   const runImportFlow = async (rawJson: string) => {
-    // U-010: حد حجم قبل أي تحليل/معاينة
+    // Band B/U-02: حجم قبل فك/تحليل، فك مرة واحدة، معاينة من نفس الكائن
     if (importFileTooLarge(rawJson.length)) {
       appAlert(importTooLargeMessage(rawJson.length));
       return;
     }
-    // U-016: نسخة يومية داخلية مشفّرة بمفتاح الجهاز — فكّها قبل المعاينة
-    if (isEncryptedEnvelope(rawJson.trim())) {
-      const decrypted = await decryptTextAtRest(rawJson.trim());
-      if (!decrypted) {
-        appAlert('الملف ده نسخة داخلية مشفّرة بمفتاح جهاز تاني ومش بتتفك هنا. استخدم ملف التصدير الشامل اللي عملته من الإعدادات.');
-        return;
-      }
-      rawJson = decrypted;
+    let password: string | undefined;
+    if (backupEnvelopeNeedsPassword(rawJson)) {
+      const entered = await appPromptPassword('النسخة دي مشفرة بكلمة سر البرنامج. اكتبها:');
+      if (entered == null) return;
+      password = entered;
     }
-    const prepared = prepareImportJson(rawJson);
-    if (prepared.error) {
-      appAlert(prepared.error);
-      return;
+    let preview = await previewImportText(rawJson, password);
+    if (!preview.success && preview.needsPassword) {
+      const entered = await appPromptPassword('النسخة دي مشفرة بكلمة سر البرنامج. اكتبها:');
+      if (entered == null) return;
+      preview = await previewImportText(rawJson, entered);
     }
-    const preview = previewImportFromJSON(prepared.json);
-    if (!preview.success) {
-      appAlert(preview.message);
-      return;
-    }
-    const inc = preview.incoming!;
-    const cur = preview.current!;
-    const unsignedNote = prepared.unsigned
+    if (!preview.success) { appAlert(preview.message); return; }
+    const unsignedNote = preview.unsigned
       ? '\n\n⚠️ الملف بلا بصمة تحقق (نسخة قديمة أو معدَّلة يدوياً) — اتأكد إنه من مصدرك قبل الموافقة.'
       : '';
-    const licenseNote = preview.hasLicenseCode
-      ? '\n\n🔑 الملف ده شامل كود تفعيل وإعدادات الأقفال: الكود هيتحفظ، والتفعيل التلقائي بس لو الكود بتاع الجهاز ده — لو بتاع جهاز تاني هتفعّله بنفسك من الإعدادات وبيتحسب نقلة.'
-      : '';
-    const ok = appConfirm(describeImportPreview(inc, cur, preview.present) + licenseNote + unsignedNote);
+    const ok = appConfirm(describeImportPreview(
+      preview.incoming!, preview.current!, preview.present,
+      preview.lockChanges, preview.ceilingMessage) + unsignedNote);
     if (!ok) return;
-    const result = await importFromJSON(prepared.json, { acknowledgeMissing: true });
+    const result = await importFromData(preview.data, {
+      acknowledgeMissing: true, acknowledgeLocks: true
+    });
     if (result.success) {
       appAlert(`${result.message}\nعملاء: ${result.summary?.customers}\nأصناف: ${result.summary?.products}`);
       window.location.reload();
-    } else {
-      appAlert(result.message);
-    }
+    } else appAlert(result.message);
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -382,29 +404,32 @@ export default function Settings() {
   };
 
   const handleImportMobile = async () => {
-    // على الهاتف: <input type="file"> غير موثوق داخل WebView أندرويد (قد لا
-    // يفتح أي شيء إطلاقاً على بعض الأجهزة — مشكلة موثَّقة رسمياً في مستودع
-    // Capacitor). البديل الموثوق: مكوّن اختيار ملفات مخصص لأندرويد/iOS
     try {
-      const result = await FilePicker.pickFiles({ types: ['application/json'], readData: true, limit: 1 });
-      const file = result.files?.[0];
-      if (!file?.data) {
-        appAlert('لم يتم اختيار أي ملف');
+      // Band B/U-02: الحجم بيتفحص قبل قراءة الملف — ملف أجنبي ضخم
+      // بيترفض من غير ما يتحمّل في الذاكرة أصلاً.
+      const result = await FilePicker.pickFiles({ types: ['application/json'], readData: false, limit: 1 });
+      const file: any = result.files?.[0];
+      if (!file) { appAlert('لم يتم اختيار أي ملف'); return; }
+      if (typeof file.size === 'number' && importFileTooLarge(file.size)) {
+        appAlert(importTooLargeMessage(file.size));
         return;
       }
-      if (typeof (file as any).size === 'number' && importFileTooLarge((file as any).size)) {
-        appAlert(importTooLargeMessage((file as any).size));
+      let jsonStr: string;
+      if (file.path) {
+        const read = await Filesystem.readFile({ path: file.path, encoding: Encoding.UTF8 });
+        jsonStr = typeof read.data === 'string' ? read.data : String((read as any).data ?? '');
+      } else if (file.data) {
+        const binary = atob(file.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        jsonStr = new TextDecoder('utf-8').decode(bytes);
+      } else {
+        appAlert('تعذّر قراءة الملف المختار من مكانه — جرّب تنقله لمجلد المستندات وتختاره تاني.');
         return;
       }
-      // data تصل كـ Base64 (بسبب readData: true) — نفكّها لنص JSON عادي UTF-8
-      // بأمان (لأن الملف يحتوي نصاً عربياً) عبر تحويل البايتات الخام أولاً
-      const binary = atob(file.data);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      const jsonStr = new TextDecoder('utf-8').decode(bytes);
       await runImportFlow(jsonStr);
     } catch (e: any) {
-      if (e?.message?.includes('cancel')) return; // المستخدم ألغى الاختيار — ليس خطأً
+      if (e?.message?.includes('cancel')) return;
       appAlert('تعذّر استيراد الملف: ' + (e?.message || 'خطأ غير معروف'));
     }
   };
@@ -456,63 +481,9 @@ export default function Settings() {
         </div>
       )}
 
-      {/* مدخل التحديث: تنزيل + تحقق أوتوماتيك، والتثبيت بموافقة النظام */}
+      {/* U-21: زر البحث وسؤال موافق/لاحقًا بس — الحماية صامتة */}
+      {!licenseExpired && (
       <div className="bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100 rounded-2xl p-4 border border-slate-200 dark:border-slate-700 space-y-2">
-        {isCapacitorNative() && (
-          <label className="flex items-center justify-between gap-3 cursor-pointer">
-            <span className="text-sm font-medium text-slate-900 dark:text-slate-100">التحديث التلقائي</span>
-            <input
-              type="checkbox"
-              data-testid="auto-update-check-toggle"
-              checked={autoUpdateCheck}
-              onChange={e => { setAutoUpdateCheck(e.target.checked); setAutoUpdateCheckEnabled(e.target.checked); }}
-              className="w-5 h-5 accent-secondary shrink-0"
-            />
-          </label>
-        )}
-        {/* U-039: ملفات ما قبل التحديث في مجلد التطبيق (Directory.Data) —
-            كانت بتتراكم بلا سرد ولا استرجاع، ولو التخزين المحلي اتمسح بقت
-            يتيمة. الاسترجاع بمعاينة الاستيراد نفسها، والحذف صريح. */}
-        {updateBackupFiles.length > 0 && (
-          <div data-testid="update-backup-files" className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
-            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">نسخ ملفات قبل التحديث ({updateBackupFiles.length})</p>
-            <div className="space-y-1 max-h-48 overflow-auto">
-              {updateBackupFiles.map(b => (
-                <div key={b.name} className="flex items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
-                  <span>قبل تحديث · {b.at.replace('T', ' ').replace('Z', '')}{b.bytes ? ` · ${Math.round(b.bytes / 1024)} ك.ب` : ''}</span>
-                  <span className="flex gap-1 shrink-0">
-                    <button
-                      data-testid="restore-update-backup-file"
-                      onClick={async () => {
-                        const raw = await readUpdateBackupFile(b.name);
-                        if (!raw) { appAlert('النسخة دي مش موجودة على الجهاز.'); return; }
-                        await runImportFlow(raw);
-                      }}
-                      className="px-2 py-1 rounded-lg bg-slate-200 text-slate-900 dark:bg-slate-700 dark:text-slate-100 font-bold"
-                    >
-                      استرجاع
-                    </button>
-                    <button
-                      data-testid="delete-update-backup-file"
-                      onClick={async () => {
-                        if (!appConfirm('حذف نسخة ما قبل التحديث دي نهائياً من الجهاز؟ دي ممكن تكون النسخة الوحيدة من بيانات قديمة، والحذف بيحرّر مساحة بس.')) return;
-                        if (await deleteUpdateBackupFile(b.name)) {
-                          setUpdateBackupFiles(await listUpdateBackupFiles());
-                        } else {
-                          appAlert('تعذّر حذف النسخة.');
-                        }
-                      }}
-                      className="px-2 py-1 rounded-lg bg-red-100 dark:bg-red-900 text-red-800 dark:text-red-100 font-bold"
-                    >
-                      حذف
-                    </button>
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
         {isCapacitorNative() && (<>
         <div className="flex flex-wrap gap-2">
           <button onClick={checkForUpdates} disabled={updateBusy} data-testid="check-for-updates"
@@ -544,13 +515,20 @@ export default function Settings() {
         {updateMsg && <p className="text-xs text-slate-600 dark:text-slate-300">{updateMsg}</p>}
         </>)}
       </div>
+      )}
 
       <div>
         <h2 className="text-2xl font-bold">الإعدادات</h2>
+        {licenseExpired && (
+          <p data-testid="settings-license-restricted" className="text-sm text-amber-700 dark:text-amber-300 mt-1">
+            انتهى الترخيص/التجربة — المتاح هنا: التفعيل والتصدير والاسترجاع بس.
+          </p>
+        )}
       </div>
 
       {msg && <div className="bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300 px-4 py-2 rounded-xl text-sm">{msg}</div>}
 
+      {!licenseExpired && (<>
       {/* Company */}
       <div className="bg-surface rounded-2xl p-6 shadow-soft border border-slate-100 dark:border-slate-700 space-y-4">
         <h3 className="font-bold">بيانات المحل</h3>
@@ -594,19 +572,44 @@ export default function Settings() {
         </button>
       </div>
 
+      </>)}
+
       {/* Backup */}
       <div className="bg-surface rounded-2xl p-6 shadow-soft border border-slate-100 dark:border-slate-700 space-y-4">
         <h3 className="font-bold">النسخ الاحتياطي والاستيراد</h3>
-        <p className="text-xs text-amber-700 dark:text-amber-300">⚠️ ملف شامل وحساس — احفظه في مكان آمن وما تشاركهوش.</p>
+        <p className="text-xs text-amber-700 dark:text-amber-300">⚠️ ملف شامل حرفياً وحساس (تفعيل وكلمات سر وإعدادات) — احفظه في مكان آمن وما تشاركهوش.</p>
+        {(() => {
+          const ceiling = getDataCeilingState(data);
+          const encWarning = getEncryptionWarning();
+          return (<>
+            {ceiling.message && (
+              <p data-testid="data-ceiling-warning" className="text-xs text-red-700 dark:text-red-300 font-medium">{ceiling.message}</p>
+            )}
+            {encWarning && (
+              <p data-testid="encryption-warning" className="text-xs text-red-700 dark:text-red-300 font-medium">{encWarning.message}</p>
+            )}
+          </>);
+        })()}
         <div className="flex flex-wrap gap-3">
           {/* M-056 (قرار المالك): التصدير مفتوح حتى بعد انتهاء الترخيص */}
-          <button onClick={handleExport} disabled={exporting} className="flex items-center gap-2 bg-slate-800 text-white px-4 py-2.5 rounded-xl text-sm hover:bg-slate-700 disabled:opacity-50">
-            <Download className="w-4 h-4" /> نسخة احتياطية
+          <button onClick={() => handleExport('plain')} disabled={exporting} className="flex items-center gap-2 bg-slate-800 text-white px-4 py-2.5 rounded-xl text-sm hover:bg-slate-700 disabled:opacity-50">
+            <Download className="w-4 h-4" /> نسخة عادية مضغوطة
           </button>
-          <button
+          <button onClick={() => handleExport('encrypted')} disabled={exporting} className="flex items-center gap-2 bg-slate-800 text-white px-4 py-2.5 rounded-xl text-sm hover:bg-slate-700 disabled:opacity-50">
+            <Download className="w-4 h-4" /> نسخة مشفرة بكلمة سر البرنامج
+          </button>
+          <button onClick={() => handleExport('plain-json')} disabled={exporting} className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-600 disabled:opacity-50">
+            <Download className="w-4 h-4" /> JSON صريح
+          </button>
+          <button onClick={handleArchive} disabled={exporting} className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-600 disabled:opacity-50">
+            أرشفة السنوات القديمة
+          </button>
+          {!licenseExpired && (<button
             disabled={exportingDiagnostics}
             onClick={async () => {
               if (exportingDiagnosticsRef.current) return;
+              // U-23: تحذير قبل المشاركة — راجعه قبل ما تبعته لغريب
+              if (!appConfirm('ملف التشخيص فيه نسخة البرنامج وأعداد البيانات وآخر الأخطاء بعد تنقية الأسماء والمبالغ والمسارات. راجعه بنفسك قبل ما تشاركه مع أي حد غريب. تكمل التصدير؟')) return;
               exportingDiagnosticsRef.current = true;
               setExportingDiagnostics(true);
               try {
@@ -626,7 +629,7 @@ export default function Settings() {
             className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-600 disabled:opacity-50"
           >
             <Download className="w-4 h-4" /> {exportingDiagnostics ? 'جاري التصدير' : 'تصدير التشخيص'}
-          </button>
+          </button>)}
           {/* الصفوف القديمة اللي فضلت غامضة: تظهر للعميل بدل ما تفضل مكتومة */}
           {(() => {
             const link = getLastLegacyLinkReport();
@@ -672,8 +675,18 @@ export default function Settings() {
                       data-testid="restore-safety-backup"
                       onClick={async () => {
                         if (!appConfirm('استرجاع النسخة دي؟ البيانات الحالية هتتبدّل باللي في النسخة (ونسخة أمان من الحالة الحالية بتتاخد الأول).')) return;
-                        const res = await restoreSafetyBackup(b.key);
+                        let res: any = await restoreSafetyBackup(b.key);
+                        if (!res.success && res.needsPassword) {
+                          const entered = await appPromptPassword('النسخة دي مشفرة بكلمة سر البرنامج. اكتبها:');
+                          if (entered == null) return;
+                          res = await restoreSafetyBackup(b.key, { password: entered });
+                        }
+                        if (!res.success && res.needsAcknowledgement && res.lockChanges?.length) {
+                          if (!appConfirm('الاسترجاع هيبدّل الأقفال دي:\n' + res.lockChanges.map((l: string) => '• ' + l).join('\n'))) return;
+                          res = await restoreSafetyBackup(b.key, { acknowledgeLocks: true });
+                        }
                         appAlert(res.success ? 'تم الاسترجاع' : ('تعذّر الاسترجاع: ' + res.message));
+                        if (res.success) window.location.reload();
                       }}
                       className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 shrink-0"
                     >
@@ -739,7 +752,7 @@ export default function Settings() {
                       >
                         استرجاع
                       </button>
-                      <button
+                      {!licenseExpired && (<button
                         data-testid="delete-rescue-backup"
                         onClick={() => {
                           if (!appConfirm(`حذف «${b.label}» نهائياً من الجهاز؟ دي ممكن تكون النسخة الوحيدة من بيانات قديمة، والحذف بيحرّر مساحة بس.`)) return;
@@ -749,7 +762,7 @@ export default function Settings() {
                         className="px-2 py-1 rounded-lg bg-red-100 dark:bg-red-900 text-red-800 dark:text-red-100 font-bold"
                       >
                         حذف
-                      </button>
+                      </button>)}
                     </span>
                   </div>
                 ))}
@@ -758,11 +771,55 @@ export default function Settings() {
           );
         })()}
 
-        {isCapacitorNative() && (
+        {/* U-039: ملفات ما قبل التحديث في مجلد التطبيق (Directory.Data) —
+            كانت بتتراكم بلا سرد ولا استرجاع، ولو التخزين المحلي اتمسح بقت
+            يتيمة. الاسترجاع بمعاينة الاستيراد نفسها، والحذف صريح. */}
+        {updateBackupFiles.length > 0 && (
+          <div data-testid="update-backup-files" className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">نسخ ملفات قبل التحديث ({updateBackupFiles.length})</p>
+            <div className="space-y-1 max-h-48 overflow-auto">
+              {updateBackupFiles.map(b => (
+                <div key={b.name} className="flex items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2">
+                  <span>قبل تحديث · {b.at.replace('T', ' ').replace('Z', '')}{b.bytes ? ` · ${Math.round(b.bytes / 1024)} ك.ب` : ''}</span>
+                  <span className="flex gap-1 shrink-0">
+                    <button
+                      data-testid="restore-update-backup-file"
+                      onClick={async () => {
+                        const raw = await readUpdateBackupFile(b.name);
+                        if (!raw) { appAlert('النسخة دي مش موجودة على الجهاز.'); return; }
+                        await runImportFlow(raw);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-slate-200 text-slate-900 dark:bg-slate-700 dark:text-slate-100 font-bold"
+                    >
+                      استرجاع
+                    </button>
+                    {!licenseExpired && (<button
+                      data-testid="delete-update-backup-file"
+                      onClick={async () => {
+                        if (!appConfirm('حذف نسخة ما قبل التحديث دي نهائياً من الجهاز؟ دي ممكن تكون النسخة الوحيدة من بيانات قديمة، والحذف بيحرّر مساحة بس.')) return;
+                        if (await deleteUpdateBackupFile(b.name)) {
+                          setUpdateBackupFiles(await listUpdateBackupFiles());
+                        } else {
+                          appAlert('تعذّر حذف النسخة.');
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg bg-red-100 dark:bg-red-900 text-red-800 dark:text-red-100 font-bold"
+                    >
+                      حذف
+                    </button>)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+
+        {!licenseExpired && isCapacitorNative() && (
           <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-700 cursor-pointer">
             <div>
               <p className="text-sm font-medium">نسخة احتياطية تلقائية يومية</p>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">مجلد المستندات (AgriPlus-Backups)</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">شاملة حرفياً ومشفرة بكلمة سر البرنامج — مجلد المستندات (AgriPlus-Backups). بلا كلمة سر برنامج مش بتتعمل ومش بتتكتب صريحة. الاستثناء الوحيد: مسودة فاتورة لسه ما اتحفظتش، دي على الجهاز ده بس ومش بتسافر في النسخ.</p>
               {/* B1/M-040: اليومية في مجلد المستندات العام (Documents/AgriPlus-Backups) مش Android/data */}
               <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">قبل الحذف: نسخة احتياطية برّه الجهاز.</p>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
@@ -778,7 +835,7 @@ export default function Settings() {
           </label>
         )}
 
-        {isCapacitorNative() && (
+        {!licenseExpired && isCapacitorNative() && (
           <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-700 cursor-pointer">
             <div>
               <p className="text-sm font-medium">قفل عند فتح التطبيق (بصمة أو قفل الشاشة)</p>
@@ -793,7 +850,7 @@ export default function Settings() {
           </label>
         )}
 
-        {isCapacitorNative() && (
+        {!licenseExpired && isCapacitorNative() && (
           <div className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
             <p className="text-sm font-medium">رقم سري بديل للقفل</p>
             <p className="text-xs text-slate-600 dark:text-slate-300">٦ أرقام على الأقل.</p>
@@ -862,9 +919,10 @@ export default function Settings() {
         )}
       </div>
 
-      <AIVoiceSettings />
+      {!licenseExpired && <AIVoiceSettings />}
 
       
+      {!licenseExpired && (<>
       <div className="bg-surface rounded-2xl p-6 shadow-soft border border-red-200 dark:border-red-900/50 space-y-4">
         <h3 className="font-bold text-red-600 dark:text-red-400">حذف جميع البيانات</h3>
         <p className="text-sm text-slate-500 dark:text-slate-400">لا يمكن التراجع.</p>
@@ -887,6 +945,15 @@ export default function Settings() {
       {(() => {
         const issues = unknownCostIssues;
         if (!issues.length) return null;
+        // U-05: مقفولة = القسم مخفي (لا أسماء ولا أعداد ولا إدخال)
+        if (profitLocked) {
+          return (
+            <div data-testid="unknown-cost-fix-locked" className="bg-surface rounded-2xl p-6 shadow-soft border border-slate-100 dark:border-slate-700">
+              <h3 className="font-bold">تصحيح التكلفة المجهولة</h3>
+              <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">{PROFIT_LOCKED_LABEL} — افتح صفحة الأرباح بكلمة المرور الأول.</p>
+            </div>
+          );
+        }
         const selected = issues.find(i => i.id === unknownFixId) || issues[0];
         return (
           <div data-testid="unknown-cost-fix" className="bg-surface rounded-2xl p-6 shadow-soft border border-amber-200 dark:border-amber-800 space-y-3">
@@ -939,6 +1006,8 @@ export default function Settings() {
         );
       })()}
 
+      </>)}
+
       {/* License */}
       <div className="bg-surface rounded-2xl p-6 shadow-soft border border-slate-100 dark:border-slate-700 space-y-4">
         <h3 className="font-bold flex items-center gap-2"><Key className="w-5 h-5" /> الترخيص</h3>
@@ -968,7 +1037,7 @@ export default function Settings() {
             {deviceIdError ? (
               <button onClick={loadDeviceId} className="px-4 py-2.5 rounded-xl bg-amber-500 text-white text-sm">إعادة المحاولة</button>
             ) : (
-              <button onClick={() => navigator.clipboard.writeText(machineId)} className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">نسخ</button>
+              <button onClick={() => copyWithFeedback('machineId', machineId)} className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">{copiedField === 'machineId' ? '✓ تم النسخ' : 'نسخ'}</button>
             )}
             {deviceIdError && (
               <p className="text-xs text-red-600 dark:text-red-400 mt-1">
@@ -1030,7 +1099,7 @@ export default function Settings() {
                 {transferToken && (
                   <div className="flex gap-2">
                     <input readOnly value={transferToken} className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-xs font-mono" />
-                    <button onClick={() => navigator.clipboard.writeText(transferToken)} className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">نسخ الرمز</button>
+                    <button onClick={() => copyWithFeedback('transferToken', transferToken)} className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">{copiedField === 'transferToken' ? '✓ تم النسخ' : 'نسخ الرمز'}</button>
                   </div>
                 )}
                 <input

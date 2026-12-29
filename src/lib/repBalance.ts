@@ -23,6 +23,7 @@
  */
 import type { AppData } from '../db/storage';
 import { formatCurrency, formatBalance } from './utils';
+import { isKnownUnitCost } from './costs';
 
 
 /**
@@ -30,24 +31,43 @@ import { formatCurrency, formatBalance } from './utils';
  * واسمه بيطابق المندوب ⇒ يتحسب وموسوم، والاسم اللي بيطابق أكتر من مندوب ⇒
  * ممنوع التخمين (مايتحسبش لأي حد).
  */
+interface RepIndex { repsRef: any; length: number; ids: Set<string>; nameCounts: Map<string, number>; nameFirstId: Map<string, string> }
+const repIndexCache = new WeakMap<object, RepIndex>();
+const normRepName = (v: unknown) => String(v || '').trim().replace(/\s+/g, ' ');
+export function repIndex(data: any): RepIndex {
+  const reps = data?.representatives || [];
+  const cached = data && typeof data === 'object' ? repIndexCache.get(data) : undefined;
+  if (cached && cached.repsRef === reps && cached.length === reps.length) return cached;
+  const ids = new Set<string>(); const nameCounts = new Map<string, number>(); const nameFirstId = new Map<string, string>();
+  for (const r of reps) {
+    if (!r) continue;
+    ids.add(String(r.id));
+    const n = normRepName(r.name);
+    if (n) { nameCounts.set(n, (nameCounts.get(n) || 0) + 1); if (!nameFirstId.has(n)) nameFirstId.set(n, String(r.id)); }
+  }
+  const idx: RepIndex = { repsRef: reps, length: reps.length, ids, nameCounts, nameFirstId };
+  if (data && typeof data === 'object') repIndexCache.set(data, idx);
+  return idx;
+}
+
 export function orphanRepRecord(record: any, data: any): boolean {
   const id = record && record.representativeId;
   if (!id) return true;
-  return !(data.representatives || []).some((r: any) => r.id === id);
+  return !repIndex(data).ids.has(String(id));
 }
 
 function sameRepName(a: string | undefined, b: string | undefined): boolean {
-  const norm = (v: string | undefined) => String(v || '').trim().replace(/\s+/g, ' ');
-  const x = norm(a);
-  return x.length > 0 && x === norm(b);
+  const x = normRepName(a);
+  return x.length > 0 && x === normRepName(b);
 }
 
 export function belongsToRep(record: any, rep: { id: string; name?: string }, data: any): boolean {
   if (record && record.representativeId === rep.id) return true;
   if (!orphanRepRecord(record, data)) return false;
   if (!sameRepName(record && record.representativeName, rep.name)) return false;
-  const matches = (data.representatives || []).filter((r: any) => sameRepName(r.name, record.representativeName));
-  return matches.length === 1 && matches[0].id === rep.id;
+  const idx = repIndex(data);
+  const n = normRepName(record?.representativeName);
+  return (idx.nameCounts.get(n) || 0) === 1 && idx.nameFirstId.get(n) === String(rep.id);
 }
 
 /** B2 (U-029): مجهول تكلفة مرتجع مندوب واحد — من البنود أو حقل المرتجع، بلا عدّ مزدوج */
@@ -86,14 +106,14 @@ export function legacyRepReturnItemUnknown(data: any, ret: any, item: any): { un
     if (retDate && String(rec?.date || '') > retDate) continue;
     for (const it of rec?.items || []) {
       if (it?.productId !== item.productId) continue;
-      const c = Number(it?.unitCost) > 0 ? Number(it.unitCost) : Number(it?.unitPrice);
+      const c = Number(it?.unitCost) > 0 ? Number(it.unitCost) : (it?.costZeroKnown === true ? 0 : Number(it?.unitPrice));
       if (c > 0) costs.push(c);
     }
   }
   for (const doc of data?.openingStockDocs || []) {
     if (retDate && String(doc?.date || '') > retDate) continue;
     for (const line of [...(doc?.lines || []), ...((doc?.adjustments || []).flatMap((a: any) => a?.lines || []))]) {
-      if (line?.productId === item.productId && Number(line?.unitCost) > 0 && line?.costKnown !== false) {
+      if (line?.productId === item.productId && Number(line?.unitCost) > 0 && line?.costKnown !== false && line?.costZeroKnown !== true) {
         costs.push(Number(line.unitCost));
       }
     }
@@ -176,8 +196,9 @@ export function repOpeningRows(data: any, rep: { id: string; name?: string }): R
     for (const line of mine) {
       const qty = Number(line?.quantity) || 0;
       const cost = Number(line?.unitCost);
-      // نفس قاعدة openingTotals: مجهول صريح أو بلا تكلفة موجبة = غير معروف، مش صفر
-      if (line?.costKnown === false || line?.unitCost == null || !Number.isFinite(cost) || cost <= 0) {
+      // U-13: صفر مؤكد (هدية) معروف بقيمة صفر ولا دين؛ الفراغ القديم مجهول
+      if (line?.costKnown === false || line?.unitCost == null || !Number.isFinite(cost) || cost < 0
+        || (cost === 0 && line?.costZeroKnown !== true)) {
         unknownQty += qty;
       } else {
         value += qty * cost;
@@ -202,7 +223,8 @@ export function repOpeningRows(data: any, rep: { id: string; name?: string }): R
   return rows;
 }
 
-export function repBalance(data: AppData, repId: string): { receivedValue: number; openingValue: number; openingUnknownQty: number; openingUnknownDocs: number; returnedValue: number; paid: number; cashPaid: number; bonusTotal: number; discountTotal: number; overpaid: number; balance: number; unknownCostQty: number; unknownCostDocs: number; returnsUnknownQty: number; returnsUnknownDocs: number; balanceKnown: boolean } {
+export interface ReceiptTotalMismatch { receiptId: string; date: string; lineTotal: number; totalValue: number; diff: number }
+export function repBalance(data: AppData, repId: string): { receivedValue: number; openingValue: number; openingUnknownQty: number; openingUnknownDocs: number; returnedValue: number; paid: number; cashPaid: number; bonusTotal: number; discountTotal: number; overpaid: number; balance: number; unknownCostQty: number; unknownCostDocs: number; returnsUnknownQty: number; returnsUnknownDocs: number; balanceKnown: boolean; receiptMismatches: ReceiptTotalMismatch[]; receiptMismatchTotal: number } {
   const rep = (data.representatives || []).find((r: any) => r.id === repId);
   const receipts = (data.stockReceipts || []).filter((s: any) => belongsToRep(s, rep || { id: repId }, data));
   const returns = (data.representativeReturns || []).filter((r: any) => belongsToRep(r, rep || { id: repId }, data));
@@ -213,6 +235,10 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
   // التكلفة المجهولة تفضل مجهولة: بنعدّ وحداتها، والرصيد بيبقى «مش محسوب».
   let unknownCostQty = 0;
   let unknownCostDocs = 0;
+  // U-29: إجمالي استلام يخالف مجموع بنوده المعروفة بأكتر من قرش = تلف
+  // مسمّى والرصيد مش محسوب — لا نستبدل الإجمالي بمجموع البنود (القديم
+  // بلا بنود تكلفة يفضل بإجماليه) ولا نصفّر الفرق بصمت.
+  const receiptMismatches: ReceiptTotalMismatch[] = [];
   for (const rec of receipts as any[]) {
     // R20b (الاستلام المختلط): الفرع القديم كان بيعتبر «totalValue > 0 ⇒ كله معروف»
     // وبيبصّ على البنود بس لما الإجمالي صفر ⇒ استلام ٥@٦٠ + ٥ بلا تكلفة (totalValue 300)
@@ -225,7 +251,7 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
     // محل قديم بيشوف «الرصيد مش محسوب» بدل رقمه الصح — أسوأ من العيب الأصلي.
     // القاعدة: التكلفة معروفة لو السطر فيه `unitCost` أو `unitPrice`، أو الاستلام
     // نفسه له `totalValue` **ومفيش سطر فيه أي تكلفة** (مستند قديم شكله كده).
-    const anyLineCost = (rec.items || []).some((it: any) => Number(it?.unitCost) > 0 || Number(it?.unitPrice) > 0);
+    const anyLineCost = (rec.items || []).some((it: any) => Number(it?.unitCost) > 0 || Number(it?.unitPrice) > 0 || it?.costZeroKnown === true);
     const legacyTotal = !anyLineCost && Number(rec.totalValue) > 0;
     const legacyQty = (rec.items || []).reduce((t: number, x: any) => t + (Number(x?.quantity) || 0), 0);
     for (const item of rec.items || []) {
@@ -233,12 +259,26 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
       const unitCost = Number(item?.unitCost);
       const unitPrice = Number(item?.unitPrice);
       if (unitCost > 0) known += unitCost * qty;
+      else if (item?.costZeroKnown === true && unitCost === 0) known += 0; // U-13 هدية معروفة
       else if (unitPrice > 0) known += unitPrice * qty;
       else if (legacyTotal) known += (Number(rec.totalValue) / Math.max(1, legacyQty)) * qty;
       else unknown += qty;
     }
     if (rec.totalValue != null && rec.totalValue > 0) receivedValue += rec.totalValue;
     else receivedValue += known;
+    {
+      const allLinesKnown = (rec.items || []).length > 0 && unknown === 0 && !(Number(rec.costUnknownQty) > 0);
+      const declared = Number(rec.totalValue);
+      if (allLinesKnown && Number.isFinite(declared)
+        && Math.abs(declared - known) > 0.01) {
+        receiptMismatches.push({
+          receiptId: String(rec.id || ''), date: String(rec.date || ''),
+          lineTotal: Math.round(known * 100) / 100,
+          totalValue: Math.round(declared * 100) / 100,
+          diff: Math.round((declared - known) * 100) / 100
+        });
+      }
+    }
     unknownCostQty += Math.max(unknown, Number(rec.costUnknownQty) || 0);
     // B-05: الرسالة بتعدّ المستندات المجهولة، مش الوحدات — صاحب المتجر بيدوّر
     // على المستند اللي محتاج يكتب تكلفته، مش على عدد الوحدات.
@@ -286,8 +326,11 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
     unknownCostDocs: unknownCostDocs + returnsUnknownDocs + openingUnknownDocs,
     returnsUnknownQty,
     returnsUnknownDocs,
+    receiptMismatches,
+    receiptMismatchTotal: Math.round(receiptMismatches.reduce((sum, m) => sum + m.diff, 0) * 100) / 100,
     // مجهول أول المدة زي مجهول الاستلام: الرصيد «مش محسوب» مش رقم واثق ناقص
-    balanceKnown: unknownCostQty === 0 && returnsUnknownQty === 0 && openingUnknownQty === 0,
+    // U-29: وفرق بنود/إجمالي الاستلام كمان يمنع الحكم الواثق
+    balanceKnown: unknownCostQty === 0 && returnsUnknownQty === 0 && openingUnknownQty === 0 && receiptMismatches.length === 0,
     balance: Math.round((openingValue + receivedValue - returnedValue - paid) * 100) / 100
   };
 }
@@ -303,10 +346,15 @@ export type RepBalanceCell = { text: string; note: string; tone: 'debit' | 'cred
  * القاعدة (زي تكلفة الصنف): المجهول عمره ما يتكتب رقم. الخانة بتعرض «—»
  * مع وسم بعدد المستندات المجهولة، واللون بيبقى رمادي مش أحمر/أزرق.
  */
-export function repBalanceCell(bal: { balance: number; balanceKnown: boolean; unknownCostDocs?: number; unknownCostQty?: number }): RepBalanceCell {
+export function repBalanceCell(bal: { balance: number; balanceKnown: boolean; unknownCostDocs?: number; unknownCostQty?: number; receiptMismatches?: ReceiptTotalMismatch[] }): RepBalanceCell {
   if (!bal.balanceKnown) {
     const docs = Number(bal.unknownCostDocs) || 0;
     const qty = Number(bal.unknownCostQty) || 0;
+    const mismatches = bal.receiptMismatches || [];
+    if (mismatches.length) {
+      const m = mismatches[0];
+      return { text: '—', note: `الرصيد مش محسوب — إجمالي استلام ${m.date} (${m.totalValue}) يخالف مجموع بنوده (${m.lineTotal}) بفرق ${m.diff}${mismatches.length > 1 ? ` و${mismatches.length - 1} استلام آخر` : ''} — صحّح الاستلام`, tone: 'unknown' };
+    }
     const what = docs > 0 ? `${docs} مستند قيمته غير مقروءة` : `${qty} وحدة بتكلفة غير معروفة`;
     return { text: '—', note: `الرصيد مش محسوب — مش شامل ${what}`, tone: 'unknown' };
   }
@@ -352,6 +400,8 @@ export interface StatementRowLike {
   debit: number;
   credit: number;
   unknownQty?: number;
+  /** U-29: خلاف إجمالي/بنود — يمنع الحكم على الرصيد كالمجهول */
+  mismatchNote?: string;
 }
 
 export interface StatementPeriodOptions {
@@ -381,18 +431,21 @@ export function statementPeriod<T extends StatementRowLike>(rows: T[], opts: Sta
     .filter(r => (!toDate || r.date <= toDate) && (Number(r.unknownQty) || 0) > 0)
     .reduce((s, r) => s + (Number(r.unknownQty) || 0), 0);
 
+  const mismatchInPeriod = rows.some(r => (!toDate || r.date <= toDate) && !!r.mismatchNote);
   const balance = toDate ? periodClosing : opts.allTimeBalance;
-  const balanceKnown = toDate ? unknownInPeriodQty === 0 : opts.allTimeKnown;
+  const balanceKnown = toDate ? unknownInPeriodQty === 0 && !mismatchInPeriod : opts.allTimeKnown;
   // B5/U-074: المُرحَّل نفسه قد يكون مجهولًا (مجهول قبل «من») فلا يُطبع رقمًا،
   // والجارئ بعد أول سطر مجهول يفضل «مش محسوب» لا يرجع رقمًا واثقًا.
   const unknownBeforeQty = fromDate
     ? rows.filter(r => r.date < fromDate && (Number(r.unknownQty) || 0) > 0)
         .reduce((sum, r) => sum + (Number(r.unknownQty) || 0), 0)
     : 0;
-  const openingKnown = unknownBeforeQty === 0;
+  const mismatchBefore = fromDate
+    ? rows.some(r => r.date < fromDate && !!r.mismatchNote) : false;
+  const openingKnown = unknownBeforeQty === 0 && !mismatchBefore;
   let seenUnknown = !openingKnown;
   const periodRowsKnown = periodRows.map(r => {
-    if ((Number(r.unknownQty) || 0) > 0) seenUnknown = true;
+    if ((Number(r.unknownQty) || 0) > 0 || r.mismatchNote) seenUnknown = true;
     return !seenUnknown;
   });
 
@@ -408,6 +461,7 @@ export function statementPeriod<T extends StatementRowLike>(rows: T[], opts: Sta
     balance,
     balanceKnown,
     unknownInPeriodQty,
+    mismatchInPeriod,
     balanceAllTime: opts.allTimeBalance,
     balanceAllTimeKnown: opts.allTimeKnown
   };

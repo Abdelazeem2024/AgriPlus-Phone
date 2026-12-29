@@ -140,6 +140,43 @@ export async function daysActivationStartMs(code: string, nowMs: number = monoto
   try { await daysAnchorIo.writeFile(JSON.stringify(merged)); } catch { /* localStorage يكفي مؤقتاً */ }
   return start;
 }
+/**
+ * Band B/U-07: مرساة DAYS تدخل النسخ الثلاثة وتندمج بالأقدم ولا تتجاوز
+ * الآن أبداً — نقل نسخة لهاتف جديد ما بيجدّدش مدة منتهية ولا شغالة.
+ * DAYS7 بعد 6 أيام يفضل يوم واحد عند النقل.
+ */
+export async function readDaysAnchors(): Promise<Record<string, number>> {
+  const local = parseDaysAnchors(daysAnchorIo.getItem(DAYS_ANCHOR_KEY));
+  let file: Record<string, number> = {};
+  try { file = parseDaysAnchors(await daysAnchorIo.readFile()); } catch { /* لا ملف بعد */ }
+  const out: Record<string, number> = { ...file };
+  for (const [k, v] of Object.entries(local)) {
+    out[k] = out[k] ? Math.min(out[k], v) : v;
+  }
+  return out;
+}
+
+export async function mergeDaysAnchors(
+  incoming: Record<string, number> | null | undefined,
+  nowMs: number = monotonicNowMs()
+): Promise<Record<string, number>> {
+  const current = await readDaysAnchors();
+  const merged: Record<string, number> = { ...current };
+  if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+    for (const [k, v] of Object.entries(incoming)) {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n <= 0) continue;
+      const capped = Math.min(n, nowMs);
+      merged[k] = merged[k] ? Math.min(merged[k], capped) : capped;
+    }
+  }
+  // أي مرساة مستقبلية موجودة أصلاً بتتقص لدلوقتي — ما تتجاوزش الآن
+  for (const k of Object.keys(merged)) merged[k] = Math.min(merged[k], nowMs);
+  daysAnchorIo.setItem(DAYS_ANCHOR_KEY, JSON.stringify(merged));
+  try { await daysAnchorIo.writeFile(JSON.stringify(merged)); } catch { /* localStorage يكفي مؤقتاً */ }
+  return merged;
+}
+
 export function parseDaysType(type: string, expiry: string): number | null {
   const m = /^DAYS(\d{1,4})$/.exec(String(type || ''));
   if (!m) return null;

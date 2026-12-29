@@ -148,26 +148,63 @@ export function localDateString(d: Date = new Date()): string {
 }
 
 /**
+ * Band B/U-42: تسلسل رقم فاتورة من أي صيغة قديمة لنفس اليوم.
+ * الصيغ المعروفة: INV-YYMMDD-NNNN (الحالية)، INV-YYYYMMDD-NNNN،
+ * YYMMDD-NNNN، YYYYMMDD-NNNN، وبفواصل / أو _ بدل الشرطة. الصيغة
+ * القديمة ما تدخلش العدّ كانت بتخلي فاتورة جديدة تتصدر برقم بجانب
+ * قديم بنفس التسلسل. بيرجع التسلسل أو 0 لو الرقم مش لليوم ده.
+ */
+export function invoiceSeqForDay(number: unknown, invoiceDateIso: string): number {
+  const iso = String(invoiceDateIso || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return 0;
+  const yymmdd = iso.slice(2).replace(/-/g, '');
+  const yyyymmdd = iso.replace(/-/g, '');
+  const n = String(number ?? '').trim().toUpperCase();
+  const patterns = [
+    new RegExp(`^INV[-_/]${yymmdd}[-_/](\\d+)$`),
+    new RegExp(`^INV[-_/]${yyyymmdd}[-_/](\\d+)$`),
+    new RegExp(`^${yymmdd}[-_/](\\d+)$`),
+    new RegExp(`^${yyyymmdd}[-_/](\\d+)$`)
+  ];
+  for (const re of patterns) {
+    const m = re.exec(n);
+    if (m) {
+      const seq = parseInt(m[1], 10);
+      return Number.isFinite(seq) && seq > 0 ? seq : 0;
+    }
+  }
+  return 0;
+}
+
+/** أرضية تسلسل كل يوم من أرقام موجودة (كل الصيغ) — لعدّاد الاستيراد */
+export function invoiceSeqFloorByDay(numbers: unknown[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const raw of numbers) {
+    const n = String(raw ?? '').trim().toUpperCase();
+    const m = /^(?:INV[-_/])?(\d{6}|\d{8})[-_/](\d+)$/.exec(n);
+    if (!m) continue;
+    const dayKey = m[1].length === 8 ? m[1].slice(2) : m[1];
+    const seq = parseInt(m[2], 10);
+    if (Number.isFinite(seq) && seq > (out[dayKey] || 0)) out[dayKey] = seq;
+  }
+  return out;
+}
+
+/**
  * رقم فاتورة متسلسل لكل يوم: INV-YYMMDD-0001 ثم 0002 ...
  * نأخذ أعلى رقم مستخدم في نفس اليوم من الفواتير الموجودة ونزيد عليه واحداً،
  * فلا يتكرر الرقم أبداً (بدل الرقم العشوائي الذي كان يتكرر بلا فحص).
  */
 export function generateInvoiceNumber(existingNumbers: string[] = [], invoiceDate?: string, floorSeq = 0): string {
   // E95: رقم الفاتورة بياخد تاريخ الفاتورة نفسها، مش تاريخ النهاردة.
-  // قبل كده فاتورة متأخرة بتاريخ 20 نوفمبر كانت بتاخد INV-261212 لو اتسجلت
-  // يوم 12 ديسمبر — رقم بيكذب على تاريخ المستند وبيغلط أي مطابقة بالأرقام.
   const iso = typeof invoiceDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(invoiceDate)
     ? invoiceDate.slice(0, 10)
     : localDateString();
-  const y = iso.slice(2, 4);
-  const m = iso.slice(5, 7);
-  const d = iso.slice(8, 10);
-  const prefix = `INV-${y}${m}${d}-`;
+  const prefix = `INV-${iso.slice(2).replace(/-/g, '')}-`;
   let max = Number.isFinite(floorSeq) ? Math.max(0, Math.floor(floorSeq)) : 0;
   for (const n of existingNumbers) {
-    if (typeof n !== 'string' || !n.startsWith(prefix)) continue;
-    const seq = parseInt(n.slice(prefix.length), 10);
-    if (Number.isFinite(seq) && seq > max) max = seq;
+    const seq = invoiceSeqForDay(n, iso);
+    if (seq > max) max = seq;
   }
   return prefix + String(max + 1).padStart(4, '0');
 }

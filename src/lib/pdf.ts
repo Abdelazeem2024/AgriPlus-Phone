@@ -45,7 +45,7 @@ function safeImageSrc(value: string | undefined): string {
 
 function buildReportHtml(opts: PrintReportOptions, autoPrint: boolean): string {
   const company = opts.companyName || '';
-  const phone = opts.companyPhone || opts.subtitle || '';
+  const phone = opts.companyPhone || '';
   const thead = opts.headers.map(h => `<th>${escapeHtml(String(h))}</th>`).join('');
   const tbody = opts.rows.map(r =>
     `<tr>${r.map(c => `<td>${escapeHtml(String(c ?? ''))}</td>`).join('')}</tr>`
@@ -91,6 +91,7 @@ function buildReportHtml(opts: PrintReportOptions, autoPrint: boolean): string {
     ${company ? `<h1>${escapeHtml(company)}</h1>` : ''}
     ${phone ? `<div class="phone">${escapeHtml(phone.startsWith('هاتف') ? phone : 'هاتف: ' + phone)}</div>` : ''}
     <div class="title">${escapeHtml(opts.title)}</div>
+    ${opts.subtitle && opts.subtitle !== phone ? `<div class="phone">${escapeHtml(opts.subtitle)}</div>` : ''}
   </div>
   <table>
     <thead><tr>${thead}</tr></thead>

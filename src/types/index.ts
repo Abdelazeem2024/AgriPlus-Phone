@@ -64,6 +64,8 @@ export interface CostSlice {
   quantity: number;
   /** null = مجهولة التكلفة */
   unitCost: number | null;
+  /** U-13: صفر مؤكد صراحة (هدية/مجاني) — معروف، بخلاف الفراغ/الصفر القديم المجهول */
+  costZeroKnown?: boolean;
   date: string;
   receiptId?: string;
   layerId?: string;
@@ -84,6 +86,10 @@ export interface InvoiceItem {
   costUnknown?: boolean;
   /** شرائح FIFO المستهلكة فعلًا — أساس المرتجع والحذف والتعديل بالمصدر */
   costSlices?: CostSlice[];
+  /** U-13: costAtSale=0 هدية مؤكدة معروفة التكلفة، لا فراغ مجهول */
+  costZeroKnown?: boolean;
+  /** U-09: إجمالي البند هو الحاكم (سعر الوحدة تقريبي) — مرتجع غير مرتبط كسري */
+  totalIsGoverning?: boolean;
   productId: string;
   productName: string;
   quantity: number;
@@ -157,6 +163,10 @@ export interface Return {
   invoiceDeleted?: boolean;
   /** B2 (U-051): كاش مرتجع ملغي العميل ما رجّعوش — يفضل مديونية ويتخصم من متاح الكاش */
   cashRefundOutstanding?: number;
+  /** U-31: كاش رجّعه العميل فعلًا عند إلغاء المرتجع (جزئي أو كامل) — صريح لا مستنتج */
+  cashRefundReturnedAmount?: number;
+  /** U-31: مرتجع ملغي قديم فيه كاش مسترد وحالة ردّه غير مسجلة — مراجعة صريحة، لا تخمين */
+  cashRefundReviewNeeded?: boolean;
   /** B5/U-086: مفتاح منع تكرار النموذج — محفوظ فيُفحص بعد إعادة التشغيل */
   requestId?: string;
   /** كمية طبقات هذا المرتجع الباقية بعد القص وقت إنشائه، لكل صنف */
@@ -171,6 +181,8 @@ export interface InventoryLayer {
   unitCost: number;
   /** X-02 (r49): التكلفة مش مسجَّلة — `unitCost` صفر لأن مفيش رقم، والوسم هو الحقيقة */
   costUnknown?: boolean;
+  /** U-13: طبقة هدية تكلفتها صفر مؤكد معروف — ليست costUnknown */
+  costZeroKnown?: boolean;
   receiptId: string;
   /** مصدر التكلفة الأصلي لطبقة مستعادة (مرتجع/فاتورة) — لتعديل الاستلام بالمصدر */
   originReceiptId?: string;
@@ -183,6 +195,8 @@ export interface StockReceiptItem {
   productName: string;
   quantity: number;
   unitCost: number; // سعر الشراء لهذه الكمية
+  /** U-13: صفر مؤكد صراحة (هدية من الشركة) — معروف، والفراغ/الصفر بلا علم يبقى مجهولًا */
+  costZeroKnown?: boolean;
 }
 
 export interface StockReceipt {
@@ -245,6 +259,8 @@ export interface CompanySettings {
   logo?: string;
   currency: string;
   profitPassword: string;
+  /** U-01: تجزئة PBKDF2 لكود استرجاع الأرباح — الكود الصريح ما بيتحفظش، والتجزئة بتسافر في التصدير الشامل */
+  profitRecoveryHash?: string;
   /** نسخ احتياطي تلقائي يومي على الهاتف (Capacitor) — مفعَّل بشكل افتراضي */
   mobileAutoBackupEnabled?: boolean;
   /** قفل بصمة عند فتح التطبيق على الهاتف — معطَّل افتراضياً (يفعّله المستخدم بنفسه من الإعدادات) */
@@ -313,7 +329,9 @@ export interface RepresentativeReturn {
     /** B2/B4: وحدات مجهولة/معروفة وشرائح تكلفة بالمصدر */
     costUnknownQty?: number; knownQty?: number; knownCostTotal?: number; costSlices?: CostSlice[];
     /** 1.7.46: قيمة يدوية إجبارية لوحدات بلا طبقة تكلفة — قيمة تسوية للرصيد، لا تكلفة مخترعة */
-    manualUnitValue?: number; manualValueTotal?: number }[];
+    manualUnitValue?: number; manualValueTotal?: number;
+    /** U-13: وحدات هدية صفر مؤكد داخل هذا البند */
+    costZeroKnown?: boolean }[];
   totalValue: number; // قيمة البضاعة المرجعة (لحساب الرصيد) — المعروفة + اليدوية الموثقة
   /**
    * E-08b (r46): عدد الوحدات اللي تكلفتها غير معروفة في المرتجع ده.
@@ -344,6 +362,8 @@ export interface OpeningStockLine {
   unitCost: number | null;
   /** هل التكلفة معروفة؟ لو false فالسطر متوسّم «غير معروف» وده اللي بيحكم */
   costKnown: boolean;
+  /** U-13: unitCost=0 هدية مؤكدة معروفة (مع costKnown=true) — الفراغ القديم يبقى مجهولًا */
+  costZeroKnown?: boolean;
   supplierCompany: string;
   representativeId: string;
   representativeName: string;
@@ -369,6 +389,8 @@ export interface OpeningStockTakeRow {
   unitCost: number | null;
   /** النقص اللي اتخصم من طبقات تكلفتها مش معروفة — التكلفة مالهاش رقم أمين */
   costUnknown?: boolean;
+  /** U-13: جرد على طبقة هدية صفر مؤكد */
+  costZeroKnown?: boolean;
   /** U-032: أثر الجرد الدقيق على القيمة المعروفة/كمية المجهول (مختلط معروف+مجهول) */
   knownValueDelta?: number;
   unknownQtyDelta?: number;

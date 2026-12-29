@@ -8,6 +8,7 @@ import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { negativeStockLabel } from '../lib/stockValue';
 import { formatCurrency } from '../lib/utils';
 import { useProfitGateLocked, PROFIT_MASKED_VALUE } from '../lib/profitGate';
+import { useFocusRecord, FOCUS_ROW_CLASS } from '../lib/useFocusRecord';
 
 const emptyForm = {
   name: '',
@@ -49,6 +50,7 @@ export default function Products() {
   );
 
   useEffect(() => { setVisibleCount(50); }, [search]);
+  const focusId = useFocusRecord(filtered.map(p => p.id), setVisibleCount);
 
   const openAdd = () => {
     setEditing(null);
@@ -152,7 +154,7 @@ export default function Products() {
             {filtered.length === 0 ? (
               <tr><td colSpan={7} className="p-8 text-center text-slate-400">لا توجد أصناف</td></tr>
             ) : filtered.slice(0, visibleCount).map(p => (
-              <tr key={p.id} data-testid={`product-row-${p.id}`} className={`border-t border-slate-100 dark:border-slate-700 ${p.active === false ? 'bg-amber-50/60 dark:bg-amber-900/10' : ''}`}>
+              <tr key={p.id} data-testid={`product-row-${p.id}`} data-focus-id={p.id} className={`border-t border-slate-100 dark:border-slate-700 ${p.id === focusId ? FOCUS_ROW_CLASS : p.active === false ? 'bg-amber-50/60 dark:bg-amber-900/10' : ''}`}>
                 <td className="p-4 font-medium">
                   <span className={p.active === false ? 'line-through text-slate-400' : ''}>{p.name}</span>
                   {p.active === false && (

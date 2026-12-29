@@ -10,6 +10,11 @@ import { stockShortages, stockShortageWarning } from '../lib/stockValue';
 import type { InvoiceItem } from '../types';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
+import {
+  loadInvoiceDraft, saveInvoiceDraft, clearInvoiceDraft,
+  hasUnsavedInvoiceLines, type InvoiceDraft
+} from '../lib/invoiceDraft';
+import { installAndroidBackHandler } from '../lib/androidBack';
 
 export default function NewInvoice() {
   const { data, addInvoice, addProduct } = useApp();
@@ -25,6 +30,10 @@ export default function NewInvoice() {
   const [notes, setNotes] = useState('');
   const [items, setItems] = useState<InvoiceItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  // U-10: مسودة دائمة مشفّرة بنفس requestId — بترجع بعد قفل/خلفية/انتهاء
+  const [draftReady, setDraftReady] = useState(false);
+  const [restoredDraft, setRestoredDraft] = useState(false);
+  const restoredRef = useRef(false);
   // معرّف ثابت لهذا النموذج: لو وصلت دوسة ثانية، المتجر يرفضها كتكرار
   const requestIdRef = useRef<string>(crypto.randomUUID());
 
@@ -34,6 +43,69 @@ export default function NewInvoice() {
   const [showCustomerList, setShowCustomerList] = useState(false);
   const [qty, setQty] = useState(1);
   const [unitPrice, setUnitPrice] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    loadInvoiceDraft().then(d => {
+      if (!alive) return;
+      if (d && !restoredRef.current) {
+        restoredRef.current = true;
+        requestIdRef.current = d.requestId;
+        setCustomerId(d.customerId); setCustomerName(d.customerName);
+        setCustomerSearch(d.customerSearch || d.customerName);
+        if (d.date) setDate(d.date);
+        setDiscount(d.discount); setPaidNow(d.paidNow);
+        if (d.paidDate) setPaidDate(d.paidDate);
+        setNotes(d.notes); setItems(d.items);
+        setProductSearch(d.productSearch); setSelectedProductId(d.selectedProductId);
+        setQty(d.qty); setUnitPrice(d.unitPrice);
+        setRestoredDraft(true);
+      }
+      setDraftReady(true);
+    }).catch(() => { if (alive) setDraftReady(true); });
+    return () => { alive = false; };
+  }, []);
+
+  const currentDraft = (): InvoiceDraft => ({
+    v: 1, requestId: requestIdRef.current, savedAt: new Date().toISOString(),
+    customerId, customerName, customerSearch, date, discount, paidNow,
+    paidDate, notes, items, productSearch, selectedProductId, qty, unitPrice
+  });
+  const draftRef = useRef(currentDraft);
+  draftRef.current = currentDraft;
+
+  // حفظ تلقائي مؤجل قصير — كل تغيير، بلا خطوة من صاحب المحل
+  useEffect(() => {
+    if (!draftReady) return;
+    const timer = setTimeout(() => { void saveInvoiceDraft(draftRef.current()); }, 250);
+    (timer as any)?.unref?.();
+    return () => clearTimeout(timer);
+  }, [draftReady, customerId, customerName, customerSearch, date, discount,
+      paidNow, paidDate, notes, items, productSearch, selectedProductId, qty, unitPrice]);
+
+  // U-11: خروج بتأكيد عند سطور غير محفوظة بس؛ فارغ/محفوظ خروج مباشر.
+  // التأكيد = إلغاء صريح فالمسودة تتمسح؛ الرفض = البقاء والمسودة محفوظة.
+  const leaveInvoice = (): boolean => {
+    if (hasUnsavedInvoiceLines(draftRef.current())) {
+      if (!appConfirm('فيه سطور فاتورة مش محفوظة.\nتخرج وتلغي المسودة؟')) return true;
+      clearInvoiceDraft();
+    }
+    navigate('/invoices');
+    return true;
+  };
+  const leaveRef = useRef(leaveInvoice);
+  leaveRef.current = leaveInvoice;
+  useEffect(() => installAndroidBackHandler(() => leaveRef.current()), []);
+
+  const discardDraft = () => {
+    if (!appConfirm('مسح المسودة المحفوظة وبدء فاتورة فاضية؟')) return;
+    clearInvoiceDraft();
+    requestIdRef.current = crypto.randomUUID();
+    setCustomerId(''); setCustomerName(''); setCustomerSearch('');
+    setDiscount(0); setPaidNow(0); setNotes(''); setItems([]);
+    setProductSearch(''); setSelectedProductId(''); setQty(1); setUnitPrice(0);
+    setRestoredDraft(false);
+  };
 
   const customersFiltered = activeCustomers(data.customers).filter(c =>
     matchesSearch(customerSearch, c.name, c.phone)
@@ -178,22 +250,35 @@ export default function NewInvoice() {
     }
 
     if (ok) {
+      clearInvoiceDraft();
       // استعادة التركيز قبل التنقل (إلكترون)
       document.body.style.pointerEvents = 'auto';
       navigate('/invoices');
     }
   };
 
+  if (!draftReady) {
+    return <p className="p-6 text-center text-slate-500" data-testid="invoice-draft-loading">جاري فتح الفاتورة…</p>;
+  }
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div className="flex items-center gap-3">
-        <button onClick={() => navigate('/invoices')} className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">
+        <button onClick={leaveInvoice} data-testid="invoice-back" className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800">
           <ArrowRight className="w-5 h-5" />
         </button>
         <div>
           <h2 className="text-2xl font-bold">فاتورة بيع جديدة</h2>
         </div>
       </div>
+
+      {restoredDraft && (
+        <div data-testid="invoice-draft-banner" className="rounded-2xl border border-amber-300 bg-amber-50 dark:bg-amber-900/30 dark:border-amber-700 p-4 flex flex-wrap items-center gap-3 text-sm">
+          <span className="flex-1">مسودة فاتورة محفوظة رجعت زي ما كانت ({items.length} سطر) — كمّل وحفظ، أو امسحها وابدأ من جديد.</span>
+          <button type="button" onClick={discardDraft} data-testid="invoice-draft-discard"
+            className="px-4 py-2 rounded-xl bg-amber-600 text-white font-bold">مسح المسودة</button>
+        </div>
+      )}
 
       <div className="bg-surface rounded-2xl p-6 shadow-soft border border-slate-100 dark:border-slate-700 space-y-5">
         <div className="relative">
@@ -325,7 +410,7 @@ export default function NewInvoice() {
           <button onClick={handleSave} disabled={submitting} className="flex-1 bg-secondary text-white py-3 rounded-xl font-medium hover:bg-emerald-600 disabled:opacity-60 disabled:cursor-not-allowed">
             {submitting ? 'جاري الحفظ...' : 'حفظ فاتورة البيع'}
           </button>
-          <button onClick={() => navigate('/invoices')} className="px-6 bg-slate-100 dark:bg-slate-700 py-3 rounded-xl">إلغاء</button>
+          <button onClick={leaveInvoice} data-testid="invoice-cancel" className="px-6 bg-slate-100 dark:bg-slate-700 py-3 rounded-xl">إلغاء</button>
         </div>
       </div>
     </div>

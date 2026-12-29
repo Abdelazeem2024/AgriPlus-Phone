@@ -74,13 +74,20 @@ export function expensesByCategory(
   return [...map.values()].sort((a, b) => b.total - a.total);
 }
 
-/** صافي الربح بعد المصروفات — نفس التعديل على المعروف والمجهول. */
+/**
+ * صافي الربح بعد المصروفات.
+ * U-20: «المعروف» ربح الوحدات معروفة التكلفة فقط. لو فيه مجهول فالمصروفات
+ * تُعرض منفصلة ولا تصنع «معروفًا سالبًا» من مصروف وحده (بيع مجهول 140
+ * ومصروف 50 كان يقول المعروف ‎-50). لو الكل معروف فالصافي والمعروف بعد
+ * المصروفات رقم واحد كما كان.
+ */
 export function applyExpensesToProfit(profit: ProfitSummary, expensesTotal: number): ProfitSummary {
   const total = round2(Number(expensesTotal) || 0);
   return {
     ...profit,
     netProfit: round2(profit.netProfit - total),
-    knownProfit: round2(profit.knownProfit - total),
-    hasKnownPart: profit.hasKnownPart || total !== 0
+    knownProfit: profit.known ? round2(profit.knownProfit - total) : profit.knownProfit,
+    hasKnownPart: profit.hasKnownPart,
+    expensesTotal: total
   };
 }

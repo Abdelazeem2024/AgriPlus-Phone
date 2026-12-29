@@ -35,6 +35,35 @@ export async function encryptTextAtRest(plaintext: string): Promise<string | nul
   return ct ? ENCRYPTED_ENVELOPE_PREFIX + ct : null;
 }
 
+/**
+ * Band B/U-24: فشل تشفير داخلي ما يعدّيش بصمت. النسخ المشفرة/التلقائية
+ * بتترفض أصلاً بلا كتابة صريحة، أما قاعدة الجهاز الداخلية فبتكمل عشان
+ * شغل المحل ما يضيعش — بس بتحذير ثابت مسجل يظهر في الإعدادات لحد ما
+ * تشفير ناجح يمسحه.
+ */
+export const ENCRYPTION_WARNING_KEY = 'agri-encryption-warning';
+export interface EncryptionWarning { at: string; context: string; message: string }
+export function noteEncryptionUnavailable(context: string): void {
+  try {
+    const warning: EncryptionWarning = {
+      at: new Date().toISOString(), context,
+      message: 'تشفير الجهاز (Keystore) مش متاح دلوقتي — البيانات الداخلية محفوظة بلا تشفير جهاز مؤقتاً. اعمل نسخة مشفرة بكلمة سر البرنامج من الإعدادات واحفظها برّه الجهاز.'
+    };
+    localStorage.setItem(ENCRYPTION_WARNING_KEY, JSON.stringify(warning));
+  } catch { /* التخزين مقفول */ }
+}
+export function clearEncryptionWarning(): void {
+  try { localStorage.removeItem(ENCRYPTION_WARNING_KEY); } catch { /* ignore */ }
+}
+export function getEncryptionWarning(): EncryptionWarning | null {
+  try {
+    const raw = localStorage.getItem(ENCRYPTION_WARNING_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.message ? parsed : null;
+  } catch { return null; }
+}
+
 /** يفك ظرفاً مشفّراً — null لو المفتاح مش على الجهاز ده أو النص معدَّل */
 export async function decryptTextAtRest(envelope: string): Promise<string | null> {
   if (!isEncryptedEnvelope(envelope)) return null;
@@ -55,7 +84,7 @@ export async function readStoredText(stored: string): Promise<string | null> {
  * حالة التفعيل نفسها (مفعّل/النوع/الانتهاء) بتفضل عشان الاسترجاع على نفس
  * الجهاز ما يقفلش المحل؛ الكود نفسه مش بيتنسخ داخلياً. */
 const SECRET_KEYS = new Set([
-  'licenseCode', 'pendingLicenseCode', 'appLockPinHash', 'profitPassword', 'inviteCode',
+  'licenseCode', 'pendingLicenseCode', 'appLockPinHash', 'profitPassword', 'profitRecoveryHash', 'inviteCode',
   'inviteCodeLocal', 'deviceKey', 'agri-device-key'
 ]);
 
@@ -89,6 +118,7 @@ function collectSecretValues(data: any): string[] {
   push(data?.license?.pendingLicenseCode);
   push(data?.settings?.appLockPinHash);
   push(data?.settings?.profitPassword);
+  push(data?.settings?.profitRecoveryHash);
   push(data?.settings?.inviteCode);
   push(data?.deviceState?.inviteCodeLocal);
   return values;
@@ -108,6 +138,7 @@ export function scrubInternalBackupJson(jsonStr: string): string {
   // الدمج عند الاستيراد بياخد الأشد، وغيابها يعني ما فيش تغيير)
   if (scrubbed.deviceState && typeof scrubbed.deviceState === 'object') {
     delete scrubbed.deviceState.lockAttempts;
+    delete scrubbed.deviceState.profitAttempts;
     delete scrubbed.deviceState.inviteCodeLocal;
   }
   delete scrubbed.integrityHash;
@@ -126,7 +157,11 @@ export function scrubInternalBackupJson(jsonStr: string): string {
  */
 export async function protectInternalBackupJson(jsonStr: string): Promise<string> {
   const scrubbed = scrubInternalBackupJson(jsonStr);
-  return (await encryptTextAtRest(scrubbed).catch(() => null)) || scrubbed;
+  const encrypted = await encryptTextAtRest(scrubbed).catch(() => null);
+  if (encrypted) { clearEncryptionWarning(); return encrypted; }
+  // داخلي مجرّد الأسرار بيكمل بتحذير ثابت مسجل — مش صمت (U-24)
+  noteEncryptionUnavailable('internal-backup');
+  return scrubbed;
 }
 
 /** فك نسخة داخلية محمية — null لو مشفّرة ومفتاحها مش على الجهاز ده */
@@ -134,7 +169,7 @@ export async function unprotectInternalBackupJson(stored: string): Promise<strin
   return readStoredText(stored);
 }
 
-const SECRET_FIELD_TEXT = /("(?:licenseCode|pendingLicenseCode|appLockPinHash|profitPassword|inviteCode|inviteCodeLocal|deviceKey|agri-device-key)"\s*:\s*")[^"]*(")/g;
+const SECRET_FIELD_TEXT = /("(?:licenseCode|pendingLicenseCode|appLockPinHash|profitPassword|profitRecoveryHash|inviteCode|inviteCodeLocal|deviceKey|agri-device-key)"\s*:\s*")[^"]*(")/g;
 const LICENSE_CODE_TEXT = /AGRI2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
 const PBKDF2_TEXT = /pbkdf2\$[^\s"',}]+/g;
 

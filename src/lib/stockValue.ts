@@ -8,6 +8,7 @@
 import type { InventoryLayer, Product } from '../types';
 import { localDateString } from './utils';
 import { sortLayersFifo } from './layerCost';
+import { isKnownUnitCost } from './costs';
 
 export interface StockValuation {
   /** قيمة الطبقات المعروفة فقط */
@@ -41,7 +42,7 @@ export function valueLayers(layers: InventoryLayer[] | undefined, today?: string
     const cost = Number(layer.unitCost);
     // U-059: وسم costUnknown هو الحقيقة حتى لو unitCost موجب قديم — التقييم
     // كان بيحسبها معروفة بينما FIFO بيحسبها مجهولة (رقمان لنفس المخزون)
-    if (!Number.isFinite(cost) || cost <= 0 || (layer as any).costUnknown === true) {
+    if (!isKnownUnitCost(cost, (layer as any).costZeroKnown, (layer as any).costUnknown)) {
       out.unknownQty += qty;
       out.unknownLayers += 1;
       continue;
@@ -90,7 +91,7 @@ export function valueProductLayers(
     if (covered <= 0.00001) continue;
     remaining -= covered;
     const cost = Number(layer.unitCost);
-    if (!Number.isFinite(cost) || cost <= 0 || (layer as any).costUnknown === true) {
+    if (!isKnownUnitCost(cost, (layer as any).costZeroKnown, (layer as any).costUnknown)) {
       out.unknownQty += covered;
       out.unknownLayers += 1;
       continue;

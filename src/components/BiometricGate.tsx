@@ -11,6 +11,7 @@ import { useApp } from '../store/AppContext';
 import { setScreenSecure } from '../lib/screenGuard';
 import { decideGate } from '../lib/appLockGate';
 import RescueImport from './RescueImport';
+import LockedChildren from './LockedChildren';
 
 /**
  * بوابة فتح البرنامج على الهاتف.
@@ -36,6 +37,10 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
   const { data, storageReady, storageLoadFailed, storageWarning, retryLoadFromDatabase, updateSettings } = useApp();
   const [showRescue, setShowRescue] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
+  // U-10/U-25: بعد أول فتح الشجرة ما بتتفكش أبداً — القفل طبقة تغطية
+  // فوقها، فنموذج نص مكتوب يفضل زي ما هو (والمسودة محفوظة كمان).
+  const [everUnlocked, setEverUnlocked] = useState(false);
+  const [idleWarn, setIdleWarn] = useState(false);
   const [checking, setChecking] = useState(true);
   // 'locked' = البوابة قفلت من نفسها (خلفية/سكون) ومستنية بصمة جديدة — مش فشل تحقق
   const [state, setState] = useState<'ok' | 'failed' | 'cancelled' | 'unavailable' | 'locked'>('ok');
@@ -178,27 +183,54 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
     };
   }, [native, relockCapable]);
 
-  /** سكون ٣ دقايق بلا لمس والتطبيق في الواجهة ⇒ قفل فوري وطلب بصمة */
+  /**
+   * U-25: سكون ٣ دقايق بلا أي إدخال حقيقي ⇒ تحذير قبلها بـ٣٠ ثانية
+   * ثم قفل طبقة تغطية. التمرير/العجلة/اللمس/الكتابة كلها إدخال حقيقي
+   * بيصفّر العدّاد — القراءة والتمرير ما يقفلوش فجأة.
+   */
   const IDLE_LOCK_MS = 3 * 60 * 1000;
+  const IDLE_WARN_MS = 30 * 1000;
+  const idleResetRef = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!enabled || !unlocked) return;
-    let idle: any = null;
-    const resetIdle = () => { if (idle) clearTimeout(idle); idle = setTimeout(relock, IDLE_LOCK_MS); };
+    if (!enabled || !unlocked) { setIdleWarn(false); return; }
+    let warnTimer: any = null;
+    let lockTimer: any = null;
+    let lastReset = 0;
+    const arm = () => {
+      if (warnTimer) clearTimeout(warnTimer);
+      if (lockTimer) clearTimeout(lockTimer);
+      warnTimer = setTimeout(() => setIdleWarn(true), IDLE_LOCK_MS - IDLE_WARN_MS);
+      lockTimer = setTimeout(() => { setIdleWarn(false); relock(); }, IDLE_LOCK_MS);
+      (warnTimer as any)?.unref?.(); (lockTimer as any)?.unref?.();
+    };
+    const resetIdle = () => {
+      const now = Date.now();
+      if (now - lastReset < 1000) return; // تمرير متواصل ما يعيدش جدولة كل حدث
+      lastReset = now;
+      setIdleWarn(false);
+      arm();
+    };
+    idleResetRef.current = () => { lastReset = 0; resetIdle(); };
     const win: any = (globalThis as any).window;
-    for (const ev of ['mousedown', 'keydown', 'touchstart']) {
-      try { win?.addEventListener(ev, resetIdle, true); } catch { /* بيئة بلا window */ }
+    const events = ['pointerdown', 'mousedown', 'keydown', 'input', 'touchstart', 'touchmove', 'wheel', 'scroll'];
+    for (const ev of events) {
+      try { win?.addEventListener(ev, resetIdle, { capture: true, passive: true }); } catch { /* بيئة بلا window */ }
     }
-    resetIdle();
+    arm();
     return () => {
-      for (const ev of ['mousedown', 'keydown', 'touchstart']) {
+      for (const ev of events) {
         try { win?.removeEventListener(ev, resetIdle, true); } catch { /* */ }
       }
-      if (idle) clearTimeout(idle);
+      if (warnTimer) clearTimeout(warnTimer);
+      if (lockTimer) clearTimeout(lockTimer);
+      idleResetRef.current = null;
     };
   }, [enabled, unlocked]);
 
   // البوابة اتفتحت: مبقاش «مقفول»
-  useEffect(() => { if (unlocked) lockedRef.current = false; }, [unlocked]);
+  useEffect(() => {
+    if (unlocked) { lockedRef.current = false; setEverUnlocked(true); }
+  }, [unlocked]);
 
   /** AGP-100: طلب بصمة جديد بعد أي relock — بس والتطبيق في الواجهة */
   useEffect(() => {
@@ -215,7 +247,20 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
   // الفتح بييجي من بصمة/PIN/قفل مطفي بعد الجاهزية بس — زر الإنقاذ عمره
   // ما بيحط unlocked. بعد بصمة ناجحة في فشل تحميل، LicenseGate هي اللي
   // بتعرض التحذير/الإنقاذ المقيد.
-  if (unlocked) return <>{children}</>;
+  if (unlocked) return (
+    <>
+      {children}
+      {idleWarn && (
+        <div data-testid="idle-lock-warning" role="alert"
+          className="fixed bottom-4 inset-x-4 z-[9998] mx-auto max-w-md rounded-2xl bg-amber-100 dark:bg-amber-900/60 border border-amber-300 dark:border-amber-700 px-4 py-3 text-sm text-amber-900 dark:text-amber-100 flex items-center gap-3 shadow-xl">
+          <span className="flex-1">البرنامج هيتقفل بعد ٣٠ ثانية من غير نشاط — شغلك محفوظ كمسودة.</span>
+          <button type="button" data-testid="idle-lock-stay"
+            onClick={() => idleResetRef.current?.()}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold shrink-0">أنا هنا</button>
+        </div>
+      )}
+    </>
+  );
   // E975: إنقاذ مقيد بعد فشل مؤكد — شاشة استيراد/استرجاع بس، عمرها
   // ما بترجع children ولا بتفتح بيانات.
   if (showRescue && gate.rescueAvailable) {
@@ -242,7 +287,7 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
     : state === 'locked' ? 'البرنامج اتقفل. افتحه ببصمة الإصبع أو بالرقم السري.'
     : 'التحقق فشل. جرّب تاني — البرنامج مش هيفتح غير بعد التحقق.';
 
-  return (
+  const lockScreen = (
     <div className="fixed inset-0 z-[9999] bg-primary flex flex-col items-center justify-center gap-5 text-white px-6">
       <div className="w-20 h-20 rounded-3xl bg-white/10 flex items-center justify-center">
         {checking ? <Loader2 className="w-9 h-9 animate-spin" />
@@ -338,4 +383,15 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
       )}
     </div>
   );
+  // U-10/U-25: قفل بعد شغل = طبقة فوق الشجرة الحية، مش فكّها.
+  // قبل أول فتح مفيش شجرة أصلاً فمفيش حاجة تتغطى.
+  if (everUnlocked) {
+    return (
+      <>
+        <LockedChildren>{children}</LockedChildren>
+        {lockScreen}
+      </>
+    );
+  }
+  return lockScreen;
 }

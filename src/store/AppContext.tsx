@@ -14,11 +14,12 @@ import type {
   StockReceipt, Payment, RepresentativeReturn, CompanySettings, InventoryLayer,
   OpeningStockDoc, OpeningStockLine, OpeningStockAdjustment, OpeningStockTakeRow, OpeningEntryMode, Expense
 } from '../types';
-import { generateId, generateInvoiceNumber, localDateString, normalizeDateStr, hasTooManyDecimals, setDisplayCurrency, getDisplayCurrency } from '../lib/utils';
+import { generateId, generateInvoiceNumber, invoiceSeqForDay, localDateString, normalizeDateStr, hasTooManyDecimals, setDisplayCurrency, getDisplayCurrency } from '../lib/utils';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { validateExpense } from '../lib/expenses';
 import { normalizeNote, legacyPaymentNote, linkedCollectionsFor, linkedReturnsFor } from '../lib/legacyLink';
 import { verifyPassword, isDefaultPassword } from '../lib/password';
+import { profitGateLocked, PROFIT_LOCKED_LABEL, profitLockoutRemainingMs, profitLockoutMessage, recordProfitFailure, resetProfitFailures } from '../lib/profitGate';
 import { priceReturnItems, invoiceLineNets, invoiceLineNetsByIndex, returnedByLine, unlinkedReturnCaps } from '../lib/returnPricing';
 import { consumeLayers, sortLayersFifo, summarizeSlices, previewLayerCost } from '../lib/layerCost';
 import { belongsToRep, representativeReturnUnknownQty, legacyRepReturnItemUnknown, repOpeningRows } from '../lib/repBalance';
@@ -26,13 +27,15 @@ import { saleCostWarnings, shortageMap } from '../lib/saleCostWarnings';
 import { moneyOverLimit, qtyOverLimit, dateInRange, moneyLimitMessage, dateRangeMessage, MAX_QUANTITY } from '../lib/limits';
 import { openingDocNumber, isValidDateString, validateOpeningDoc, validateOpeningDraftMoney, validateOpeningLine, openingTotals, openingSummary, openingContext, UNKNOWN_COST_LABEL, toAsciiDigits } from '../lib/openingStock';
 import { valueLayers, stockShortages, stockShortageWarning } from '../lib/stockValue';
-import { migrateLegacyPaidField, invoicePaidTotal, linkedInvoiceCollections, invoiceRemaining, invoiceOverpaid } from '../lib/invoicePayments';
+import { migrateLegacyPaidField, invoicePaidTotal, linkedInvoiceCollections, invoiceRemaining, invoiceOverpaid, buildInvoicePaymentIndex } from '../lib/invoicePayments';
 import { activeReturns } from '../lib/returns';
 import { allocateCollection, openingBalanceRemaining, roundMoney } from '../lib/collectionAllocation';
 import { normalizeEntityName, entityNameKey, findDuplicateName, duplicateNameWarning, productNumbersError } from '../lib/entityValidation';
 import { DUPLICATE_WRITE, type WriteResult } from '../lib/duplicateWrite';
 import { replayFifoForProducts } from '../lib/fifoReplay';
-import { itemCostDetail } from '../lib/costs';
+import { itemCostDetail, isKnownUnitCost } from '../lib/costs';
+import { computeProfit, profitValueLabel } from '../lib/profit';
+import { totalExpenses, applyExpensesToProfit } from '../lib/expenses';
 
 interface AppContextType {
   data: AppData;
@@ -70,7 +73,9 @@ interface AppContextType {
   addReturn: (r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>, options?: { requestId?: string }) => boolean;
   deleteReturn: (id: string) => WriteResult;
   /** إلغاء مرتجع. لو اتدفع كاش، لازم قرار صريح: العميل رجّع المبلغ؟ (مفيش اختيار بدال المستخدم) */
-  cancelReturn: (id: string, reason: string, opts?: { cashReturned?: boolean }) => WriteResult;
+  cancelReturn: (id: string, reason: string, opts?: { cashReturned?: boolean; cashReturnedAmount?: number }) => WriteResult;
+  /** U-31: حسم كاش مرتجع ملغي قديم قيد المراجعة بمبلغ مردود صريح (جزئي/كامل/صفر) */
+  resolveCancelledReturnCash: (id: string, returnedAmount: number) => WriteResult;
   // Stock Receipts
   addStockReceipt: (s: Omit<StockReceipt, 'id' | 'createdAt' | 'totalValue'> & { paidAmount?: number }) => WriteResult;
   deleteStockReceipt: (id: string, options?: { silent?: boolean }) => WriteResult;
@@ -85,10 +90,10 @@ interface AppContextType {
   /** AGP-088: نسخ الأمان الموجودة على الجهاز (قبل الاستيراد/قبل المسح) — للاسترجاع */
   safetyBackups: () => { key: string; kind: 'pre-import' | 'pre-wipe'; at: string; bytes: number }[];
   /** AGP-088: استرجاع نسخة أمان عبر مسار الاستيراد نفسه */
-  restoreSafetyBackup: (key: string) => Promise<{ success: boolean; message: string; summary?: any }>;
+  restoreSafetyBackup: (key: string, opts?: { password?: string; acknowledgeLocks?: boolean }) => Promise<{ success: boolean; message: string; summary?: any; needsPassword?: boolean; needsAcknowledgement?: boolean; lockChanges?: string[] }>;
   cancelOpeningDoc: (id: string) => { ok: boolean; error?: string };
   addOpeningExtraLot: (docId: string, lines: OpeningStockLine[], meta?: { date?: string; createdBy?: string; notes?: string; requestId?: string }) => { ok: boolean; errors: string[] };
-  addOpeningStocktake: (docId: string, rows: { productId: string; newQty: number; unitCost?: number | null }[], meta?: { date?: string; createdBy?: string; notes?: string; requestId?: string }) => { ok: boolean; errors: string[] };
+  addOpeningStocktake: (docId: string, rows: { productId: string; newQty: number; unitCost?: number | null; costZeroKnown?: boolean }[], meta?: { date?: string; createdBy?: string; notes?: string; requestId?: string }) => { ok: boolean; errors: string[] };
   // Payments
   addPayment: (p: Omit<Payment, 'id' | 'createdAt'>) => WriteResult;
   deletePayment: (id: string, options?: { silent?: boolean }) => WriteResult;
@@ -132,6 +137,8 @@ interface AppContextType {
   redeemLicenseTransfer: (token: string, code: string, machineId: string) => Promise<{ ok: boolean; message: string }>;
   /** U-023/029/098: تصحيح يدوي موثّق لتكلفة مجهولة قديمة — بلا تخمين */
   correctUnknownCost: (issueId: string, input: CostCorrectionInput) => { ok: boolean; message: string; duplicate?: boolean };
+  /** U-01/U-14: سطر تدقيق لأحداث بوابة الأرباح (فتح/استرجاع/محاولات) بلا أي سر */
+  recordProfitAudit: (action: string, details: string) => boolean;
   // Dark mode
   darkMode: boolean;
   toggleDarkMode: () => void;
@@ -177,13 +184,14 @@ function restoreLayer(
       const q = Math.min(Math.max(0, Number(sl.quantity) || 0), Math.max(0, qty - covered));
       if (q <= 0.00001) continue;
       covered += q;
-      const known = sl.unitCost != null && Number(sl.unitCost) > 0;
+      const known = isKnownUnitCost(sl.unitCost, sl.costZeroKnown, sl.costUnknown);
       // مجهولة من طبقة حقيقية (layerId) ترجع؛ نقص بلا طبقة لا يخترع طبقة.
       if (!known && opts.skipUnknown && !(sl as any).layerId) continue;
       layers.push({
         id: generateId(), productId: item.productId, quantity: q,
         unitCost: known ? Number(sl.unitCost) : 0,
         costUnknown: known ? undefined : true,
+        ...(known && Number(sl.unitCost) === 0 ? { costZeroKnown: true } : {}),
         receiptId, originReceiptId: sl.receiptId || undefined,
         sourceLineIndex: sl.sourceLineIndex,
         date: /\d{4}-\d{2}-\d{2}/.test(String(sl.date || '')) ? String(sl.date) : date
@@ -194,27 +202,31 @@ function restoreLayer(
     }
     return;
   }
-  if (item.costAtSale != null && !(Number((item as any).costShortfallQty) > 0)) {
-    layers.push({ id: generateId(), productId: item.productId, quantity: qty, unitCost: item.costAtSale, receiptId, date });
+  if (isKnownUnitCost(item.costAtSale, (item as any).costZeroKnown, (item as any).costUnknown)
+    && !(Number((item as any).costShortfallQty) > 0)) {
+    layers.push({ id: generateId(), productId: item.productId, quantity: qty, unitCost: item.costAtSale,
+      ...((item as any).costZeroKnown === true && Number(item.costAtSale) === 0 ? { costZeroKnown: true } : {}),
+      receiptId, date } as any);
     return;
   }
   let knownQty = Math.min(qty, Math.max(0, Number(item.knownQty) || 0));
   let knownTotal = Math.max(0, Number(item.knownCostTotal) || 0);
   const rawKnownQty = Math.max(0, Number(item.knownQty) || 0);
   if (rawKnownQty > qty && rawKnownQty > 0) knownTotal = knownTotal * (qty / rawKnownQty);
-  if (!(knownQty > 0 && knownTotal > 0)) {
+  if (!(knownQty > 0 && (knownTotal > 0 || (item as any).costZeroKnown === true))) {
     const shortfall = Math.min(qty, Math.max(0, Number((item as any).costShortfallQty) || 0));
     if (Number(item.costAtSale) > 0 && shortfall > 0 && shortfall < qty) {
       knownQty = qty - shortfall;
       knownTotal = knownQty * Number(item.costAtSale);
     }
   }
-  if (knownQty > 0 && knownTotal > 0) {
+  if (knownQty > 0 && (knownTotal > 0 || (item as any).costZeroKnown === true)) {
     // B2 (U-097): تقريب سعر الوحدة كان بيخترع/يضيّع قروش: كسري 1.5 بإجمالي
     // 100 ⇒ طبقة 100.005، وإجمالي صغير 0.02 لثلاث وحدات ⇒ وحدة بسعر صفر
     // تتحوّل «مجهولة». الطبقة المعروفة بسعر الوحدة الدقيق (الإجمالي/الكمية)
     // فمجموعها = الإجمالي المعروف بالظبط مهما كانت الكمية كسرية أو صغيرة.
-    layers.push({ id: generateId(), productId: item.productId, quantity: knownQty, unitCost: knownTotal / knownQty, receiptId, date });
+    layers.push({ id: generateId(), productId: item.productId, quantity: knownQty, unitCost: knownTotal / knownQty,
+      ...(knownTotal === 0 ? { costZeroKnown: true } : {}), receiptId, date } as any);
     if (qty - knownQty > 0.00001 && !opts.skipUnknown) {
       layers.push({ id: generateId(), productId: item.productId, quantity: qty - knownQty, unitCost: 0, costUnknown: true, receiptId, date });
     }
@@ -582,18 +594,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!shouldRunMobileBackup(dataRef.current.settings, today)) return;
     let cancelled = false;
     (async () => {
-      // B1/M-040: النسخة اليومية **داخلية** مجرّدة الأسرار ومشفّرة بمفتاح
-      // الجهاز (قرار U-079) — مش شاملة بكود التفعيل؛ الشاملة هي التصدير
-      // اليدوي بس. التعليق القديم كان بيقول العكس.
+      // Band B/U-06: النسخة اليومية شاملة حرفياً ومشفرة بكلمة سر
+      // البرنامج وقابلة للنقل — وبلا كلمة سر بتترفض بلا ملف صريح.
       const { ensureDocumentsPermission } = await import('../lib/documentsPermission');
       await ensureDocumentsPermission().catch(() => false);
-      const ok = await autoBackupMobileIfNeeded(JSON.stringify(await buildCompleteBackupAsync(dataRef.current)), today);
-      if (!cancelled && ok) {
+      const result = await autoBackupMobileIfNeeded(
+        JSON.stringify(await buildCompleteBackupAsync(dataRef.current)), today,
+        dataRef.current.settings?.profitPassword || undefined);
+      if (!cancelled && result.ok) {
         updateSettings({ lastMobileBackupDate: today });
-      } else if (!cancelled && !ok) {
-        // B1/M-033: فشل النسخة اليومية ما يتبالعش — على أندرويد قديم
-        // غالباً إذن تخزين، والمحل لازم يعرف إن مفيش نسخة النهارده.
-        appAlert('النسخة اليومية ما اتحفظتش — راجع إذن التخزين ومساحة الجهاز.');
+      } else if (!cancelled && !result.ok) {
+        // فشل/رفض النسخة اليومية ما يتبالعش — برسالتها المسماة
+        appAlert(result.message || 'النسخة اليومية ما اتحفظتش — راجع إذن التخزين ومساحة الجهاز.');
       }
     })();
     return () => { cancelled = true; };
@@ -1329,9 +1341,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const auditRows = (loadData()?.auditLogs || dataRef.current.auditLogs || []);
     for (const a of auditRows) {
       if ((a as any).entity !== 'invoice' || (a as any).action !== 'create') continue;
-      const n = String((a as any).details || '');
-      if (!n.startsWith(`INV-${dayKey}-`)) continue;
-      const seq = parseInt(n.slice(n.lastIndexOf('-') + 1), 10);
+      // Band B/U-42: سطر تدقيق برقم بصيغة قديمة يدخل الأرضية زي الحالي
+      const seq = invoiceSeqForDay(String((a as any).details || ''), iso);
       if (Number.isFinite(seq) && seq > max) max = seq;
     }
     return max;
@@ -1526,6 +1537,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         costAtSale, costShortfallQty: consumed.unknownQty || undefined,
         knownCostTotal: consumed.cost > 0 ? consumed.cost : undefined,
         knownQty: knownQty > 0 ? knownQty : undefined,
+        // U-13: بيع هدية كله معروف بصفر مؤكد
+        costZeroKnown: consumed.unknownQty <= 0.00001 && knownQty > 0 && consumed.cost === 0 ? true : undefined,
         costSlices: consumed.slices,
         // R38 (PC-063): الوسم الصريح — السطر اللي فيه وحدات بلا تكلفة بيبان
         // «غير معروف» في تقارير الربح، ومش بيتحسب صفر في أي جمع.
@@ -1670,18 +1683,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // U-053: مزامنة واحدة بعد أي تحصيل/حذف — paid ثابت ٠، remaining بيخصم
   // المرتجعات، وoverpaidGap بيتحسب من المصدر الواحد. (كانت المرآة بتتكتب
   // في التحصيل و٠ في «مسدد الآن» وremaining بلا مرتجعات.)
-  const syncInvoicesAfterCollections = (collections: Collection[], onlyIds?: Set<string>, returnsOverride?: any[]) =>
-    (dataRef.current.invoices || []).map(inv => {
+  const syncInvoicesAfterCollections = (collections: Collection[], onlyIds?: Set<string>, returnsOverride?: any[]) => {
+    // U-12: فهرس واحد للمزامنة كلها
+    const payIndex = buildInvoicePaymentIndex(collections, (returnsOverride || dataRef.current.returns) as any);
+    return (dataRef.current.invoices || []).map(inv => {
       if (onlyIds && !onlyIds.has(inv.id)) return inv;
-      const rets = returnsOverride || dataRef.current.returns;
-      const gap = invoiceOverpaid(inv as any, collections, rets as any);
+      const gap = payIndex.overpaid(inv as any);
       const next: any = {
         ...inv, paid: 0,
-        remaining: invoiceRemaining(inv as any, collections, rets as any)
+        remaining: payIndex.remaining(inv as any)
       };
       if (gap > 0.005) next.overpaidGap = gap; else delete next.overpaidGap;
       return next;
     });
+  };
 
   /** تحصيل «مسدد الآن» مع تعديل الفاتورة: نفس الحفظة، مش نداءين منفصلين */
   const withPaidNow = (inv: Invoice, paidNow: number, collections: Collection[], returnsAfter?: Return[], paidDate?: string) => {
@@ -1950,7 +1965,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // حتى لو المانع تحصيل بس ومفيش مرتجع أصلًا.
         const fixes: string[] = [];
         if (linkedCollections.length) fixes.push('احذف التحصيلات');
-        if (linkedReturns.length) fixes.push('عدّل/الغِ المرتجع الساري');
+        if (linkedReturns.length) fixes.push('الغِ المرتجع الساري بسبب ثم سجّل مرتجعًا جديدًا بالكمية/القيمة الصحيحة (لا تعديل مباشر للمرتجع)');
         appAlert('لا يمكن نقل الفاتورة لعميل آخر: عليها ' + parts.join(' و') +
           ' مرتبط بالعميل الحالي. ' + fixes.join(' أو ') + ' أولاً. (المرتجع الملغي مايمنعش.)');
         return false;
@@ -2264,6 +2279,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         costAtSale, costShortfallQty: consumed.unknownQty || undefined,
         knownCostTotal: consumed.cost > 0 ? consumed.cost : undefined,
         knownQty: knownQty > 0 ? knownQty : undefined,
+        // U-13: بيع هدية كله معروف بصفر مؤكد
+        costZeroKnown: consumed.unknownQty <= 0.00001 && knownQty > 0 && consumed.cost === 0 ? true : undefined,
         costSlices: consumed.slices,
         costUnknown: consumed.unknownQty > 0 ? true : undefined
       };
@@ -2943,7 +2960,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const noHistory = (r.items || []).filter((it: any) => !hasSaleHistory(it.productId))
         .map((it: any) => it.productName);
       const priceLines = (r.items || []).map((it: any) =>
-        `${it.productName} × ${it.quantity} بسعر وحدة ${Number(it.unitPrice).toFixed(2)}` +
+        `${it.productName} × ${it.quantity} بإجمالي حاكم ${(Number(it.total) || Number(it.unitPrice) * Number(it.quantity)).toFixed(2)} (سعر وحدة تقريبي ${Number(it.unitPrice).toFixed(2)})` +
         (it.priceSourceInvoiceNumber
           ? ` (من آخر فاتورة بيع للعميل ${it.priceSourceInvoiceNumber}${it.priceSourceDate ? ` — ${it.priceSourceDate}` : ''})`
           : hasSaleHistory(it.productId) ? ' (قيمة مؤكدة/معدّلة من صاحب المحل)' : ' (قيمة يدوية — بلا فاتورة سابقة)'));
@@ -3196,16 +3213,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    * والأرباح بترجع لأن كل القارئين بيسيبوا الملغي، وحركة مخزون واحدة لكل صنف
    * وسطر تدقيق واحد.
    */
-  const cancelReturn = (id: string, reason: string, opts?: { cashReturned?: boolean }): boolean => {
+  const cancelReturn = (id: string, reason: string, opts?: { cashReturned?: boolean; cashReturnedAmount?: number }): boolean => {
     const ret = dataRef.current.returns.find(r => r.id === id);
     if (!ret) return false;
     const cashRefund = Number(ret.refundAmount || 0);
     // كاش مسترد في المرتجع: مفيش إلغاء من غير قرار صريح — الإلغاء الصامت
     // كان بيمسح أثر الكاش (لا العميل اللي دفع ولا اللي مدين).
-    if (cashRefund > 0 && (!opts || opts.cashReturned === undefined)) {
-      appAlert(`المرتجع ده اتدفع فيه ${cashRefund} كاش. حدّد الأول: العميل رجّع المبلغ الكاش؟ — «أيوه»: الكاش يرجع للخزنة والرصيد يتظبط · «لأ»: الكاش يفضل مديونية عليه.`);
+    // U-31: الرد الجزئي صريح بمبلغه؛ بلا مبلغ ولا قرار لا إلغاء
+    const cashReturnedAmount = opts?.cashReturnedAmount != null
+      ? Number(opts.cashReturnedAmount)
+      : (opts?.cashReturned === true ? cashRefund : opts?.cashReturned === false ? 0 : undefined);
+    if (cashRefund > 0 && cashReturnedAmount === undefined) {
+      appAlert(`المرتجع ده اتدفع فيه ${cashRefund} كاش. حدّد الأول: العميل رجّع المبلغ الكاش؟ — «أيوه»: الكاش يرجع للخزنة والرصيد يتظبط · «لأ»: الكاش يفضل مديونية عليه · أو اكتب المبلغ المردود جزئيًا.`);
       return false;
     }
+    if (cashReturnedAmount != null && (!Number.isFinite(cashReturnedAmount)
+      || cashReturnedAmount < -0.00001 || cashReturnedAmount > cashRefund + 0.005
+      || hasTooManyDecimals(cashReturnedAmount))) {
+      appAlert(`المبلغ المردود من الكاش لازم يكون بين صفر و${cashRefund} بخانتين عشريتين.`);
+      return false;
+    }
+    const cashOutstanding = Math.round(Math.max(0, cashRefund - (cashReturnedAmount || 0)) * 100) / 100;
     if (ret.cancelledAt) {
       appAlert('المرتجع ده ملغي بالفعل.');
       return false;
@@ -3330,7 +3358,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ...r,
               cancelledAt: now,
               cancelReason,
-              ...(cashRefund > 0 && opts?.cashReturned === false ? { cashRefundOutstanding: cashRefund } : {})
+              // U-31: حالة الكاش صريحة دائمًا بعد الإلغاء — مردود ومستحق،
+              // فلا يظهر كمراجعة قديمة عند إعادة الفتح/الاستيراد
+              ...(cashRefund > 0 ? {
+                cashRefundOutstanding: cashOutstanding,
+                cashRefundReturnedAmount: Math.round((cashReturnedAmount || 0) * 100) / 100,
+                cashRefundReviewNeeded: false
+              } : {})
             }
           : r
       ));
@@ -3354,8 +3388,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addAudit('cancel', 'return', id,
       `${ret.customerName} | ${ret.total} | السبب: ${cancelReason}`
       + (cashRefund > 0
-        ? (opts?.cashReturned === false
-          ? ` | كاش مسترد ${cashRefund} ما رجعش — مستحق على العميل من ${localDateString()}`
+        ? (cashOutstanding > 0.005
+          ? ` | كاش مسترد ${cashRefund}: رجع ${cashReturnedAmount || 0} ومستحق على العميل ${cashOutstanding} من ${localDateString()}`
           : ` | كاش مسترد ${cashRefund} رجع للخزنة`)
         : ''),
       {
@@ -3379,11 +3413,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const deleteReturn = (id: string): boolean => {
     const ret = dataRef.current.returns.find(r => r.id === id);
     if (!ret) return false;
+    // U-32: رسالة صادقة — مفيش «تعديل مرتجع» في البرنامج، فلا وعد به.
     appAlert(
-      `المرتجع بتاريخ ${ret.date} ما بيتمسحش (قرار المالك).\n`
-      + 'المتاح: عدّل الكمية أو القيمة من «تعديل المرتجع»، أو الغِ المرتجع — والملغي بيفضل في السجل.'
+      `المرتجع بتاريخ ${ret.date} ما بيتمسحش ومفيش تعديل مباشر عليه (قرار المالك: السجل يفضل كامل).\n`
+      + 'التصحيح: الغِ المرتجع بسبب مكتوب (الملغي بيفضل في السجل ومش محسوب)، وبعدها سجّل مرتجعًا جديدًا بالكمية والقيمة الصحيحة. '
+      + 'لو جزء من بضاعة المرتجع اتباع بعدها والإلغاء اترفض، سجّل البضاعة الراجعة للعميل فاتورة بيع جديدة بقيمة المرتجع.'
     );
     return false;
+  };
+
+  /**
+   * U-31: حسم مراجعة كاش مرتجع ملغي قديم. صاحب المحل يقرر المبلغ المردود
+   * فعلًا (كامل/جزئي/صفر) فيُسجَّل صراحة ويتحرك الرصيد بالمستحق فقط —
+   * قبل الحسم لا تخمين في أي اتجاه.
+   */
+  const resolveCancelledReturnCash = (id: string, returnedAmount: number): boolean => {
+    const ret = dataRef.current.returns.find(r => r.id === id);
+    if (!ret || !ret.cancelledAt) { appAlert('المرتجع الملغي مش موجود.'); return false; }
+    const refund = Number(ret.refundAmount) || 0;
+    const returned = Number(returnedAmount);
+    if (!(refund > 0) || !Number.isFinite(returned) || returned < 0
+      || returned > refund + 0.005 || hasTooManyDecimals(returned)) {
+      appAlert(`المبلغ المردود لازم يكون بين صفر و${refund} بخانتين عشريتين.`);
+      return false;
+    }
+    const outstanding = Math.round(Math.max(0, refund - returned) * 100) / 100;
+    const returnsAfter = dataRef.current.returns.map(r => r.id === id
+      ? { ...r, cashRefundReturnedAmount: Math.round(returned * 100) / 100,
+          cashRefundOutstanding: outstanding, cashRefundReviewNeeded: false }
+      : r);
+    const saved = persist({
+      ...dataRef.current,
+      returns: returnsAfter,
+      invoices: ret.invoiceId
+        ? syncInvoicesAfterCollections(dataRef.current.collections || [],
+            new Set([String(ret.invoiceId)]), returnsAfter as any[])
+        : dataRef.current.invoices
+    });
+    if (saved === false) return false;
+    addAudit('update', 'return', id,
+      `${ret.customerName} | حسم كاش مرتجع ملغي: مسترد ${refund}، رجع ${returned}، مستحق ${outstanding}`,
+      { amount: outstanding, party: ret.customerName || '', direction: 'in',
+        effectDate: String(ret.cancelledAt || ret.date).slice(0, 10) });
+    return true;
   };
 
   // استلام بضاعة + طبقات FIFO + مبلغ مسدد اختياري
@@ -3422,7 +3494,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     // F-9 (R37، قرار المالك): تكلفة صفر مسموحة (بضاعة مجانية) بس **بتأكيد صريح**
     {
-      const zeroCostItems = (s.items || []).filter((it: any) => Number(it.unitCost) === 0 || it.unitCost == null);
+      // U-13: الصفر المؤكد هدية لا يحتاج تحذير مجهول؛ الفراغ/الصفر بلا علم يحتاجه
+      const zeroCostItems = (s.items || []).filter((it: any) => (Number(it.unitCost) === 0 || it.unitCost == null) && it.costZeroKnown !== true);
       if (zeroCostItems.length) {
         const names = zeroCostItems.map((it: any) => it.productName).join('، ');
         if (!appConfirm(`⚠️ استلام بتكلفة غير مسجَّلة\n\nالأصناف: ${names}\n\nالكميات هتدخل المخزون بتكلفة **غير معروفة**، والربح عليها هيتحسب «غير معروف» لحد ما تسجّل التكلفة. هل تريد المتابعة؟`)) {
@@ -3474,7 +3547,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         productId: item.productId,
         productName: item.productName,
         quantity: item.quantity,
-        unitCost
+        unitCost,
+        ...((item as any).costZeroKnown === true && unitCost === 0 ? { costZeroKnown: true } : {})
       };
     });
     const totalValue = itemsWithCost.reduce((sum, i) => sum + i.quantity * i.unitCost, 0);
@@ -3488,7 +3562,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // فالدفعة الأكبر منه مش خطأ. بنقبل ونعلّم الجزء المجهول بدل رفض حالة حقيقية
     // (استلام مختلط 5@60 + 5 بلا تكلفة ومدفوع 400 كان مرفوض).
     const unknownCostQty = itemsWithCost
-      .filter(i => !(Number(i.unitCost) > 0))
+      .filter(i => !(Number(i.unitCost) > 0) && (i as any).costZeroKnown !== true)
       .reduce((sum, i) => sum + Number(i.quantity || 0), 0);
     if (unknownCostQty > 0.00001) {
       (s as any).costUnknownQty = unknownCostQty;
@@ -3506,8 +3580,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
     // PH-07b: تكلفة فاضية = صفر «غير معروفة» — بنقولها صريح بدل ما تتسجّل بصامت
-    if (itemsWithCost.some(i => !(Number(i.unitCost) > 0))) {
-      const zeroQty = itemsWithCost.filter(i => !(Number(i.unitCost) > 0)).reduce((sum, i) => sum + Number(i.quantity || 0), 0);
+    if (itemsWithCost.some(i => !(Number(i.unitCost) > 0) && (i as any).costZeroKnown !== true)) {
+      const zeroQty = itemsWithCost.filter(i => !(Number(i.unitCost) > 0) && (i as any).costZeroKnown !== true).reduce((sum, i) => sum + Number(i.quantity || 0), 0);
       appAlert(`تنبيه: ${zeroQty} وحدة في الاستلام بتكلفة فاضية (تسجّل «تكلفة غير معروفة»، مش صفر حقيقي). اكتب التكلفة لو معروفة.`);
     }
     const receipt: StockReceipt = {
@@ -3545,7 +3619,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // X-02 (r49): تكلفة الاستلام اللي مش مسجَّلة كانت بتتخزن طبقة `5@0` —
         // صفر معروف. أي بيع بيستهلكها كان بياخد تكلفة صفر ⇒ ربح مبالغ فيه وكأن
         // البضاعة جت ببلاش. القاعدة: مجهول بيتوسم مجهول، مش صفر.
-        costUnknown: !(Number(item.unitCost) > 0) || undefined,
+        costUnknown: (!(Number(item.unitCost) > 0) && (item as any).costZeroKnown !== true) || undefined,
+        ...((item as any).costZeroKnown === true && Number(item.unitCost) === 0 ? { costZeroKnown: true } : {}),
         receiptId: receipt.id,
         sourceLineIndex: itemIdx,
         date: s.date
@@ -3916,7 +3991,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const unitCost = item.unitCost != null
         ? Number(item.unitCost)
         : (prev && prev.unitCost != null ? Number(prev.unitCost) : 0);
-      return { productId: item.productId, productName: item.productName, quantity: item.quantity, unitCost };
+      // U-13: علم الهدية من الطلب، أو محفوظ من القديم لو التكلفة ما اتغيرتش
+      const costZeroKnown = unitCost === 0 && ((item as any).costZeroKnown === true
+        || (item.unitCost == null && (prev as any)?.costZeroKnown === true));
+      return { productId: item.productId, productName: item.productName, quantity: item.quantity, unitCost,
+        ...(costZeroKnown ? { costZeroKnown: true } : {}) };
     });
     const totalValue = itemsWithCost.reduce((sum, i) => sum + i.quantity * i.unitCost, 0);
 
@@ -3972,7 +4051,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const prev = newByProduct.get(item.productId) || { qty: 0, value: 0, knownQty: 0, knownValue: 0 };
       prev.qty += item.quantity;
       prev.value += item.quantity * item.unitCost;
-      if (Number(item.unitCost) > 0) { prev.knownQty += item.quantity; prev.knownValue += item.quantity * item.unitCost; }
+      if (isKnownUnitCost(item.unitCost, (item as any).costZeroKnown)) { prev.knownQty += item.quantity; prev.knownValue += item.quantity * item.unitCost; }
       newByProduct.set(item.productId, prev);
     }
     let rebuiltLayers = layers.filter(l => l.receiptId !== old.id);
@@ -4002,7 +4081,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const unitCost = Number(item.unitCost) || 0;
         rebuiltLayers.push({
           id: generateId(), productId, quantity: onShelf, unitCost,
-          costUnknown: !(unitCost > 0) || undefined,
+          costUnknown: (!(unitCost > 0) && (item as any).costZeroKnown !== true) || undefined,
+          ...((item as any).costZeroKnown === true && unitCost === 0 ? { costZeroKnown: true } : {}),
           receiptId: old.id, sourceLineIndex: itemIdx, date: s.date
         } as any);
       }
@@ -4028,6 +4108,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       newCostByProduct.set(productId, agg.knownQty > 0 ? agg.knownValue / agg.knownQty : 0);
     }
     // تكلفة جديدة لسطر مصدر بعينه: نفس ترتيب ظهور الصنف في الجديد
+    const newLineForSlice = (productId: string, sourceLineIndex?: number): any => {
+      const oldLines = old.items.map((it: any, idx: number) => ({ it, idx })).filter(x => x.it.productId === productId);
+      const newLines = itemsWithCost.filter(it => it.productId === productId);
+      if (!newLines.length) return null;
+      const occ = sourceLineIndex != null ? oldLines.findIndex(x => x.idx === sourceLineIndex) : -1;
+      return occ >= 0 && occ < newLines.length ? newLines[occ] : newLines[newLines.length - 1];
+    };
     const newCostForSlice = (productId: string, sourceLineIndex?: number): number => {
       const oldLines = old.items.map((it: any, idx: number) => ({ it, idx })).filter(x => x.it.productId === productId);
       const newLines = itemsWithCost.filter(it => it.productId === productId);
@@ -4040,14 +4127,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!Array.isArray(item.costSlices) || !item.costSlices.some((sl: any) => sl.receiptId === old.id)) return null;
       const slices = item.costSlices.map((sl: any) => {
         if (sl.receiptId !== old.id) return sl;
-        const nc = newCostForSlice(item.productId, sl.sourceLineIndex);
-        return { ...sl, unitCost: nc > 0 ? nc : null, date: s.date };
+        const nl = newLineForSlice(item.productId, sl.sourceLineIndex);
+        const nc = nl ? Number(nl.unitCost) || 0 : 0;
+        const known = isKnownUnitCost(nc, nl?.costZeroKnown);
+        const out: any = { ...sl, unitCost: known ? nc : null, date: s.date };
+        if (known && nc === 0) out.costZeroKnown = true; else delete out.costZeroKnown;
+        delete out.costUnknown;
+        return out;
       });
       const sum = summarizeSlices(slices);
       const qty = Number(item.quantity) || 0;
       return { ...item, costSlices: slices,
         knownQty: sum.knownQty > 0 ? sum.knownQty : undefined,
         knownCostTotal: sum.knownCostTotal > 0 ? sum.knownCostTotal : undefined,
+        costZeroKnown: sum.unknownQty <= 0.00001 && sum.knownQty > 0 && sum.knownCostTotal === 0 ? true : undefined,
         costShortfallQty: sum.unknownQty > 0 ? sum.unknownQty : undefined,
         costUnknown: sum.unknownQty > 0 ? true : undefined,
         costAtSale: sum.unknownQty > 0 ? null : (qty > 0 ? sum.knownCostTotal / qty : item.costAtSale) };
@@ -4105,9 +4198,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // طبقات مرتجع عميل أصلها هذا الاستلام تتسعّر بتكلفته الجديدة
       for (const l of rebuiltLayers) {
         if ((l as any).originReceiptId === old.id) {
-          const nc = newCostForSlice(l.productId, (l as any).sourceLineIndex);
+          const nl = newLineForSlice(l.productId, (l as any).sourceLineIndex);
+          const nc = nl ? Number(nl.unitCost) || 0 : 0;
           l.unitCost = nc;
-          (l as any).costUnknown = nc > 0 ? undefined : true;
+          (l as any).costUnknown = isKnownUnitCost(nc, nl?.costZeroKnown) ? undefined : true;
+          (l as any).costZeroKnown = nl?.costZeroKnown === true && nc === 0 ? true : undefined;
           l.date = s.date;
         }
       }
@@ -4162,13 +4257,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const items = (r.items || []).map((it: any) => {
           if (!Array.isArray(it.costSlices) || !it.costSlices.some((sl: any) => sl.receiptId === old.id)) return it;
           anySlice = true; changed = true;
-          const slices = it.costSlices.map((sl: any) => sl.receiptId === old.id
-            ? { ...sl, unitCost: newCostForSlice(it.productId, sl.sourceLineIndex) > 0 ? newCostForSlice(it.productId, sl.sourceLineIndex) : null, date: s.date }
-            : sl);
+          const slices = it.costSlices.map((sl: any) => {
+            if (sl.receiptId !== old.id) return sl;
+            const nl = newLineForSlice(it.productId, sl.sourceLineIndex);
+            const nc = nl ? Number(nl.unitCost) || 0 : 0;
+            const known = isKnownUnitCost(nc, nl?.costZeroKnown);
+            const out: any = { ...sl, unitCost: known ? nc : null, date: s.date };
+            if (known && nc === 0) out.costZeroKnown = true; else delete out.costZeroKnown;
+            return out;
+          });
           const sum = summarizeSlices(slices);
           const qty = Number(it.quantity) || 0;
           return { ...it, costSlices: slices, unitPrice: qty > 0 ? sum.knownCostTotal / qty : 0,
             knownQty: sum.knownQty || undefined, knownCostTotal: sum.knownCostTotal || undefined,
+            costZeroKnown: sum.unknownQty <= 0.00001 && sum.knownQty > 0 && sum.knownCostTotal === 0 ? true : undefined,
             costUnknownQty: sum.unknownQty > 0 ? sum.unknownQty : undefined };
         });
         if (!changed) return r;
@@ -4223,7 +4325,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ...s,
       items: itemsWithCost,
       totalValue,
-      costUnknownQty: itemsWithCost.filter(i => !(Number(i.unitCost) > 0))
+      costUnknownQty: itemsWithCost.filter(i => !(Number(i.unitCost) > 0) && (i as any).costZeroKnown !== true)
         .reduce((sum, i) => sum + (Number(i.quantity) || 0), 0) || undefined,
       id: old.id,
       createdAt: old.createdAt
@@ -4313,6 +4415,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return false;
         }
         fifoReplayNote = ` — إعادة FIFO ما اتعملتش (${replay.reason || ''}) والنقل لا يعبر بيعًا`;
+      }
+    }
+    // U-33: تعديل تكلفة استلام يعيد تسعير ربح قديم — تأكيد صريح قبل الحفظ
+    // يعرض الربح قبل/بعد (بالمصروفات نفسها) وسطور التكلفة المتغيرة.
+    // الإلغاء = لا حفظ إطلاقًا.
+    {
+      const costChanges: string[] = [];
+      const maxLines = Math.max(old.items.length, itemsWithCost.length);
+      for (let i = 0; i < maxLines; i++) {
+        const o: any = old.items[i]; const n: any = itemsWithCost[i];
+        const oCost = o ? Number(o.unitCost) || 0 : null;
+        const nCost = n ? Number(n.unitCost) || 0 : null;
+        const oGift = o?.costZeroKnown === true; const nGift = n?.costZeroKnown === true;
+        if (oCost !== nCost || oGift !== nGift) {
+          costChanges.push(`${(n || o)?.productName || ''}: تكلفة الوحدة ${oCost ?? '—'}${oGift ? ' (هدية مؤكدة)' : ''} ← ${nCost ?? '—'}${nGift ? ' (هدية مؤكدة)' : ''}`);
+        }
+      }
+      if (costChanges.length) {
+        const expenses = totalExpenses(dataRef.current.expenses as any);
+        const fmt = (v: number) => `${Math.round(v * 100) / 100} ${getDisplayCurrency()}`;
+        const before = applyExpensesToProfit(
+          computeProfit(dataRef.current.invoices as any, dataRef.current.returns as any, dataRef.current.products), expenses);
+        const after = applyExpensesToProfit(
+          computeProfit(invoicesNext as any, returnsNext as any, products as any), expenses);
+        const beforeLabel = profitValueLabel(before, fmt);
+        const afterLabel = profitValueLabel(after, fmt);
+        if (beforeLabel !== afterLabel || Math.abs(before.netProfit - after.netProfit) > 0.005) {
+          if (!appConfirm(
+            `تعديل تكلفة الاستلام هيعيد تسعير ربح بيعات قديمة من نفس الاستلام.\n`
+            + costChanges.join('\n')
+            + `\nصافي الربح قبل التعديل: ${beforeLabel}`
+            + `\nصافي الربح بعد التعديل: ${afterLabel}`
+            + `\n\nموافق يعني الحفظ بالأثر ده. الإلغاء يعني مفيش أي تغيير يتحفظ.`
+          )) return false;
+        }
       }
     }
     let overpaidAuditGap = 0;
@@ -4582,12 +4719,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const approvedLines: OpeningStockLine[] = doc.lines.map(line => {
       const qty = Number(line.quantity) || 0;
-      const unknown = line.costKnown === false || line.unitCost == null;
+      const unknown = line.costKnown === false || line.unitCost == null
+        || (Number(line.unitCost) === 0 && line.costZeroKnown !== true);
       const unitCost = unknown ? 0 : Number(line.unitCost);
       const layerId = generateId();
       layers.push({
         id: layerId, productId: line.productId, quantity: qty,
-        unitCost, costUnknown: unknown || undefined, receiptId: doc.id, date: doc.date
+        unitCost, costUnknown: unknown || undefined,
+        ...(!unknown && unitCost === 0 ? { costZeroKnown: true } : {}),
+        receiptId: doc.id, date: doc.date
       } as any);
       const movementId = generateId();
       movements.push({
@@ -4668,10 +4808,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const builtLines: OpeningStockLine[] = lines.map(line => {
       const qty = Number(line.quantity) || 0;
-      const unknown = line.costKnown === false || line.unitCost == null;
+      const unknown = line.costKnown === false || line.unitCost == null
+        || (Number(line.unitCost) === 0 && line.costZeroKnown !== true);
       const unitCost = unknown ? 0 : Number(line.unitCost);
       const layerId = generateId();
-      layers.push({ id: layerId, productId: line.productId, quantity: qty, unitCost, costUnknown: unknown || undefined, receiptId: doc.id, date } as any);
+      layers.push({ id: layerId, productId: line.productId, quantity: qty, unitCost, costUnknown: unknown || undefined,
+        ...(!unknown && unitCost === 0 ? { costZeroKnown: true } : {}), receiptId: doc.id, date } as any);
       const movementId = generateId();
       movements.push({
         id: movementId, createdAt: now, productId: line.productId, productName: line.productName,
@@ -4725,7 +4867,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    * طبقات FIFO — نفس ترتيب البيع بالظبط.
    */
   const addOpeningStocktake = (
-    docId: string, rows: { productId: string; newQty: number; unitCost?: number | null }[],
+    docId: string, rows: { productId: string; newQty: number; unitCost?: number | null; costZeroKnown?: boolean }[],
     meta: { date?: string; createdBy?: string; notes?: string; requestId?: string } = {}
   ): { ok: boolean; errors: string[] } => {
     const base = loadData();
@@ -4809,13 +4951,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         continue;
       }
       if (diff > 0) {
-        const known = row.unitCost != null && Number(row.unitCost) > 0;
+        const known = isKnownUnitCost(row.unitCost, row.costZeroKnown);
         rowCostUnknown = !known;
-        if (known) { knownValueDelta = roundMoney(diff * Number(row.unitCost)); products = products.map(p => p.id === product.id ? { ...p, purchasePrice: Number(row.unitCost) } : p); }
+        if (known) { knownValueDelta = roundMoney(diff * Number(row.unitCost)); if (Number(row.unitCost) > 0) products = products.map(p => p.id === product.id ? { ...p, purchasePrice: Number(row.unitCost) } : p); }
         else unknownQtyDelta = diff;
         layers.push({
           id: generateId(), productId: product.id, quantity: diff,
           unitCost: known ? Number(row.unitCost) : 0, costUnknown: known ? undefined : true,
+          ...(known && Number(row.unitCost) === 0 ? { costZeroKnown: true } : {}),
           receiptId: doc.id, date
         } as any);
       } else {
@@ -4837,7 +4980,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           remaining -= take;
           takenQty += take;
           const layerCost = Number(layer.unitCost) || 0;
-          if (layerCost > 0) takenValue += take * layerCost;
+          if (isKnownUnitCost(layerCost, (layer as any).costZeroKnown, (layer as any).costUnknown)) takenValue += take * layerCost;
           else unknownTaken += take;
         }
         // النقص اللي الطبقات ما غطتهوش أصلاً (رصيد أكبر من مجموع الطبقات) تكلفته
@@ -4877,7 +5020,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         productId: product.id, productName: product.name, oldQty, newQty, diff,
         unitCost: rowCost,
         knownValueDelta, unknownQtyDelta,
-        ...(rowCostUnknown ? { costUnknown: true } : {})
+        ...(rowCostUnknown ? { costUnknown: true } : {}),
+        ...(!rowCostUnknown && rowCost === 0 ? { costZeroKnown: true } : {})
       });
     }
 
@@ -5215,6 +5359,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       (item as any).knownQty = Math.max(0, Number(item.quantity) - consumedRep.unknownQty);
       (item as any).knownCostTotal = consumedRep.cost;
+      // U-13: مرتجع هدية كله معروف بصفر — دينه صفر والرصيد محسوب
+      if (consumedRep.unknownQty <= 0.00001 && consumedRep.knownQty > 0 && consumedRep.cost === 0) {
+        (item as any).costZeroKnown = true;
+      } else delete (item as any).costZeroKnown;
       // 1.7.46: القيمة اليدوية قيمة تسوية تنقص رصيد المندوب وتدخل
       // totalValue، لكنها ليست تكلفة: knownQty/knownCostTotal والطبقات
       // يفضلوا بلا اختراع، والمجهول موسوم كما هو.
@@ -5372,11 +5520,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
     // الكلمة بقت hash — المقارنة المباشرة كانت هتفشل دايمًا (E16)
+    if (profitLockoutRemainingMs() > 0) { appAlert(profitLockoutMessage()); return false; }
     const passCheck = await verifyPassword(password, dataRef.current.settings.profitPassword);
     if (!passCheck.ok) {
-      appAlert('كلمة مرور الأرباح غير صحيحة');
+      recordProfitFailure();
+      appAlert(profitLockoutRemainingMs() > 0
+        ? `كلمة مرور الأرباح غير صحيحة. ${profitLockoutMessage()}`
+        : 'كلمة مرور الأرباح غير صحيحة');
       return false;
     }
+    resetProfitFailures();
     // E15: كلمة تأكيد مكتوبة بدل ضغطتين
     if (confirmWord !== 'حذف') {
       appAlert('للحذف اكتب كلمة «حذف» في خانة التأكيد.');
@@ -5633,7 +5786,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    * بلا تدقيق ولا تدقيق بلا تصحيح. الانعكاس على رصيد/كشف/ربح/مخزون
    * بييجي من اشتقاقهم كلهم من نفس البيانات بعد تصحيح المصدر.
    */
+  const recordProfitAudit = (action: string, details: string): boolean => {
+    const next = {
+      ...dataRef.current,
+      auditLogs: [{
+        id: generateId(), action, entity: 'profitGate', entityId: '',
+        details, timestamp: new Date().toISOString(), amount: null
+      }, ...(dataRef.current.auditLogs || [])]
+    } as AppData;
+    return persist(next);
+  };
+
   const correctUnknownCost = (issueId: string, input: CostCorrectionInput): { ok: boolean; message: string } => {
+    // U-05: تصحيح تكلفة مجهولة بيحرّك الربح (مثال الشيت: 2000←2900)
+    // فهو خلف بوابة أرباح مفتوحة، والرفض في المتجر نفسه مش الواجهة
+    // بس — أي مستدعٍ تاني بيترفض وبيتسجل في التدقيق.
+    if (profitGateLocked(dataRef.current.settings)) {
+      recordProfitAudit('unknown_cost_correction_rejected_locked',
+        'رفض تصحيح تكلفة مجهولة وبوابة الأرباح مقفولة');
+      return { ok: false, message: `${PROFIT_LOCKED_LABEL} — افتح صفحة الأرباح بكلمة المرور الأول وبعدها صحّح التكلفة.` };
+    }
     const result = applyUnknownCostCorrection(dataRef.current, issueId, input);
     if (!result.ok || !result.data || !result.audit) return { ok: false, message: result.message };
     const next = result.data as AppData;
@@ -5753,14 +5925,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addInvoice, updateInvoice: guarded('updateInvoice', updateInvoice, { stateScoped: true }), deleteInvoice: guarded('deleteInvoice', deleteInvoice),
       addCollection: guarded('addCollection', addCollection), deleteCollection: guarded('deleteCollection', deleteCollection),
       addExpense: guarded('addExpense', addExpense), updateExpense: guarded('updateExpense', updateExpense), deleteExpense: guarded('deleteExpense', deleteExpense),
-      addReturn, deleteReturn: guarded('deleteReturn', deleteReturn), cancelReturn: guarded('cancelReturn', cancelReturn),
+      addReturn, deleteReturn: guarded('deleteReturn', deleteReturn), cancelReturn: guarded('cancelReturn', cancelReturn), resolveCancelledReturnCash: guarded('resolveCancelledReturnCash', resolveCancelledReturnCash),
       addStockReceipt: guarded('addStockReceipt', addStockReceipt), deleteStockReceipt: guarded('deleteStockReceipt', deleteStockReceipt), updateStockReceipt: guarded('updateStockReceipt', updateStockReceipt, { stateScoped: true }), addPayment: guarded('addPayment', addPayment), deletePayment: guarded('deletePayment', deletePayment), updatePayment: guarded('updatePayment', updatePayment, { stateScoped: true }),
       createOpeningDoc, updateOpeningDoc, deleteOpeningDoc, approveOpeningDoc, previewOpeningDoc, cancelOpeningDoc,
       safetyBackups: listSafetyBackups, restoreSafetyBackup: restoreSafetyBackupDb,
       addOpeningExtraLot, addOpeningStocktake,
       addRepresentativeReturn: guarded('addRepresentativeReturn', addRepresentativeReturn), deleteRepresentativeReturn: guarded('deleteRepresentativeReturn', deleteRepresentativeReturn),
       updateSettings: guarded('updateSettings', updateSettings, { stateScoped: true }), clearAllData,
-      trialDaysLeft, licenseValid, activateLicense, activateLicenseSecure, deactivateLicense, issueLicenseTransfer, redeemLicenseTransfer, correctUnknownCost: guarded('correctUnknownCost', correctUnknownCost, { stateScoped: true }),
+      trialDaysLeft, licenseValid, activateLicense, activateLicenseSecure, deactivateLicense, issueLicenseTransfer, redeemLicenseTransfer, correctUnknownCost: guarded('correctUnknownCost', correctUnknownCost, { stateScoped: true }), recordProfitAudit,
       storageReady, storageLoadFailed, storageRescueKind, storageWarning, integrityNotice, dismissIntegrityNotice: () => { dismissIntegrityNoticeDb(); setIntegrityNotice(null); },
       dateMigrationNotice, dismissDateMigrationNotice: () => setDateMigrationNotice(null), continueOnLocalCopy, retryLoadFromDatabase, storageMode,
       darkMode, toggleDarkMode

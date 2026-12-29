@@ -25,7 +25,8 @@ export interface CostWarningItem {
   knownCostTotal?: number;
   knownQty?: number;
   costShortfallQty?: number;
-  costSlices?: Array<{ quantity: number; unitCost: number | null }>;
+  costSlices?: Array<{ quantity: number; unitCost: number | null; costZeroKnown?: boolean; costUnknown?: boolean }>;
+  costZeroKnown?: boolean;
 }
 
 const money = (n: number) => Math.round(n * 100) / 100;
@@ -40,7 +41,7 @@ function knownPart(item: CostWarningItem): { knownQty: number; unit: number | nu
       const q = Math.min(Math.max(0, Number(sl.quantity) || 0), Math.max(0, qty - covered));
       if (q <= 0) continue;
       covered += q;
-      if (sl.unitCost != null && Number(sl.unitCost) > 0) { knownQty += q; knownTotal += q * Number(sl.unitCost); }
+      if (sl.unitCost != null && (Number(sl.unitCost) > 0 || sl.costZeroKnown === true) && sl.costUnknown !== true) { knownQty += q; knownTotal += q * Number(sl.unitCost); }
     }
     return { knownQty, unit: knownQty > 0 ? money(knownTotal / knownQty) : null };
   }
@@ -48,14 +49,16 @@ function knownPart(item: CostWarningItem): { knownQty: number; unit: number | nu
   let knownTotal = Math.max(0, Number(item.knownCostTotal) || 0);
   const rawKnownQty = Math.max(0, Number(item.knownQty) || 0);
   if (rawKnownQty > qty && rawKnownQty > 0) knownTotal = knownTotal * (qty / rawKnownQty);
-  if (!(knownQty > 0 && knownTotal > 0)) {
+  if (!(knownQty > 0 && (knownTotal > 0 || item.costZeroKnown === true))) {
     const shortfall = Math.min(qty, Math.max(0, Number(item.costShortfallQty) || 0));
     if (Number(item.costAtSale) > 0 && shortfall < qty) {
       knownQty = qty - shortfall;
       knownTotal = knownQty * Number(item.costAtSale);
+    } else if (item.costZeroKnown === true && Number(item.costAtSale) === 0 && shortfall < qty) {
+      knownQty = qty - shortfall; knownTotal = 0;
     } else { knownQty = 0; knownTotal = 0; }
   }
-  return { knownQty, unit: knownQty > 0 && knownTotal > 0 ? money(knownTotal / knownQty) : null };
+  return { knownQty, unit: knownQty > 0 ? money(knownTotal / knownQty) : null };
 }
 
 export function saleCostWarnings(

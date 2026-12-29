@@ -17,6 +17,7 @@ import { formatCurrency, formatDate, localDateString } from '../lib/utils';
 import activeProducts from '../lib/productList';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { printRtlReport } from '../lib/pdf';
+import { useProfitGateLocked, profitGateLocked, PROFIT_MASKED_VALUE, PROFIT_LOCKED_LABEL } from '../lib/profitGate';
 import { saveFileOnDevice } from '../lib/saveFile';
 import {
   emptyOpeningLine, parseOpeningCost, toAsciiDigits, parseDecimalInput, isAmbiguousDecimalInput, isValidDateString,
@@ -51,7 +52,10 @@ async function downloadText(filename: string, text: string) {
 }
 
 /** خلية التكلفة: تقرا عربي وهندي، وبتسأل عند الالتباس بدل ما تخمّن */
-function CostCell({ line, onChange }: { line: OpeningStockLine; onChange: (patch: Partial<OpeningStockLine>) => void }) {
+function CostCell({ line, onChange, locked = false }: { line: OpeningStockLine; onChange: (patch: Partial<OpeningStockLine>) => void; locked?: boolean }) {
+  // U-04: تكلفة محفوظة وبوابة الأرباح مقفولة = مقنّعة ومعطّلة، مش معروضة.
+  // سطر جديد فاضي يقدر يتكتب (نقط) من غير ما يكشف تكلفة قديمة.
+  const existingLocked = locked && line.unitCost != null && line.costKnown !== false;
   const [text, setText] = useState<string>(line.costKnown === false ? '' : (line.unitCost == null ? '' : String(line.unitCost)));
   const [problem, setProblem] = useState<string>('');
   const [candidates, setCandidates] = useState<number[]>([]);
@@ -66,7 +70,7 @@ function CostCell({ line, onChange }: { line: OpeningStockLine; onChange: (patch
       return;
     }
     const parsed = parseOpeningCost(raw);
-    if (parsed.kind === 'known') onChange({ unitCost: parsed.value, costKnown: true });
+    if (parsed.kind === 'known') onChange({ unitCost: parsed.value, costKnown: true, costZeroKnown: parsed.value === 0 ? line.costZeroKnown : false });
     else if (parsed.kind === 'unknown') onChange({ unitCost: null, costKnown: false });
     else if (parsed.kind === 'ambiguous') setCandidates(parsed.candidates);
     else setProblem(parsed.message);
@@ -76,16 +80,18 @@ function CostCell({ line, onChange }: { line: OpeningStockLine; onChange: (patch
     <div className="min-w-[9rem]">
       <div className="flex items-center gap-1">
         <input
-          value={line.costKnown === false ? '' : text}
+          type={locked ? 'password' : 'text'}
+          value={existingLocked ? PROFIT_MASKED_VALUE : (line.costKnown === false ? '' : text)}
           onChange={e => commit(e.target.value)}
-          disabled={line.costKnown === false}
+          disabled={line.costKnown === false || existingLocked}
           inputMode="decimal"
-          placeholder={line.costKnown === false ? UNKNOWN_COST_LABEL : 'التكلفة'}
+          placeholder={line.costKnown === false ? UNKNOWN_COST_LABEL : (existingLocked ? PROFIT_MASKED_VALUE : 'التكلفة')}
           className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-sm outline-none disabled:opacity-60"
         />
         <label className="flex items-center gap-1 text-[11px] whitespace-nowrap text-slate-500">
           <input
             type="checkbox"
+            disabled={existingLocked}
             checked={line.costKnown === false}
             onChange={e => {
               setProblem(''); setCandidates([]);
@@ -95,6 +101,13 @@ function CostCell({ line, onChange }: { line: OpeningStockLine; onChange: (patch
           />
           غير معروفة
         </label>
+        {line.costKnown !== false && Number(line.unitCost) === 0 && (
+          <label className="flex items-center gap-1 text-[11px] whitespace-nowrap text-slate-500">
+            <input type="checkbox" checked={line.costZeroKnown === true}
+              onChange={e => onChange({ unitCost: 0, costKnown: true, costZeroKnown: e.target.checked })} />
+            هدية صفر مؤكدة
+          </label>
+        )}
       </div>
       {candidates.length > 0 && (
         <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
@@ -156,6 +169,11 @@ export default function OpeningStock() {
   // استخدم شاشة التجميع على المستند ده → المستند بيتسجّل «مجمّع»
   const [groupedUsed, setGroupedUsed] = useState(false);
   const [hideMoney, setHideMoney] = useState(false);
+  // U-04: بوابة الأرباح على كل أسطح أول المدة — شاشة وطباعة وCSV.
+  // الفحص الطازج وقت الطباعة/التصدير في printDoc/exportCsv تحت.
+  const profitLocked = useProfitGateLocked(data.settings);
+  const moneyHidden = hideMoney || profitLocked;
+  const maskMoney = (v: string) => (profitLocked ? PROFIT_MASKED_VALUE : v);
   const [showImport, setShowImport] = useState(false);
   const [importText, setImportText] = useState('');
   const [importReport, setImportReport] = useState<{ problems: string[]; ambiguities: { rowNumber: number; raw: string; candidates: number[]; key: string; field: string }[] } | null>(null);
@@ -345,14 +363,15 @@ export default function OpeningStock() {
   };
 
   const printDoc = (doc: OpeningStockDoc) => {
-    const headers = hideMoney
+    const hideMoneyNow = hideMoney || profitGateLocked(data.settings);
+    const headers = hideMoneyNow
       ? ['الصنف', 'الوحدة', 'الكمية', 'المورد', 'المندوب', 'التشغيلة', 'الانتهاء', 'ملاحظات']
       : ['الصنف', 'الوحدة', 'الكمية', 'التكلفة', 'القيمة', 'المورد', 'المندوب', 'التشغيلة', 'الانتهاء', 'ملاحظات'];
     const lineRows = doc.lines.map(l => {
       const unknown = l.costKnown === false || l.unitCost == null;
       const base = [l.productName, l.unit, l.quantity];
       const tail = [l.supplierCompany, l.representativeName, l.batchNumber, l.expiryDate, l.notes];
-      return hideMoney
+      return hideMoneyNow
         ? [...base, ...tail]
         : [...base, unknown ? UNKNOWN_COST_LABEL : String(l.unitCost), unknown ? '—' : (Number(l.unitCost) || 0) * (Number(l.quantity) || 0), ...tail];
     });
@@ -365,7 +384,7 @@ export default function OpeningStock() {
         const unknown = line.costKnown === false || line.unitCost == null;
         const base = [line.productName, line.unit, line.quantity];
         const tail = [line.supplierCompany, line.representativeName, line.batchNumber, line.expiryDate, `دفعة إضافية ${adj.date}`];
-        adjustmentRows.push(hideMoney ? [...base, ...tail]
+        adjustmentRows.push(hideMoneyNow ? [...base, ...tail]
           : [...base, unknown ? UNKNOWN_COST_LABEL : String(line.unitCost), unknown ? '—' : (Number(line.unitCost) || 0) * (Number(line.quantity) || 0), ...tail]);
       }
       for (const row of adj.stocktake || []) {
@@ -373,7 +392,7 @@ export default function OpeningStock() {
         const unknownCost = (row as any).costUnknown === true || row.unitCost == null;
         const base = [row.productName, '—', row.diff];
         const tail = ['', '', '', '', `تسوية جرد ${adj.date} (${row.oldQty}⇒${row.newQty})`];
-        adjustmentRows.push(hideMoney ? [...base, ...tail]
+        adjustmentRows.push(hideMoneyNow ? [...base, ...tail]
           : [...base, unknownCost ? UNKNOWN_COST_LABEL : String(row.unitCost), unknownCost ? '—' : (Number(row.unitCost) || 0) * Number(row.diff), ...tail]);
       }
     }
@@ -383,7 +402,7 @@ export default function OpeningStock() {
       companyName: data.settings.name,
       companyPhone: data.settings.phone,
       companyLogo: data.settings.logo,
-      subtitle: `تاريخ بداية النشاط: ${doc.date} · الحالة: ${STATUS_LABEL[doc.status] || doc.status} · ${openingSummary(doc)}`,
+      subtitle: `تاريخ بداية النشاط: ${doc.date} · الحالة: ${STATUS_LABEL[doc.status] || doc.status} · ${openingSummary(doc, { hideMoney: hideMoneyNow })}`,
       headers,
       rows,
       footerNote: 'مستند بضاعة أول المدة — السطر المسجَّل تحت مندوب دين على المحل للمندوب/الشركة حتى يُسدَّد.'
@@ -456,7 +475,7 @@ export default function OpeningStock() {
                     <td className="p-4 text-xs">{MODE_LABEL[doc.entryMode] || doc.entryMode}</td>
                     <td className="p-4">{doc.lines.length}</td>
                     <td className="p-4">
-                      {formatCurrency(t.knownValue, data.settings.currency)}
+                      {maskMoney(formatCurrency(t.knownValue, data.settings.currency))}
                       {t.unknownLines > 0 && <span className="block text-[11px] text-amber-600">{t.unknownLines} سطر {UNKNOWN_COST_LABEL}</span>}
                       {t.adjustments > 0 && (
                         <span data-testid="doc-adjustments" className="block text-[11px] text-slate-500">
@@ -468,7 +487,7 @@ export default function OpeningStock() {
                       <div className="flex items-center gap-1">
                         <button onClick={() => selectDoc(doc)} className="px-2 py-1 rounded-lg text-xs bg-slate-100 dark:bg-slate-700">فتح</button>
                         <button onClick={() => printDoc(doc)} className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700" title="طباعة"><Printer className="w-4 h-4" /></button>
-                        <button onClick={() => exportCsv(`${doc.number}.csv`, openingDocCsv(doc, { hideMoney }))} disabled={exportingCsv}
+                        <button onClick={() => exportCsv(`${doc.number}.csv`, openingDocCsv(doc, { hideMoney: hideMoney || profitGateLocked(data.settings) }))} disabled={exportingCsv}
                           className="p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50" title="تصدير CSV"><Download className="w-4 h-4" /></button>
                       </div>
                     </td>
@@ -481,8 +500,9 @@ export default function OpeningStock() {
       </div>
 
       <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-        <input type="checkbox" checked={hideMoney} onChange={e => setHideMoney(e.target.checked)} />
+        <input type="checkbox" checked={moneyHidden} disabled={profitLocked} onChange={e => setHideMoney(e.target.checked)} />
         إخفاء الأرقام المالية في الطباعة والتصدير
+        {profitLocked && <span data-testid="opening-profit-locked">({PROFIT_LOCKED_LABEL})</span>}
       </label>
 
       {/* محرّر المستند */}
@@ -500,7 +520,7 @@ export default function OpeningStock() {
                 )}
               </h3>
               <p className="text-xs text-slate-500">
-                أُنشئ بواسطة {openDoc.createdBy || '—'} · {openingSummary(openDoc.status === 'draft' ? { ...openDoc, lines: draftLines } : openDoc)}
+                أُنشئ بواسطة {openDoc.createdBy || '—'} · {openingSummary(openDoc.status === 'draft' ? { ...openDoc, lines: draftLines } : openDoc, { hideMoney: profitLocked })}
               </p>
             </div>
             <button onClick={() => setOpenId(null)} className="text-sm text-slate-500">إغلاق</button>
@@ -569,7 +589,7 @@ export default function OpeningStock() {
                     {groups.map(g => (
                       <li key={g.key} className="flex justify-between gap-3">
                         <span>{g.company || 'بدون شركة'} — {g.representativeName || 'بدون مندوب'} <span className="text-xs text-slate-400">({g.lines} سطر)</span></span>
-                        <span className="text-xs">{g.quantity} وحدة · {formatCurrency(g.knownValue, data.settings.currency)}
+                        <span className="text-xs">{g.quantity} وحدة · {maskMoney(formatCurrency(g.knownValue, data.settings.currency))}
                           {g.unknownLines > 0 && <span className="text-amber-600"> · {g.unknownLines} {UNKNOWN_COST_LABEL}</span>}
                         </span>
                       </li>
@@ -619,7 +639,7 @@ export default function OpeningStock() {
                           onChange={e => patchLine(line.id, { quantity: qtyChange(line.id, e.target.value) })}
                           onBlur={() => qtyBlur(line.id)}
                           className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-sm outline-none" /></td>
-                        <td className="p-2"><CostCell line={line} onChange={patch => patchLine(line.id, patch)} /></td>
+                        <td className="p-2"><CostCell line={line} locked={profitLocked} onChange={patch => patchLine(line.id, patch)} /></td>
                         <td className="p-2"><input value={line.supplierCompany} onChange={e => patchLine(line.id, { supplierCompany: e.target.value })}
                           className="w-28 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-sm outline-none" /></td>
                         <td className="p-2"><input list="opening-reps" value={line.representativeName}
@@ -645,7 +665,7 @@ export default function OpeningStock() {
                     <tr className="font-bold border-t">
                       <td className="p-2" colSpan={2}>الإجمالي</td>
                       <td className="p-2">{draftTotals.quantity}</td>
-                      <td className="p-2 text-secondary">{formatCurrency(draftTotals.knownValue, data.settings.currency)}</td>
+                      <td className="p-2 text-secondary">{maskMoney(formatCurrency(draftTotals.knownValue, data.settings.currency))}</td>
                       <td className="p-2 text-xs text-amber-600" colSpan={6}>
                         {draftTotals.unknownLines > 0
                           ? `${draftTotals.unknownLines} سطر ${UNKNOWN_COST_LABEL} (${draftTotals.unknownQty} وحدة) — الكمية بتتحسب والقيمة بتتستبعد`
@@ -709,8 +729,8 @@ export default function OpeningStock() {
                         <tr key={line.id} className="border-t border-slate-100 dark:border-slate-700">
                           <td className="p-2">{line.productName}</td>
                           <td className="p-2">{line.quantity} {line.unit}</td>
-                          <td className="p-2">{unknown ? <span className="text-amber-600 font-medium">{UNKNOWN_COST_LABEL}</span> : formatCurrency(Number(line.unitCost), data.settings.currency)}</td>
-                          <td className="p-2">{unknown ? '—' : formatCurrency((Number(line.unitCost) || 0) * (Number(line.quantity) || 0), data.settings.currency)}</td>
+                          <td className="p-2">{unknown ? <span className="text-amber-600 font-medium">{UNKNOWN_COST_LABEL}</span> : maskMoney(formatCurrency(Number(line.unitCost), data.settings.currency))}</td>
+                          <td className="p-2">{unknown ? '—' : maskMoney(formatCurrency((Number(line.unitCost) || 0) * (Number(line.quantity) || 0), data.settings.currency))}</td>
                           <td className="p-2 text-xs">{[line.supplierCompany, line.representativeName].filter(Boolean).join(' / ') || '—'}</td>
                           <td className="p-2 text-xs">{[line.batchNumber, line.expiryDate].filter(Boolean).join(' / ') || '—'}</td>
                         </tr>
@@ -732,7 +752,7 @@ export default function OpeningStock() {
                   <button onClick={() => printDoc(openDoc)} className="flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm">
                     <Printer className="w-4 h-4" /> طباعة
                   </button>
-                  <button onClick={() => exportCsv(`${openDoc.number}.csv`, openingDocCsv(openDoc, { hideMoney }))} disabled={exportingCsv}
+                  <button onClick={() => exportCsv(`${openDoc.number}.csv`, openingDocCsv(openDoc, { hideMoney: hideMoney || profitGateLocked(data.settings) }))} disabled={exportingCsv}
                     className="flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-sm disabled:opacity-50">
                     <Download className="w-4 h-4" /> تصدير CSV
                   </button>
@@ -757,7 +777,7 @@ export default function OpeningStock() {
                         onChange={e => setExtraLines(ls => ls.map(l => l.id === line.id ? { ...l, quantity: qtyChange(line.id, e.target.value) } : l))}
                         onBlur={() => qtyBlur(line.id)}
                         className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-600 bg-transparent text-sm" />
-                      <CostCell line={line} onChange={patch => setExtraLines(ls => ls.map(l => l.id === line.id ? { ...l, ...patch } : l))} />
+                      <CostCell line={line} locked={profitLocked} onChange={patch => setExtraLines(ls => ls.map(l => l.id === line.id ? { ...l, ...patch } : l))} />
                       <button onClick={() => setExtraLines(ls => ls.filter(l => l.id !== line.id))} className="text-danger text-sm">حذف</button>
                     </div>
                   ))}
@@ -788,7 +808,7 @@ export default function OpeningStock() {
                             const unchanged = Number.isFinite(entered) && product
                               && Math.abs(entered - (Number(product.currentStock) || 0)) < 0.00001;
                             return (
-                              <input inputMode="decimal" disabled={!!unchanged}
+                              <input type={profitLocked ? 'password' : 'text'} inputMode="decimal" disabled={!!unchanged}
                                 placeholder={unchanged ? 'الكمية ما اتغيرتش — تصحيح التكلفة من الإعدادات' : 'تكلفة الزيادة (اختياري — فاضي = غير معروفة)'}
                                 value={unchanged ? '' : (stocktakeCosts[line.productId] || '')}
                                 onChange={e => setStocktakeCosts(r => ({ ...r, [line.productId]: e.target.value }))}
@@ -814,11 +834,11 @@ export default function OpeningStock() {
                             {a.kind === 'extra_lot' ? 'دفعة إضافية' : 'تسوية جرد'} · {formatDate(a.date)}
                           </span>
                           <span className="text-slate-500">
-                            القيمة المعروفة: {formatCurrency(a.beforeValue, data.settings.currency)} ← {formatCurrency(a.afterValue, data.settings.currency)}
+                            القيمة المعروفة: {maskMoney(formatCurrency(a.beforeValue, data.settings.currency))} ← {maskMoney(formatCurrency(a.afterValue, data.settings.currency))}
                           </span>
                         </div>
                         {a.kind === 'extra_lot' && (
-                          <p className="text-slate-500">{a.lines.map(l => `${l.productName} (${l.quantity}${l.costKnown === false ? ` · ${UNKNOWN_COST_LABEL}` : `×${l.unitCost}`})`).join('، ')}</p>
+                          <p className="text-slate-500">{a.lines.map(l => `${l.productName} (${l.quantity}${l.costKnown === false ? ` · ${UNKNOWN_COST_LABEL}` : `×${profitLocked ? PROFIT_MASKED_VALUE : l.unitCost}`})`).join('، ')}</p>
                         )}
                         {a.kind === 'stocktake' && (
                           <p className="text-slate-500">{a.stocktake.map(r => `${r.productName}: ${r.oldQty} ← ${r.newQty} (${r.diff > 0 ? '+' : ''}${r.diff})`).join('، ')}</p>

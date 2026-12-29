@@ -6,9 +6,8 @@
  * "مشاركة" أندرويد الأصلية ليختار المستخدم أين يحفظه.
  */
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
-import { verifyBackupJson } from './backupVerify';
 import { sanitizeExportFilename, writeAndShareExportFile } from './shareIo';
-import { scrubInternalBackupJson, encryptTextAtRest, readStoredText } from './atRestCrypto';
+import { encodeBackupEnvelope, verifyBackupEnvelopeIntegrity, BackupEnvelopeError } from './backupEnvelope';
 
 /** مجلد التصدير على الهاتف — لازم يطابق جذر الـFileProvider في file_paths.xml */
 export const EXPORT_DIR = 'AgriPlus';
@@ -70,49 +69,61 @@ export function shouldRunMobileBackup(
   return settings.lastMobileBackupDate !== todayStr;
 }
 
-export async function autoBackupMobileIfNeeded(jsonStr: string, todayStr: string): Promise<boolean> {
+export interface AutoBackupResult { ok: boolean; message?: string }
+
+/**
+ * Band B/U-06+U-24: النسخة التلقائية شاملة حرفياً (تفعيل/كلمات سر/
+ * مرساة DAYS/إعدادات/حالة إعلانات وتحديثات وإنقاذ) ومشفرة بكلمة سر
+ * البرنامج وقابلة للنقل لجهاز نظيف. بلا كلمة سر برنامج: رفض مسمى وبلا
+ * كتابة أي ملف. فشل التشفير: بلا ملف صريح أبداً.
+ */
+export async function autoBackupMobileIfNeeded(
+  completeJson: string, todayStr: string, profitHash?: string
+): Promise<AutoBackupResult> {
+  if (!profitHash) {
+    return {
+      ok: false,
+      message: 'النسخة اليومية ما اتعملتش: مفيش كلمة سر للبرنامج، والنسخة التلقائية لازم تتشفر بيها ومش بتتكتب صريحة. حط كلمة سر للأرباح من الإعدادات.'
+    };
+  }
+  const filename = `AgriPlus-Backups/${sanitizeExportFilename(`backup-${todayStr}.json`, 'backup.json')}`;
+  let stored: string;
   try {
-    const filename = `AgriPlus-Backups/${sanitizeExportFilename(`backup-${todayStr}.json`, 'backup.json')}`;
-    // U-079/U-016: النسخة اليومية الداخلية مجرّدة الأسرار (بلا كود تفعيل/
-    // تجزئات/كود دعوة) ومشفّرة بمفتاح Keystore لو متاح — مش نسخة صريحة
-    // كاملة في Documents العام. التصدير الشامل اليدوي بطلب المالك بيبقى
-    // كاملاً وهو نسخة الإنقاذ برّه الجهاز؛ اليومية للاسترجاع على نفس الجهاز.
-    const scrubbed = scrubInternalBackupJson(jsonStr);
-    const stored = (await encryptTextAtRest(scrubbed).catch(() => null)) || scrubbed;
+    stored = await encodeBackupEnvelope(completeJson, { kind: 'auto', profitHash });
+  } catch (e: any) {
+    return {
+      ok: false,
+      message: e instanceof BackupEnvelopeError ? e.message
+        : 'النسخة اليومية ما اتعملتش: التشفير فشل، وما اتكتبش أي ملف صريح.'
+    };
+  }
+  try {
     await mobileBackupFs.writeFile({
-      path: filename,
-      data: stored,
-      directory: Directory.Documents,
-      encoding: Encoding.UTF8,
-      recursive: true
+      path: filename, data: stored, directory: Directory.Documents,
+      encoding: Encoding.UTF8, recursive: true
     });
-
-    // E57: اقرأ النسخة بعد كتابتها وتأكد إنها ترجع تُحمَّل
-    const check = await mobileBackupFs.readFile({ path: filename, directory: Directory.Documents, encoding: Encoding.UTF8 });
+    const check = await mobileBackupFs.readFile({
+      path: filename, directory: Directory.Documents, encoding: Encoding.UTF8
+    });
     const written = typeof check.data === 'string' ? check.data : String((check as any).data ?? '');
-    const plain = await readStoredText(written);
-    if (plain == null) return false;
-    const verified = verifyBackupJson(plain);
-    if (!verified.ok) return false;
-
-    // تنظيف: احتفظ فقط بآخر 14 نسخة
+    if (written !== stored || !(await verifyBackupEnvelopeIntegrity(written))) {
+      await mobileBackupFs.deleteFile({ path: filename, directory: Directory.Documents }).catch(() => {});
+      return { ok: false, message: 'النسخة اليومية اتكتبت ناقصة/تالفة واتمسحت — راجع مساحة الجهاز.' };
+    }
     try {
       const list = await mobileBackupFs.readdir({ path: 'AgriPlus-Backups', directory: Directory.Documents });
       const backups = list.files
-        .filter(f => f.name.startsWith('backup-') && f.name.endsWith('.json'))
-        .sort((a, b) => a.name.localeCompare(b.name)); // الأقدم أولاً بحكم صيغة التاريخ YYYY-MM-DD
+        .filter((f: any) => f.name.startsWith('backup-') && f.name.endsWith('.json'))
+        .sort((a: any, b: any) => a.name.localeCompare(b.name));
       const excess = backups.length - 14;
       if (excess > 0) {
         for (const old of backups.slice(0, excess)) {
           await mobileBackupFs.deleteFile({ path: `AgriPlus-Backups/${old.name}`, directory: Directory.Documents });
         }
       }
-    } catch {
-      // تجاهل أخطاء التنظيف — ليست حرجة، النسخة الجديدة نفسها نجحت بالفعل
-    }
-
-    return true;
+    } catch { /* تنظيف مش حرج */ }
+    return { ok: true };
   } catch {
-    return false;
+    return { ok: false, message: 'النسخة اليومية ما اتحفظتش — راجع إذن التخزين ومساحة الجهاز.' };
   }
 }

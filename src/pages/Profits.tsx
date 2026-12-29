@@ -1,7 +1,7 @@
 import React from 'react';
 import { activeReturns } from '../lib/returns';
 import { useState, useMemo, useEffect } from 'react';
-import { Lock, KeyRound } from 'lucide-react';
+import { Lock, KeyRound, Copy, Check } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { formatCurrency, formatDate } from '../lib/utils';
 import { summarizeCost } from '../lib/costs';
@@ -9,12 +9,17 @@ import { computeProfit, profitValueLabel } from '../lib/profit';
 import { totalExpenses, applyExpensesToProfit } from '../lib/expenses';
 import { appAlert, appConfirm } from '../lib/dialogs';
 import { hashPassword, verifyPassword, isDefaultPassword } from '../lib/password';
-import { unlockProfit, lockProfit, isProfitUnlocked, profitUnlockRemainingMs } from '../lib/profitGate';
+import { unlockProfit, lockProfit, isProfitUnlocked, profitUnlockRemainingMs,
+  profitLockoutRemainingMs, profitLockoutMessage, recordProfitFailure, resetProfitFailures,
+  profitLocalDateKey, isDeveloperCodeUsed, markDeveloperCodeUsed } from '../lib/profitGate';
+import { describeNewProfitPasswordProblem, generateCustomerRecoveryCode,
+  hashCustomerRecoveryCode, verifyCustomerRecoveryCode, verifyDeveloperCode } from '../lib/profitRecovery';
+import { copyText, COPY_FAILED_MESSAGE } from '../lib/clipboard';
 import { itemCostDetail } from '../lib/costs';
 import { invoiceLineNetsByIndex } from '../lib/returnPricing';
 
 export default function Profits() {
-  const { data, updateSettings } = useApp();
+  const { data, updateSettings, recordProfitAudit } = useApp();
   // M-002: فتح واحد لكل الأسطح بمهلة إعادة قفل
   const [unlocked, setUnlocked] = useState(() => isProfitUnlocked());
   useEffect(() => {
@@ -55,59 +60,191 @@ export default function Profits() {
   const [newPass, setNewPass] = useState('');
   const [newConfirm, setNewConfirm] = useState('');
 
+  // U-01: كود استرجاع معروض مرة واحدة بعد تعيين/استرجاع/أول دخول قديم
+  const [shownRecoveryCode, setShownRecoveryCode] = useState('');
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
+  // U-01: مسار «نسيت كلمة المرور؟» — إدخال كود ثم كلمة جديدة + تأكيد
+  const [recoveryStep, setRecoveryStep] = useState<'' | 'code' | 'newPassword'>('');
+  const [recoveryInput, setRecoveryInput] = useState('');
+  const [recoveryNewPass, setRecoveryNewPass] = useState('');
+  const [recoveryNewConfirm, setRecoveryNewConfirm] = useState('');
+  const [recoveryViaDeveloper, setRecoveryViaDeveloper] = useState(false);
+  // U-14: عدّاد قفل المحاولات على الشاشة
+  const [, setLockoutTick] = useState(0);
+  useEffect(() => {
+    if (profitLockoutRemainingMs() <= 0) return;
+    const timer = setInterval(() => setLockoutTick(v => v + 1), 1000);
+    (timer as any)?.unref?.();
+    return () => clearInterval(timer);
+  });
+  const lockoutMsg = profitLockoutMessage();
+
+  /** توليد كود عميل جديد وحفظ تجزئته فقط وعرضه مرة واحدة (U-01) */
+  const issueRecoveryCode = async (auditAction: string, auditDetails: string) => {
+    const code = generateCustomerRecoveryCode();
+    updateSettings({ profitRecoveryHash: await hashCustomerRecoveryCode(code) });
+    recordProfitAudit(auditAction, auditDetails);
+    setRecoveryCopied(false);
+    setShownRecoveryCode(code);
+  };
+
   const handleSetup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (setupPass.length < 4) {
-      appAlert('كلمة المرور يجب أن تكون 4 أحرف على الأقل');
-      return;
-    }
+    const problem = describeNewProfitPasswordProblem(setupPass);
+    if (problem) { appAlert(problem); return; }
     if (setupPass !== setupConfirm) {
       appAlert('كلمتا المرور غير متطابقتين');
       return;
     }
     // نخزّن hash مع salt — مفيش نص صريح في الملف ولا في قاعدة البيانات (E16)
-    updateSettings({ profitPassword: await hashPassword(setupPass) });
-    unlockProfit();
-    setUnlocked(true);
+    // U-01: ومع أول تعيين/تأكيد بيطلع كود استرجاع قوي يتعرض مرة واحدة
+    const code = generateCustomerRecoveryCode();
+    updateSettings({
+      profitPassword: await hashPassword(setupPass),
+      profitRecoveryHash: await hashCustomerRecoveryCode(code)
+    });
+    recordProfitAudit('profit_password_setup', 'تعيين كلمة مرور الأرباح وإصدار كود استرجاع');
     setSetupPass('');
     setSetupConfirm('');
+    setRecoveryCopied(false);
+    setShownRecoveryCode(code);
   };
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    // U-14: قفل المحاولات قبل أي تحقق — حتى الكلمة الصح بتستنى
+    if (profitLockoutRemainingMs() > 0) { appAlert(profitLockoutMessage()); return; }
     const res = await verifyPassword(password, data.settings.profitPassword);
     if (res.ok) {
+      resetProfitFailures();
       // ترقية صامتة: لو المخزَّن كان نصاً صريحاً قديماً، نحوّله لـhash فوراً
       if (res.migratedHash) updateSettings({ profitPassword: res.migratedHash });
+      setPassword('');
+      // U-01: مستخدم قديم بلا كود استرجاع بياخده أول دخول ناجح،
+      // قبل ما يشوف أي رقم أرباح
+      if (!data.settings.profitRecoveryHash) {
+        await issueRecoveryCode('profit_recovery_code_issued_existing',
+          'إصدار كود استرجاع لمستخدم قائم عند أول دخول ناجح');
+        return;
+      }
       unlockProfit();
       setUnlocked(true);
-      setPassword('');
     } else {
-      appAlert('كلمة المرور غير صحيحة');
+      const state = recordProfitFailure();
+      recordProfitAudit('profit_unlock_failed',
+        `محاولة فتح أرباح فاشلة (العدد ${state.fails})`);
+      setLockoutTick(v => v + 1);
+      appAlert(profitLockoutRemainingMs() > 0
+        ? `كلمة المرور غير صحيحة. ${profitLockoutMessage()}`
+        : 'كلمة المرور غير صحيحة');
     }
+  };
+
+  // U-01: إدخال كود الاسترجاع (عميل أو مطوّر مخفي — نفس الخانة بلا تلميح)
+  const handleRecoveryCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (profitLockoutRemainingMs() > 0) { appAlert(profitLockoutMessage()); return; }
+    const entered = recoveryInput.trim();
+    const customerOk = await verifyCustomerRecoveryCode(entered, data.settings.profitRecoveryHash);
+    const todayKey = profitLocalDateKey();
+    // كود المطوّر بالشكل الحرفي: الإدخال الخام بلا trim — مسافة
+    // خارجية مرفوضة (كود العميل بس هو اللي بيتنظّف فوق).
+    const developerOk = !customerOk
+      && verifyDeveloperCode(recoveryInput)
+      && !isDeveloperCodeUsed(todayKey);
+    if (!customerOk && !developerOk) {
+      const state = recordProfitFailure();
+      recordProfitAudit('profit_recovery_failed',
+        `محاولة استرجاع أرباح فاشلة (العدد ${state.fails})`);
+      setLockoutTick(v => v + 1);
+      appAlert(profitLockoutRemainingMs() > 0
+        ? `الكود غير صحيح. ${profitLockoutMessage()}`
+        : 'الكود غير صحيح');
+      return;
+    }
+    if (developerOk) {
+      // مرة واحدة في التاريخ: بيتمسّم كمستعمل لحظة قبوله
+      markDeveloperCodeUsed(todayKey);
+      recordProfitAudit('profit_recovery_developer_used',
+        'استعمال كود استرجاع المطوّر اليومي');
+    }
+    setRecoveryViaDeveloper(developerOk);
+    setRecoveryInput('');
+    setRecoveryStep('newPassword');
+  };
+
+  // U-01: كلمة جديدة + تأكيد بعد الكود، ثم كود عميل جديد يبطل القديم
+  const handleRecoveryNewPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const problem = describeNewProfitPasswordProblem(recoveryNewPass);
+    if (problem) { appAlert(problem); return; }
+    if (recoveryNewPass !== recoveryNewConfirm) {
+      appAlert('كلمتا المرور غير متطابقتين');
+      return;
+    }
+    const code = generateCustomerRecoveryCode();
+    updateSettings({
+      profitPassword: await hashPassword(recoveryNewPass),
+      profitRecoveryHash: await hashCustomerRecoveryCode(code)
+    });
+    resetProfitFailures();
+    recordProfitAudit('profit_password_recovered',
+      recoveryViaDeveloper
+        ? 'استرجاع كلمة الأرباح بكود المطوّر وتعيين كلمة وكود جديدين'
+        : 'استرجاع كلمة الأرباح بكود العميل وتعيين كلمة وكود جديدين');
+    setRecoveryNewPass('');
+    setRecoveryNewConfirm('');
+    setRecoveryStep('');
+    setRecoveryViaDeveloper(false);
+    setRecoveryCopied(false);
+    setShownRecoveryCode(code);
+  };
+
+  const copyShownRecoveryCode = async () => {
+    const res = await copyText(shownRecoveryCode);
+    if (res.ok) setRecoveryCopied(true);
+    else appAlert(COPY_FAILED_MESSAGE);
+  };
+
+  const acknowledgeRecoveryCode = () => {
+    setShownRecoveryCode('');
+    setRecoveryCopied(false);
+    unlockProfit();
+    setUnlocked(true);
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (profitLockoutRemainingMs() > 0) { appAlert(profitLockoutMessage()); return; }
     const oldCheck = await verifyPassword(oldPass, data.settings.profitPassword);
     if (!oldCheck.ok) {
-      appAlert('كلمة المرور الحالية غير صحيحة');
+      const state = recordProfitFailure();
+      recordProfitAudit('profit_change_failed', `محاولة تغيير كلمة أرباح بكلمة حالية غلط (العدد ${state.fails})`);
+      appAlert(profitLockoutRemainingMs() > 0
+        ? `كلمة المرور الحالية غير صحيحة. ${profitLockoutMessage()}`
+        : 'كلمة المرور الحالية غير صحيحة');
       return;
     }
-    if (newPass.length < 4) {
-      appAlert('كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل');
-      return;
-    }
+    resetProfitFailures();
+    const newProblem = describeNewProfitPasswordProblem(newPass);
+    if (newProblem) { appAlert(newProblem); return; }
     if (newPass !== newConfirm) {
       appAlert('تأكيد كلمة المرور غير متطابق');
       return;
     }
     updateSettings({ profitPassword: await hashPassword(newPass) });
-    appAlert('تم تغيير كلمة المرور بنجاح');
+    recordProfitAudit('profit_password_changed', 'تغيير كلمة مرور الأرباح');
     setShowChange(false);
     setOldPass('');
     setNewPass('');
     setNewConfirm('');
+    // U-01: بلا كود استرجاع أصلًا (مستخدم قديم) بيطلع كود مع التغيير
+    if (!data.settings.profitRecoveryHash) {
+      await issueRecoveryCode('profit_recovery_code_issued_existing',
+        'إصدار كود استرجاع عند تغيير كلمة الأرباح');
+      return;
+    }
+    appAlert('تم تغيير كلمة المرور بنجاح');
   };
 
   const filteredInvoices = data.invoices.filter(inv => {
@@ -131,6 +268,80 @@ export default function Profits() {
   const netProfit = profit.netProfit;
   // R31: كل عرض لصافي الربح من دالة واحدة — الجزء المعروف بيتحسب والمجهول بالوحدات
   const profitLabel = profitValueLabel(profit, formatCurrency);
+
+  // U-01: عرض كود الاسترجاع مرة واحدة — نسخ فعلي بس بيعلّم ✓ «تم النسخ»
+  if (shownRecoveryCode) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div data-testid="profit-recovery-code" className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-md space-y-4 text-center">
+          <KeyRound className="w-12 h-12 text-secondary mx-auto" />
+          <h2 className="text-xl font-bold">كود استرجاع كلمة الأرباح</h2>
+          <p className="text-sm text-slate-500">لو نسيت كلمة المرور، الكود ده هو طريق الدخول.</p>
+          <div className="flex items-center justify-center gap-2" dir="ltr">
+            <code className="text-lg font-bold tracking-wider bg-slate-100 dark:bg-slate-800 rounded-xl px-4 py-3">{shownRecoveryCode}</code>
+            <button type="button" data-testid="profit-recovery-copy" onClick={copyShownRecoveryCode}
+              aria-label="نسخ كود الاسترجاع"
+              className="p-3 rounded-xl bg-slate-100 dark:bg-slate-700">
+              {recoveryCopied ? <Check className="w-5 h-5 text-secondary" /> : <Copy className="w-5 h-5" />}
+            </button>
+          </div>
+          {recoveryCopied && <p data-testid="profit-recovery-copied" className="text-sm font-bold text-secondary">✓ تم النسخ</p>}
+          <p className="text-sm font-bold">احفظ الكود في مكانين آمنين.</p>
+          <p className="text-sm text-red-600 dark:text-red-400 font-bold">
+            لو نسيت كلمة المرور وضاع الكود، مفيش دخول لصفحة الأرباح.
+          </p>
+          <button type="button" onClick={acknowledgeRecoveryCode}
+            className="w-full bg-secondary text-white py-2.5 rounded-xl font-medium">
+            حفظته في مكانين آمنين
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // U-01: استرجاع — إدخال الكود
+  if (recoveryStep === 'code') {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <form onSubmit={handleRecoveryCode} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-sm space-y-4">
+          <div className="text-center">
+            <KeyRound className="w-12 h-12 text-secondary mx-auto mb-3" />
+            <h2 className="text-xl font-bold">استرجاع كلمة الأرباح</h2>
+            <p className="text-sm text-slate-500 mt-1">أدخل كود الاسترجاع اللي حفظته</p>
+          </div>
+          <input value={recoveryInput} onChange={e => setRecoveryInput(e.target.value)}
+            placeholder="كود الاسترجاع" required autoFocus dir="ltr"
+            className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary text-center" />
+          {lockoutMsg && <p data-testid="profit-lockout" className="text-sm text-red-600 dark:text-red-400 text-center">{lockoutMsg}</p>}
+          <button type="submit" className="w-full bg-secondary text-white py-2.5 rounded-xl font-medium">متابعة</button>
+          <button type="button" onClick={() => { setRecoveryStep(''); setRecoveryInput(''); }}
+            className="w-full bg-slate-100 dark:bg-slate-700 py-2.5 rounded-xl">رجوع</button>
+        </form>
+      </div>
+    );
+  }
+
+  // U-01: استرجاع — كلمة جديدة + تأكيد، وبعدها كود جديد يبطل القديم
+  if (recoveryStep === 'newPassword') {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <form onSubmit={handleRecoveryNewPassword} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-sm space-y-4">
+          <div className="text-center">
+            <KeyRound className="w-12 h-12 text-secondary mx-auto mb-3" />
+            <h2 className="text-xl font-bold">كلمة مرور جديدة</h2>
+            <p className="text-sm text-slate-500 mt-1">عيّن كلمة جديدة، وهيطلع لك كود استرجاع جديد</p>
+          </div>
+          <input type="password" value={recoveryNewPass} onChange={e => setRecoveryNewPass(e.target.value)}
+            placeholder="كلمة المرور الجديدة" required autoFocus
+            className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
+          <input type="password" value={recoveryNewConfirm} onChange={e => setRecoveryNewConfirm(e.target.value)}
+            placeholder="تأكيد كلمة المرور" required
+            className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
+          <button type="submit" className="w-full bg-secondary text-white py-2.5 rounded-xl font-medium">حفظ</button>
+        </form>
+      </div>
+    );
+  }
 
   // إعداد أول مرة
   if (needsSetup) {
@@ -166,7 +377,12 @@ export default function Profits() {
           <input type="password" value={password} onChange={e => setPassword(e.target.value)}
             placeholder="كلمة المرور" required autoFocus
             className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
+          {lockoutMsg && <p data-testid="profit-lockout" className="text-sm text-red-600 dark:text-red-400 text-center">{lockoutMsg}</p>}
           <button type="submit" className="w-full bg-secondary text-white py-2.5 rounded-xl font-medium">دخول</button>
+          <button type="button" data-testid="profit-forgot" onClick={() => setRecoveryStep('code')}
+            className="w-full text-sm text-secondary font-medium hover:underline">
+            نسيت كلمة المرور؟
+          </button>
         </form>
       </div>
     );
@@ -209,10 +425,10 @@ export default function Profits() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {[
           { label: 'إجمالي المبيعات', value: formatCurrency(sales), color: 'text-green-600 dark:text-green-400' },
-          { label: 'تكلفة المبيعات', value: cost > 0 ? `${formatCurrency(cost)} (المعروف)` : 'غير معروف', color: 'text-orange-600 dark:text-orange-400' },
+          { label: 'تكلفة المبيعات', value: profit.knownQty > 0 ? `${formatCurrency(cost)} (المعروف${cost === 0 ? ' — هدية صفر' : ''})` : 'غير معروف', color: 'text-orange-600 dark:text-orange-400' },
           { label: 'الخصومات', value: formatCurrency(discounts), color: 'text-slate-600 dark:text-slate-300' },
           { label: 'قيمة المرتجعات', value: formatCurrency(returnsTotal), color: 'text-red-500 dark:text-red-400' },
-          { label: 'تكلفة المرتجعات (معكوسة)', value: returnsCost > 0 ? `${formatCurrency(returnsCost)} (المعروف)` : 'غير معروف', color: 'text-blue-600 dark:text-blue-400' },
+          { label: 'تكلفة المرتجعات (معكوسة)', value: profit.returnsKnownQty > 0 ? `${formatCurrency(returnsCost)} (المعروف${returnsCost === 0 ? ' — هدية صفر' : ''})` : 'غير معروف', color: 'text-blue-600 dark:text-blue-400' },
           { label: 'المصروفات', value: formatCurrency(expensesTotal), color: 'text-red-500 dark:text-red-400' },
           { label: 'صافي الربح', value: profitLabel, color: netProfit >= 0 ? 'text-secondary' : 'text-red-500 dark:text-red-400' }
         ].map((c, i) => (
@@ -282,7 +498,7 @@ export default function Profits() {
               <td className="p-3" colSpan={3}>إجمالي ربح المبيعات (قبل المرتجعات)</td>
               {/* M-016: المبيعات المعروفة ما تتخفيش ورا جهل التكلفة */}
               <td className="p-3">{formatCurrency(profit.sales)}</td>
-              <td className="p-3">{costIsKnown ? formatCurrency(profit.cost) : (profit.cost > 0 ? `${formatCurrency(profit.cost)} (المعروف)` : 'غير معروف')}</td>
+              <td className="p-3">{costIsKnown ? formatCurrency(profit.cost) : (profit.knownQty > 0 ? `${formatCurrency(profit.cost)} (المعروف)` : 'غير معروف')}</td>
               <td className="p-3">{costIsKnown ? formatCurrency(profit.salesProfit) : (profit.hasKnownPart ? `غير معروف (المعروف ${formatCurrency(Math.round((profit.knownSales - profit.cost) * 100) / 100)})` : 'غير معروف')}</td>
             </tr>
           </tfoot>

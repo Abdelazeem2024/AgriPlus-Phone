@@ -10,7 +10,7 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite';
 import { decideSave, SAVE_REFUSED_MESSAGE } from '../lib/saveBaseline';
-import { encryptTextAtRest, readStoredText, isEncryptedEnvelope } from '../lib/atRestCrypto';
+import { encryptTextAtRest, readStoredText, isEncryptedEnvelope, noteEncryptionUnavailable, clearEncryptionWarning } from '../lib/atRestCrypto';
 import { withIntegrity } from '../lib/dataIntegrity';
 
 /**
@@ -137,6 +137,18 @@ async function openConnection(): Promise<SQLiteDBConnection> {
       write_token TEXT
     );
   `);
+  // Band B/U-08: حفظ تفاضلي بالأقسام — قسم اتغيّر بس هو اللي يتشفّر ويتكتب
+  try {
+    await conn.execute(`
+      CREATE TABLE IF NOT EXISTS app_sections (
+        section TEXT PRIMARY KEY,
+        json_blob TEXT NOT NULL,
+        updated_at TEXT,
+        write_token TEXT,
+        section_hash TEXT
+      );
+    `);
+  } catch { /* قاعدة قديمة/بلجن: المسار القديم صف واحد يفضل شغال */ }
   // U-042: جدول قديم ناقص عمود (شكل ما قبل updated_at مثلاً) بيتصلّح هنا
   // بدل ما كل قراءة/كتابة تقع على عمود مش موجود.
   try {
@@ -171,8 +183,136 @@ function getConnection(): Promise<SQLiteDBConnection> {
   return connectionPromise;
 }
 
+/**
+ * Band B/U-08: حفظ تفاضلي بالأقسام.
+ * كل قسم بيانات صف مستقل مشفّر بمفتاح الجهاز، وصف meta فيه باقي الحقول
+ * (إعدادات/ترخيص/تجربة/ختم/توكن). الحفظة بتكتب الأقسام المتغيّرة بس
+ * (بمقارنة بصمة سريعة) داخل معاملة واحدة وmeta آخر حاجة = نقطة الالتزام.
+ * الصف القديم الواحد (app_data) لسه بيتقرأ للترحيل وبيفضل مرجع رجوع،
+ * بس التحميل بيقدّم الأقسام لو meta موجودة.
+ */
+export const SECTION_KEYS = [
+  'customers', 'representatives', 'products', 'invoices', 'collections',
+  'returns', 'stockReceipts', 'representativeReturns', 'payments',
+  'stockMovements', 'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses'
+] as const;
+const META_SECTION = '__meta__';
+
+export interface DifferentialSaveStats {
+  changedSections: string[];
+  totalSections: number;
+  bytesWritten: number;
+}
+let lastDifferentialStats: DifferentialSaveStats | null = null;
+export function getLastDifferentialSaveStats(): DifferentialSaveStats | null {
+  return lastDifferentialStats;
+}
+
+/** بصمة سريعة مزدوجة لكشف تغيّر قسم — مش بصمة أمان (دي في integrityHash) */
+function sectionHash(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `${text.length}:${h1.toString(16)}:${h2.toString(16)}`;
+}
+
+async function ensureSectionsTable(conn: any): Promise<boolean> {
+  try {
+    await conn.execute(`CREATE TABLE IF NOT EXISTS app_sections (
+      section TEXT PRIMARY KEY, json_blob TEXT NOT NULL,
+      updated_at TEXT, write_token TEXT, section_hash TEXT);`);
+    return true;
+  } catch { return false; }
+}
+
+async function readSectionRows(conn: any): Promise<any[] | null> {
+  try {
+    const res = await conn.query(
+      'SELECT section, json_blob, updated_at, write_token, section_hash FROM app_sections;');
+    return Array.isArray(res?.values) ? res.values : [];
+  } catch { return null; }
+}
+
+/** تحميل من الأقسام — null لو مفيش meta (قاعدة قديمة/فاضية) */
+async function loadFromSections(conn: any): Promise<string | null> {
+  const rows = await readSectionRows(conn);
+  if (!rows || !rows.length) return null;
+  const metaRow = rows.find(r => r.section === META_SECTION);
+  if (!metaRow?.json_blob) return null;
+  const metaPlain = await readStoredText(String(metaRow.json_blob));
+  if (metaPlain == null) {
+    undecryptableBlobOnDisk = true;
+    markCapacitorBaselineUnknown();
+    throw new KeystoreDecryptError();
+  }
+  let meta: any;
+  try { meta = JSON.parse(metaPlain); } catch { return null; }
+  const data: any = { ...(meta.rest || {}) };
+  const shardCounts: Record<string, number> = data.__sectionShards || {};
+  delete data.__sectionShards;
+  const readRow = async (row: any): Promise<any[]> => {
+    const plain = await readStoredText(String(row.json_blob));
+    if (plain == null) {
+      undecryptableBlobOnDisk = true;
+      markCapacitorBaselineUnknown();
+      throw new KeystoreDecryptError();
+    }
+    if (row.section_hash && sectionHash(plain) !== String(row.section_hash)) {
+      throw new Error('قسم بيانات في قاعدة الهاتف بصمته مش مطابقة (كتابة اتقطعت أو تعديل من برّه) — استرجع نسخة أمان أو استورد آخر نسخة احتياطية. لم يتم دهس أي حاجة.');
+    }
+    try { return JSON.parse(plain); } catch {
+      throw new Error('قسم بيانات في قاعدة الهاتف مش مقروء — استرجع نسخة أمان أو استورد آخر نسخة احتياطية.');
+    }
+  };
+  for (const key of SECTION_KEYS) {
+    const shards = Number(shardCounts[key]) || 0;
+    if (shards > 0) {
+      // أقسام كبيرة متقسمة كتل 2000 صف — التجميع بنفس الترتيب بالظبط
+      const all: any[] = [];
+      for (let i = 0; i < shards; i++) {
+        const row = rows.find(r => r.section === `${key}@${i}`);
+        if (!row?.json_blob) {
+          throw new Error('كتلة بيانات في قاعدة الهاتف ناقصة — استرجع نسخة أمان أو استورد آخر نسخة احتياطية.');
+        }
+        all.push(...await readRow(row));
+      }
+      data[key] = all;
+      continue;
+    }
+    const row = rows.find(r => r.section === key);
+    // قسم غائب يفضل غائب — إضافته فاضياً تكسر بصمة السلامة كل تحميل
+    if (!row?.json_blob) continue;
+    data[key] = await readRow(row);
+  }
+  undecryptableBlobOnDisk = false;
+  const diskAt = Date.parse(data.savedAt || '') || 0;
+  const updatedAt = Date.parse(String(metaRow.updated_at || '')) || 0;
+  const loadedBaseline = Math.max(diskAt, updatedAt);
+  if (!baselineFromSave || loadedBaseline > sessionBaselineSavedAt) {
+    sessionBaselineSavedAt = loadedBaseline;
+    sessionBaselineToken = String(data.writeToken || metaRow.write_token || '');
+    baselineFromSave = false;
+  }
+  return JSON.stringify(data);
+}
+
+async function encryptSection(plain: string): Promise<string> {
+  const encrypted = await encryptTextAtRest(plain).catch(() => null);
+  if (encrypted) { clearEncryptionWarning(); return encrypted; }
+  // U-24: قاعدة داخلية بتكمل بتحذير ثابت مسجل — مش صمت ومش فقد شغل
+  noteEncryptionUnavailable('phone-db');
+  return plain;
+}
+
 export async function loadFromCapacitor(): Promise<string | null> {
   const conn = await capacitorDbIo.getConnection();
+  // Band B/U-08: الأقسام أولاً (meta = نقطة الالتزام)، والصف القديم ترحيل/رجوع
+  const fromSections = await loadFromSections(conn);
+  if (fromSections) return fromSections;
   const res = await conn.query('SELECT json_blob, updated_at FROM app_data WHERE id = 1;');
   if (res.values && res.values.length > 0 && res.values[0].json_blob) {
     const storedBlob = res.values[0].json_blob as string;
@@ -259,6 +399,26 @@ export async function saveToCapacitor(
     // متعمَّد (allowStaleWrite) من شاشة الإنقاذ.
     if (undecryptableBlobOnDisk) throw new KeystoreDecryptError();
     try {
+      // Band B/U-08: لو الأقسام موجودة فـmeta هي القرص الحالي، والصف
+      // القديم مرجع ترحيل قديم ما يتحسبش كاتباً تانياً.
+      const sectionRowsGate = await readSectionRows(conn);
+      const metaGate = sectionRowsGate?.find((r: any) => r.section === META_SECTION);
+      if (metaGate) {
+        const diskToken = String(metaGate.write_token || '');
+        if (mineToken && diskToken === mineToken) {
+          sessionBaselineSavedAt = mineSavedAt;
+          sessionBaselineToken = mineToken;
+          baselineFromSave = true;
+          return;
+        }
+        if (diskToken && diskToken !== sessionBaselineToken) {
+          throw new Error(SAVE_REFUSED_MESSAGE);
+        }
+        const diskSavedAt = Date.parse(String(metaGate.updated_at || '')) || 0;
+        if (decideSave({ diskSavedAt, baselineSavedAt: sessionBaselineSavedAt, mineSavedAt }) === 'refuse') {
+          throw new Error(SAVE_REFUSED_MESSAGE);
+        }
+      } else {
       const cur = await conn.query('SELECT json_blob, write_token FROM app_data WHERE id = 1;');
       const onDiskStored = cur.values && cur.values.length ? String(cur.values[0].json_blob || '') : '';
       const onDisk = onDiskStored ? (await readStoredText(onDiskStored)) || '' : '';
@@ -288,6 +448,7 @@ export async function saveToCapacitor(
           throw new Error(SAVE_REFUSED_MESSAGE);
         }
       }
+      }
     } catch (e: any) {
       if (String(e?.message || '').includes('أحدث') || isKeystoreDecryptError(e)) throw e;
       /* قراءة فاشلة: الـUPDATE المشروط تحت هو الحارس الذري */
@@ -296,6 +457,113 @@ export async function saveToCapacitor(
   // updated_at بيحمل savedAt بتاع الـblob نفسه (مش وقت الكتابة) عشان شرط
   // الـUPDATE يقارن نفس الرقم اللي الأساس مبني عليه.
   const updatedAtIso = mineSavedAt > 0 ? new Date(mineSavedAt).toISOString() : new Date().toISOString();
+  // Band B/U-08: كتابة تفاضلية — الأقسام المتغيّرة بس تتشفّر وتتكتب.
+  if (payload && typeof payload === 'object' && await ensureSectionsTable(conn)) {
+    try {
+      const existing = await readSectionRows(conn) || [];
+      const existingHash = new Map(existing.map((r: any) => [String(r.section), String(r.section_hash || '')]));
+      const rest: any = {};
+      for (const [k, v] of Object.entries(payload)) {
+        if (!(SECTION_KEYS as readonly string[]).includes(k)) rest[k] = v;
+      }
+      const writes: Array<{ section: string; stored: string; hash: string }> = [];
+      const deletes: string[] = [];
+      let bytesWritten = 0;
+      const shardCounts: Record<string, number> = {};
+      const SHARD_ROWS = 2000;
+      for (const key of SECTION_KEYS) {
+        if (!(key in payload)) {
+          // غائب في الحمولة: صفوفه القديمة تتمسح ويبقى غائباً
+          if (existingHash.has(key)) deletes.push(key);
+          for (const name of existingHash.keys()) {
+            if (new RegExp(`^${key}@\\d+$`).test(name)) deletes.push(name);
+          }
+          continue;
+        }
+        const rowsArr: any[] = Array.isArray(payload[key]) ? payload[key] : [];
+        if (rowsArr.length > SHARD_ROWS) {
+          // قسم كبير: كتل 2000 صف، تعديل فاتورة يكتب كتلتها بس
+          const shards = Math.ceil(rowsArr.length / SHARD_ROWS);
+          shardCounts[key] = shards;
+          for (let i = 0; i < shards; i++) {
+            const plain = JSON.stringify(rowsArr.slice(i * SHARD_ROWS, (i + 1) * SHARD_ROWS));
+            const hash = sectionHash(plain);
+            if (existingHash.get(`${key}@${i}`) === hash) continue;
+            const stored = await encryptSection(plain);
+            writes.push({ section: `${key}@${i}`, stored, hash });
+            bytesWritten += stored.length;
+          }
+          if (existingHash.has(key)) deletes.push(key);
+          for (const name of existingHash.keys()) {
+            const m = new RegExp(`^${key}@(\\d+)$`).exec(name);
+            if (m && Number(m[1]) >= shards) deletes.push(name);
+          }
+          continue;
+        }
+        const plain = JSON.stringify(rowsArr);
+        const hash = sectionHash(plain);
+        for (const name of existingHash.keys()) {
+          if (new RegExp(`^${key}@\\d+$`).test(name)) deletes.push(name);
+        }
+        if (existingHash.get(key) === hash) continue;
+        const stored = await encryptSection(plain);
+        writes.push({ section: key, stored, hash });
+        bytesWritten += stored.length;
+      }
+      if (Object.keys(shardCounts).length) rest.__sectionShards = shardCounts;
+      const metaPlain = JSON.stringify({ rest });
+      const metaHash = sectionHash(metaPlain);
+      if (existingHash.get(META_SECTION) !== metaHash || writes.length) {
+        const stored = await encryptSection(metaPlain);
+        writes.push({ section: META_SECTION, stored, hash: metaHash });
+        bytesWritten += stored.length;
+      }
+      const begin = async () => {
+        if (typeof (conn as any).beginTransaction === 'function') await (conn as any).beginTransaction();
+        else await conn.execute('BEGIN TRANSACTION;');
+      };
+      const commit = async () => {
+        if (typeof (conn as any).commitTransaction === 'function') await (conn as any).commitTransaction();
+        else await conn.execute('COMMIT;');
+      };
+      const rollback = async () => {
+        try {
+          if (typeof (conn as any).rollbackTransaction === 'function') await (conn as any).rollbackTransaction();
+          else await conn.execute('ROLLBACK;');
+        } catch { /* ignore */ }
+      };
+      await begin();
+      try {
+        for (const name of deletes) {
+          await (conn as any).run('DELETE FROM app_sections WHERE section = ?;', [name], false);
+        }
+        for (const w of writes) {
+          await (conn as any).run(
+            `INSERT INTO app_sections (section, json_blob, updated_at, write_token, section_hash)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(section) DO UPDATE SET json_blob = excluded.json_blob,
+               updated_at = excluded.updated_at, write_token = excluded.write_token,
+               section_hash = excluded.section_hash;`,
+            [w.section, w.stored, updatedAtIso, mineToken, w.hash], false);
+        }
+        await commit();
+      } catch (e) { await rollback(); throw e; }
+      lastDifferentialStats = {
+        changedSections: writes.map(w => w.section),
+        totalSections: SECTION_KEYS.length + 1,
+        bytesWritten
+      };
+      sessionBaselineSavedAt = mineSavedAt;
+      sessionBaselineToken = mineToken;
+      baselineFromSave = true;
+      undecryptableBlobOnDisk = false;
+      return;
+    } catch (e: any) {
+      if (isKeystoreDecryptError(e)) throw e;
+      // فشل الأقسام (بلجن/جدول): المسار القديم صف واحد تحت هو البديل،
+      // والمعاملة رجّعت أي كتابة جزئية.
+    }
+  }
   // U-016: اللي بيتحط على القرص مشفّر بمفتاح Keystore لو متاح؛ لو مش متاح
   // (بلجن قديم/ويب) بنكتب صريحاً بدل ما نرفض الحفظ ونضيّع شغل المحل.
   const storedJson = (await encryptTextAtRest(jsonStr).catch(() => null)) || jsonStr;

@@ -9,7 +9,7 @@ import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { activeProducts, activeRepresentatives } from '../lib/activeLists';
 import { useProfitGateLocked, PROFIT_MASKED_VALUE } from '../lib/profitGate';
 
-type Line = { productId: string; productName: string; quantity: number; unitCost: number };
+type Line = { productId: string; productName: string; quantity: number; unitCost: number; costZeroKnown?: boolean };
 
 export default function StockReceipts() {
   const { data, addStockReceipt, deleteStockReceipt, updateStockReceipt } = useApp();
@@ -29,6 +29,7 @@ export default function StockReceipts() {
   const [selectedProductId, setSelectedProductId] = useState('');
   const [qty, setQty] = useState(1);
   const [unitCost, setUnitCost] = useState(0);
+  const [giftZero, setGiftZero] = useState(false);
   const [showProductList, setShowProductList] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -59,21 +60,23 @@ export default function StockReceipts() {
       appAlert('أدخل سعر الشراء');
       return;
     }
-    const existing = items.find(i => i.productId === product.id && i.unitCost === unitCost);
+    const gift = unitCost === 0 && giftZero;
+    const existing = items.find(i => i.productId === product.id && i.unitCost === unitCost && !!i.costZeroKnown === gift);
     if (existing) {
       setItems(items.map(i =>
-        i.productId === product.id && i.unitCost === unitCost
+        i.productId === product.id && i.unitCost === unitCost && !!i.costZeroKnown === gift
           ? { ...i, quantity: i.quantity + qty }
           : i
       ));
     } else {
-      setItems([...items, { productId: product.id, productName: product.name, quantity: qty, unitCost }]);
+      setItems([...items, { productId: product.id, productName: product.name, quantity: qty, unitCost, ...(gift ? { costZeroKnown: true } : {}) }]);
     }
     setSelectedProductId('');
     setProductSearch('');
     setShowProductList(false);
     setQty(1);
     setUnitCost(0);
+    setGiftZero(false);
   };
 
   const reset = () => {
@@ -97,7 +100,7 @@ export default function StockReceipts() {
     setDate(r.date || localDateString());
     setNotes(r.notes || '');
     setPaidAmount(Number(r.paidAmount) || 0);
-    setItems((r.items || []).map((i: any) => ({ productId: i.productId, productName: i.productName, quantity: i.quantity, unitCost: i.unitCost || 0 })));
+    setItems((r.items || []).map((i: any) => ({ productId: i.productId, productName: i.productName, quantity: i.quantity, unitCost: i.unitCost || 0, ...(i.costZeroKnown ? { costZeroKnown: true } : {}) })));
     setShow(true);
   };
 
@@ -181,7 +184,7 @@ export default function StockReceipts() {
               <tr key={r.id} className="border-t border-slate-100 dark:border-slate-700">
                 <td className="p-4 font-medium"><span className="flex items-center gap-2"><PackagePlus className="w-4 h-4 text-secondary" />{r.representativeName}</span></td>
                 <td className="p-4">{formatDate(r.date)}</td>
-                <td className="p-4 text-xs max-w-[220px]">{r.items.map(i => `${i.productName} (${i.quantity}×${profitLocked ? PROFIT_MASKED_VALUE : (i.unitCost || 0)})`).join('، ')}</td>
+                <td className="p-4 text-xs max-w-[220px]">{r.items.map(i => `${i.productName} (${i.quantity}×${profitLocked ? PROFIT_MASKED_VALUE : (i.unitCost || 0)}${(i as any).costZeroKnown ? ' هدية' : ''})`).join('، ')}</td>
                 <td className="p-4 font-bold">{cost(r.totalValue || 0)}</td>
                 <td className="p-4 text-green-600">{formatCurrency(r.paidAmount || 0)}</td>
                 <td className="p-4 text-xs">
@@ -257,6 +260,12 @@ export default function StockReceipts() {
                   <Plus className="w-4 h-4" /> إضافة
                 </button>
               </div>
+              {unitCost === 0 && (
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={giftZero} onChange={e => setGiftZero(e.target.checked)} />
+                  هدية / تكلفة صفر مؤكدة (مش تكلفة غير معروفة)
+                </label>
+              )}
 
               {items.length > 0 && (
                 <div className="overflow-x-auto">
@@ -273,7 +282,7 @@ export default function StockReceipts() {
                   <tbody>
                     {items.map((i, idx) => (
                       <tr key={`${i.productId}-${idx}`} className="border-t border-slate-100 dark:border-slate-700">
-                        <td className="p-2">{i.productName}</td>
+                        <td className="p-2">{i.productName}{i.costZeroKnown ? ' (هدية صفر مؤكدة)' : ''}</td>
                         <td className="p-2">{i.quantity}</td>
                         <td className="p-2">{cost(i.unitCost)}</td>
                         <td className="p-2 font-medium">{cost(i.quantity * i.unitCost)}</td>

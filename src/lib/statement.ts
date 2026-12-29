@@ -1,5 +1,5 @@
 import { activeReturns } from './returns';
-import { legacyPaidOnInvoice, invoiceOverpaid } from './invoicePayments';
+import { legacyPaidOnInvoice, invoiceOverpaid, buildInvoicePaymentIndex } from './invoicePayments';
 import { statementPeriod } from './repBalance';
 /**
  * بناء كشف حساب العميل — دالة واحدة بيستخدمها كشف الحساب والمساعد،
@@ -16,43 +16,66 @@ import { statementPeriod } from './repBalance';
  * القاعدة: صف معرّفه مش موجود واسمه بيطابق العميل ⇒ يتحسب **وموسوم**،
  * والاسم اللي بيطابق أكتر من عميل ⇒ مايتحسبش لأي حد (بيبان كتحذير).
  */
+/**
+ * U-27: فهرس عملاء يُبنى مرة لكل كائن بيانات (معرّفات + عدّ الأسماء المطبّعة)
+ * بدل مسح قائمة العملاء لكل سجل — كشف عميل مركّز كان تربيعيًا عند 10k.
+ * التحقق من مرجع مصفوفة العملاء وطولها يمنع فهرسًا قديمًا بعد تعديل.
+ */
+interface CustomerIndex { customersRef: any; length: number; ids: Set<string>; nameCounts: Map<string, number>; nameFirstId: Map<string, string> }
+const customerIndexCache = new WeakMap<object, CustomerIndex>();
+const normName = (v: unknown) => String(v || '').trim().replace(/\s+/g, ' ');
+export function customerIndex(data: any): CustomerIndex {
+  const customers = data?.customers || [];
+  const cached = data && typeof data === 'object' ? customerIndexCache.get(data) : undefined;
+  if (cached && cached.customersRef === customers && cached.length === customers.length) return cached;
+  const ids = new Set<string>();
+  const nameCounts = new Map<string, number>();
+  const nameFirstId = new Map<string, string>();
+  for (const c of customers) {
+    if (!c) continue;
+    ids.add(String(c.id));
+    const n = normName(c.name);
+    if (n) {
+      nameCounts.set(n, (nameCounts.get(n) || 0) + 1);
+      if (!nameFirstId.has(n)) nameFirstId.set(n, String(c.id));
+    }
+  }
+  const idx: CustomerIndex = { customersRef: customers, length: customers.length, ids, nameCounts, nameFirstId };
+  if (data && typeof data === 'object') customerIndexCache.set(data, idx);
+  return idx;
+}
+
 export function orphanCustomerRecord(record: any, data: any): boolean {
   const id = record && record.customerId;
   if (!id) return true;
-  return !(data.customers || []).some((c: any) => c.id === id);
+  return !customerIndex(data).ids.has(String(id));
 }
 
 export function sameCustomerName(a: string | undefined, b: string | undefined): boolean {
-  const norm = (v: string | undefined) => String(v || '').trim().replace(/\s+/g, ' ');
-  const x = norm(a);
-  return x.length > 0 && x === norm(b);
+  const x = normName(a);
+  return x.length > 0 && x === normName(b);
 }
 
 export function belongsToCustomer(record: any, customer: { id: string; name?: string }, data: any): boolean {
   if (record && record.customerId === customer.id) return true;
   if (!orphanCustomerRecord(record, data)) return false;
   if (!sameCustomerName(record && record.customerName, customer.name)) return false;
-  const matches = (data.customers || []).filter((c: any) => sameCustomerName(c.name, record.customerName));
-  return matches.length === 1 && matches[0].id === customer.id;
+  const idx = customerIndex(data);
+  const n = normName(record?.customerName);
+  return (idx.nameCounts.get(n) || 0) === 1 && idx.nameFirstId.get(n) === String(customer.id);
 }
 
-/**
- * X-02 (r50): معرّف شارد والاسم بيطابق **أكتر من عميل** ⇒ ممنوع التخمين، بس
- * ممنوع كمان السكوت: الفاتورة تفضل معلّقة وموسومة في كل شاشة بتعرضها،
- * وكشف كل واحد من الاتنين يقول إن فيه فاتورة باسمه مش قادرين أحددها لمين.
- */
 export function ambiguousOrphanMatchCount(record: any, data: any): number {
   if (!orphanCustomerRecord(record, data)) return 0;
-  const name = String(record?.customerName || '').trim();
+  const name = normName(record?.customerName);
   if (!name) return 0;
-  return (data?.customers || []).filter((c: any) => sameCustomerName(c.name, name)).length;
+  return customerIndex(data).nameCounts.get(name) || 0;
 }
 
 export function isAmbiguousOrphan(record: any, data: any): boolean {
   return ambiguousOrphanMatchCount(record, data) >= 2;
 }
 
-/** الصفوف المعلّقة (معرّف شارد + اسم مكرر) — للتحذير على الشاشات */
 export function ambiguousOrphanRows(data: any): { invoices: any[]; returns: any[]; collections: any[] } {
   const pick = (arr: any[]) => (arr || []).filter((r: any) => isAmbiguousOrphan(r, data));
   return {
@@ -62,12 +85,21 @@ export function ambiguousOrphanRows(data: any): { invoices: any[]; returns: any[
   };
 }
 
-/** تحذير كشف العميل: فيه سجل باسمك معرّفه مش موجود ومش قادرين نحدده لمين */
+/** U-27: عدّ التحذيرات لكل اسم مرة واحدة — قائمة العملاء لا تعيد المسح لكل صف */
+export const normalizeCustomerNameKey = normName;
+export function ambiguousWarningsByName(data: any): Map<string, number> {
+  const rows = ambiguousOrphanRows(data);
+  const out = new Map<string, number>();
+  for (const r of [...rows.invoices, ...rows.returns, ...rows.collections]) {
+    const n = normName(r.customerName);
+    if (n) out.set(n, (out.get(n) || 0) + 1);
+  }
+  return out;
+}
+
 export function customerAmbiguousWarnings(customer: { id: string; name?: string } | undefined, data: any): number {
   if (!customer) return 0;
-  const rows = ambiguousOrphanRows(data);
-  const all = [...rows.invoices, ...rows.returns, ...rows.collections];
-  return all.filter((r: any) => sameCustomerName(r.customerName, customer.name)).length;
+  return ambiguousWarningsByName(data).get(normName(customer.name)) || 0;
 }
 
 export interface StatementRow {
@@ -80,7 +112,7 @@ export interface StatementRow {
   /** الصف ده معرّفه مش موجود في قائمة العملاء — اتطابق بالاسم */
   orphanId?: boolean;
   /** AGP-084: نوع الصف — بيسمح بجمع البنود اللي بتفسّر الرصيد بدل تقديرات */
-  kind?: 'opening' | 'invoice' | 'discount' | 'legacyPaid' | 'collection' | 'return' | 'refund' | 'cancelOutstanding';
+  kind?: 'opening' | 'invoice' | 'discount' | 'legacyPaid' | 'collection' | 'return' | 'refund' | 'cancelOutstanding' | 'cancelReview';
   /** B5/U-089: دفعة زيادة على الفاتورة — حق دائن لا يختفي من الكشف */
   overpaidGap?: number;
 }
@@ -97,7 +129,7 @@ export function statementSortKey(date: string, createdAt: string | undefined, ki
   const created = String(createdAt || '');
   const rank: Record<string, string> = {
     opening: '0', invoice: '1', discount: '2', legacyPaid: '3',
-    return: '4', refund: '5', collection: '6', cancelOutstanding: '7'
+    return: '4', refund: '5', collection: '6', cancelOutstanding: '7', cancelReview: '8'
   };
   const debitKind = kind === 'opening' || kind === 'invoice' || kind === 'refund' || kind === 'cancelOutstanding';
   const time = created.slice(0, 10) === day && created.length > 11
@@ -118,6 +150,10 @@ export function buildCustomerStatement(
   if (!customer) return { rows: [], balance: 0, opening: 0 };
   const opening = customer.openingBalance || 0;
   const rows: StatementRow[] = [];
+  // U-27: فهارس مرة واحدة — مدفوع/زيادة لكل فاتورة واسم فاتورة التحصيل
+  const payIndex = buildInvoicePaymentIndex(data.collections, data.returns);
+  const invoiceById = new Map<string, any>((data.invoices || []).map((i: any) => [String(i.id), i]));
+  const myInvoices = (data.invoices || []).filter((i: any) => belongsToCustomer(i, customer as any, data));
 
   if (opening !== 0) {
     // U-057: تاريخ الافتتاحي الحقيقي (أو تاريخ إنشاء العميل للبيانات القديمة)
@@ -135,7 +171,7 @@ export function buildCustomerStatement(
     });
   }
 
-  for (const inv of (data.invoices || []).filter((i: any) => belongsToCustomer(i, customer as any, data))) {
+  for (const inv of myInvoices) {
     const itemsDetail = inv.items.map((it: any) => `${it.productName} (${it.quantity}×${it.unitPrice})`).join(' — ');
     // A-22 (المراجع): الكشف التفصيلي كان بيعرض صافي الفاتورة من غير سطر خصم،
     // فالأصناف مش بتجمع على الإجمالي والعميل مش شايف ليه الرقم أقل.
@@ -151,7 +187,7 @@ export function buildCustomerStatement(
     const showDiscount = mode === 'detailed' && invDiscount > 0.00001;
     // M-022: الدفعة الزيادة محسوبة من المصدر الواحد — الحقل المخزن
     // للتوافق بس، ومرتجع بعد سداد كامل كان ما بيظهرش في الكشف.
-    const overpaidGap = invoiceOverpaid(inv, data.collections, data.returns);
+    const overpaidGap = payIndex.overpaid(inv);
     rows.push({
       date: inv.date,
       desc: mode === 'detailed' ? `فاتورة ${inv.number}` : `فاتورة بيع ${inv.number}`,
@@ -180,8 +216,8 @@ export function buildCustomerStatement(
 
   // R10: الحقل القديم `paid` اللي مش مرآة لصفوف «مسدد الآن» = فلوس حقيقية ⇒
   // دائن مرة واحدة (نفس دالة القراءة الموحّدة، مش قاعدة تانية).
-  for (const inv of (data.invoices || []).filter((i: any) => belongsToCustomer(i, customer as any, data))) {
-    const legacy = legacyPaidOnInvoice(inv, data.collections);
+  for (const inv of myInvoices) {
+    const legacy = payIndex.legacyPaid(inv);
     if (legacy > 0.00001) {
       rows.push({
         date: inv.date,
@@ -198,8 +234,7 @@ export function buildCustomerStatement(
   for (const col of (data.collections || []).filter((c: any) => belongsToCustomer(c, customer as any, data))) {
     // B5/U-089: سطر التحصيل يسمّي فاتورته/دفعته — كان «تحصيل» مجردة فلا
     // يعرف العميل ولا الموظف الفلوس دي على أي فاتورة.
-    const linkedInv = col.invoiceId
-      ? (data.invoices || []).find((i: any) => i.id === col.invoiceId) : null;
+    const linkedInv = col.invoiceId ? invoiceById.get(String(col.invoiceId)) : null;
     const what = linkedInv ? `تحصيل — فاتورة ${linkedInv.number}`
       : col.openingSettlement ? 'تحصيل — سداد رصيد افتتاحي'
       : col.batchId ? 'تحصيل — دفعة موزعة'
@@ -256,6 +291,22 @@ export function buildCustomerStatement(
       credit: 0,
       detail: mode === 'detailed' ? `المرتجع اتلغى في ${cancelDay} والعميل ما رجّعش الكاش المسترد` : undefined,
       sort: statementSortKey(cancelDay, ret.cancelledAt, 'cancelOutstanding')
+    });
+  }
+
+  // U-31: مرتجع ملغي قديم كاشه المسترد بلا حالة رد مسجلة — سطر مراجعة
+  // مسمّى بمبلغه، بلا مدين/دائن: لا نخمّن أنه رجع ولا أنه مستحق.
+  for (const ret of (data.returns || []).filter((r: any) => r.cancelledAt && r.cashRefundReviewNeeded === true && belongsToCustomer(r, customer as any, data))) {
+    const cancelDay = String(ret.cancelledAt || ret.date).slice(0, 10);
+    const refund = Number(ret.refundAmount) || 0;
+    rows.push({
+      date: cancelDay,
+      desc: `كاش مرتجع ملغي ${refund} — حالة ردّه غير مسجلة، يحتاج مراجعة (غير محسوب في الرصيد)`,
+      kind: 'cancelReview',
+      debit: 0,
+      credit: 0,
+      detail: 'حدّد من صفحة مرتجعات العملاء: العميل رجّع الكاش كله/جزءًا منه/ما رجّعوش — قبلها لا يُحسب مستحقًا ولا مردودًا.',
+      sort: statementSortKey(cancelDay, ret.cancelledAt, 'cancelReview')
     });
   }
 
@@ -366,14 +417,18 @@ export function cashRefundAvailability(
   const collectionsPaid = (data?.collections || [])
     .filter((c: any) => belongsToCustomer(c, customer as any, data))
     .reduce((s: number, c: any) => s + (Number(c.amount) || 0), 0);
+  const payIndex = buildInvoicePaymentIndex(data?.collections, data?.returns);
   const legacyPaid = (data?.invoices || [])
     .filter((i: any) => belongsToCustomer(i, customer as any, data))
-    .reduce((s: number, i: any) => s + legacyPaidOnInvoice(i, data?.collections), 0);
+    .reduce((s: number, i: any) => s + payIndex.legacyPaid(i), 0);
   const paidActual = round2(collectionsPaid + legacyPaid);
   let cashOutBefore = 0;
   for (const ret of data?.returns || []) {
     if (!belongsToCustomer(ret, customer as any, data)) continue;
     if (!ret.cancelledAt) cashOutBefore += Number(ret.refundAmount) || 0;
+    // U-31: كاش قيد المراجعة قد يكون لسه بره — يتحجز من المتاح لحد الحسم
+    // الصريح، فلا يُدفع مرتين؛ الرصيد نفسه لا يخمّنه مدينًا.
+    else if (ret.cashRefundReviewNeeded === true) cashOutBefore += Number(ret.refundAmount) || 0;
     else cashOutBefore += Number(ret.cashRefundOutstanding) || 0;
   }
   cashOutBefore = round2(cashOutBefore);

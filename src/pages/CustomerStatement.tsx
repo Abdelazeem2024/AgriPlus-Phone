@@ -6,6 +6,7 @@ import { formatCurrency, formatDate, formatBalance } from '../lib/utils';
 import { printRtlReport } from '../lib/pdf';
 import { isCapacitorNative } from '../db/capacitorDb';
 import { buildCustomerStatement, customerAmbiguousWarnings, customerPeriodStatement } from '../lib/statement';
+import { periodInverted, balanceAsOfLabel, shortReportTitle, periodSubtitle } from '../lib/reportPeriod';
 
 type Mode = 'summary' | 'detailed';
 
@@ -26,12 +27,10 @@ export default function CustomerStatement() {
     [statement, fromDate, toDate]
   );
   const hasPeriod = !!(fromDate || toDate);
-  const invertedPeriod = !!(fromDate && toDate && fromDate > toDate);
+  const invertedPeriod = periodInverted(fromDate, toDate);
   // M-015: الفترة وهاتف العميل على المطبوع نفسه
-  const periodLabel = hasPeriod
-    ? `الفترة: ${fromDate ? formatDate(fromDate) : 'من البداية'} إلى ${toDate ? formatDate(toDate) : 'لحد النهاردة'}`
-    : 'الفترة: كل الفترات';
-  const printSubtitle = `${periodLabel}${customer?.phone ? ` | هاتف العميل: ${customer.phone}` : ''}`;
+  // U-38: الفترة/الهاتف سطر واحد تحت عنوان قصير، بلا تكرار
+  const printSubtitle = periodSubtitle(fromDate, toDate, formatDate, 'هاتف العميل', customer?.phone);
   const balanceLabel = (n: number) => formatBalance(n, { debit: 'مدين', credit: 'دائن', zero: 'مسدد' });
 
   if (!customer) {
@@ -44,13 +43,13 @@ export default function CustomerStatement() {
   }
 
   const exportPdf = () => {
-    // M-082: دوسة مزدوجة ما تبنيش ملفين
-    if (exporting) return;
+    // U-35: فترة مقلوبة ما تتصدّرش
+    if (exporting || invertedPeriod) return;
     setExporting(true);
     setTimeout(() => setExporting(false), 1500);
     if (mode === 'summary') {
       printRtlReport({
-        title: `كشف حساب — ${customer.name} (إجمالي) — ${printSubtitle}`,
+        title: shortReportTitle('كشف حساب', customer.name),
         subtitle: printSubtitle,
         companyName: data.settings?.name,
         companyPhone: data.settings?.phone,
@@ -71,7 +70,7 @@ export default function CustomerStatement() {
       });
     } else {
       printRtlReport({
-        title: `كشف حساب تفصيلي — ${customer.name} — ${printSubtitle}`,
+        title: shortReportTitle('كشف حساب تفصيلي', customer.name),
         subtitle: printSubtitle,
         companyName: data.settings?.name,
         companyPhone: data.settings?.phone,
@@ -138,7 +137,7 @@ export default function CustomerStatement() {
             <option value="summary">إجمالي</option>
             <option value="detailed">تفصيلي</option>
           </select>
-          <button onClick={exportPdf} disabled={exporting} className="flex items-center gap-2 bg-secondary text-white px-4 py-2 rounded-xl text-sm disabled:opacity-50">
+          <button onClick={exportPdf} disabled={exporting || invertedPeriod} data-testid="statement-export" className="flex items-center gap-2 bg-secondary text-white px-4 py-2 rounded-xl text-sm disabled:opacity-50">
             <FileDown className="w-4 h-4" /> {exporting ? 'جاري التصدير' : (isCapacitorNative() ? 'تصدير PDF' : 'طباعة / PDF')}
           </button>
         </div>
@@ -158,7 +157,7 @@ export default function CustomerStatement() {
       )}
 
       <div className="bg-surface rounded-2xl p-4 border border-slate-100 dark:border-slate-700 flex justify-between items-center">
-        <span className="text-slate-500 dark:text-slate-400">الرصيد الحالي</span>
+        <span className="text-slate-500 dark:text-slate-400">{balanceAsOfLabel(toDate, formatDate)}</span>
         <span className={`text-xl font-bold ${period.balance > 0 ? 'text-orange-500' : 'text-secondary'}`}>
           {balanceLabel(period.balance)}
         </span>

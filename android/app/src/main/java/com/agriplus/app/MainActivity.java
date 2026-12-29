@@ -2,6 +2,7 @@ package com.agriplus.app;
 
 import android.os.Bundle;
 import android.view.WindowManager;
+import android.webkit.WebView;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -22,5 +23,28 @@ public class MainActivity extends BridgeActivity {
             WindowManager.LayoutParams.FLAG_SECURE,
             WindowManager.LayoutParams.FLAG_SECURE);
         super.onCreate(savedInstanceState);
+    }
+
+    // U-11: زر الرجوع بيعدّي على معالج JS لو الشاشة الحالية مسجّلاه
+    // (فاتورة بسطور غير محفوظة = تأكيد قبل الخروج). بلا معالج أو
+    // برفضه، الرجوع الافتراضي زي ما هو.
+    @Override
+    public void onBackPressed() {
+        try {
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView == null) {
+                super.onBackPressed();
+                return;
+            }
+            webView.evaluateJavascript(
+                "(window.__agriAndroidBack && window.__agriAndroidBack()) ? '1' : '0'",
+                value -> {
+                    if (!"\"1\"".equals(value)) {
+                        MainActivity.super.onBackPressed();
+                    }
+                });
+        } catch (Exception e) {
+            super.onBackPressed();
+        }
     }
 }

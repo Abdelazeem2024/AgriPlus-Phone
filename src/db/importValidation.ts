@@ -24,13 +24,55 @@ const MONEY = 'رقم';
 const isNum = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
 
 /**
- * U-010: حد حجم ملف الاستيراد. ماكانش فيه أي حد — ملف ضخم (أو مش ملف
- * البرنامج أصلاً) بيتحلّل ويتفحص ويتحفظ لحد ما يعلّق أو يملأ التخزين.
- * ٢٠ ميجا أكبر بكتير من نسخة محل حقيقية، وأصغر من اللي يعلّق الهاتف.
- * الشاشة بتفحص الحجم قبل القراءة، وهنا فحص احتياطي على طول النص
- * المُسلسل لأي مستدعي مباشر (المعاينة/الاستيراد/التحقق من نسخة).
+ * Band B/U-02: حد حجم ملف الاستيراد **قبل القراءة**. الحد القديم 20MB كان
+ * بيرفض نسخة البرنامج نفسه عند ~50 ألف فاتورة. النسخ الجديدة مضغوطة
+ * مقطّعة (backupEnvelope) فحجمها على القرص أصغر بكتير من حمولتها،
+ * والحد هنا سقف ملف غريب/قنبلة — 256MB مضغوطة — مش سقف بيانات المحل.
+ * الشاشة بتفحص حجم الملف من المنتقي قبل ما تقرا بايت واحد، وهنا فحص
+ * احتياطي بتقدير حجم بلا إعادة تسلسل الحمولة كلها (تحليل مرة واحدة).
  */
-export const MAX_IMPORT_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_IMPORT_FILE_BYTES = 256 * 1024 * 1024;
+
+/** U-37: أسماء الأقسام بالعربي — رسالة الاستيراد ما تطبعش مفاتيح إنجليزية */
+export const IMPORT_SECTION_LABELS_AR: Record<string, string> = {
+  customers: 'العملاء', products: 'الأصناف', invoices: 'الفواتير',
+  representatives: 'المندوبين', collections: 'التحصيلات', returns: 'المرتجعات',
+  stockReceipts: 'الاستلامات', payments: 'المدفوعات',
+  stockMovements: 'حركات المخزون', inventoryLayers: 'طبقات المخزون',
+  openingStockDocs: 'مستندات أول المدة', representativeReturns: 'مرتجعات المندوبين',
+  auditLogs: 'سجل التعديلات', expenses: 'المصروفات',
+  settings: 'الإعدادات', license: 'الترخيص', deviceState: 'حالة الجهاز'
+};
+export const sectionLabelAr = (key: string): string => IMPORT_SECTION_LABELS_AR[key] || 'قسم بيانات';
+
+/** U-37: أسماء الحقول بالعربي في رسائل المشاكل */
+const FIELD_LABELS_AR: Record<string, string> = {
+  subtotal: 'مجموع البنود', discount: 'الخصم', total: 'الإجمالي', paid: 'المدفوع',
+  totalCost: 'التكلفة', refundAmount: 'المبلغ المردود', totalValue: 'القيمة الإجمالية',
+  paidAmount: 'المدفوع', costUnknownQty: 'كمية التكلفة غير المعروفة',
+  overpaidGap: 'فرق الدفع الزائد', approvedValue: 'القيمة المعتمدة',
+  openingBalance: 'الرصيد الافتتاحي', purchasePrice: 'سعر الشراء',
+  salePrice: 'سعر البيع', currentStock: 'المخزون الحالي', minStock: 'حد التنبيه',
+  quantity: 'الكمية', unitCost: 'التكلفة', amount: 'المبلغ'
+};
+const fieldAr = (f: string): string => FIELD_LABELS_AR[f] || 'قيمة رقمية';
+
+/** تقدير حجم مُسلسل بلا بناء النص — خروج مبكر فوق السقف */
+function approxSerializedBytes(input: any, cap: number): number {
+  let total = 0;
+  const stack: any[] = [input];
+  while (stack.length) {
+    const v = stack.pop();
+    if (typeof v === 'string') total += v.length + 2;
+    else if (typeof v === 'number' || typeof v === 'boolean') total += 12;
+    else if (Array.isArray(v)) { total += 2; for (const x of v) stack.push(x); }
+    else if (v && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) { total += k.length + 4; stack.push(x); }
+    }
+    if (total > cap) return total;
+  }
+  return total;
+}
 export const importFileTooLarge = (bytes: number): boolean =>
   Number.isFinite(bytes) && bytes > MAX_IMPORT_FILE_BYTES;
 export const importTooLargeMessage = (bytes: number): string =>
@@ -133,9 +175,21 @@ function needDate(problems: ImportProblem[], row: any, path: string, label: stri
 }
 
 function needItems(problems: ImportProblem[], row: any, path: string, label: string) {
+  // إصلاح المراجع (عيب ٣): بنود مش قائمة (نص/كائن/رقم) كانت بتنهار
+  // TypeError إنجليزي خام عند المرور عليها — رفض مسمى بالعربي هنا،
+  // والمرور تحت بيحرس بـitemsOf فمفيش انهيار في أي قسم متداخل.
+  if (row?.items !== undefined && !Array.isArray(row.items)) {
+    problems.push({ path: `${path}.items`, message: `${label}: البنود في الملف مش قائمة — شكل البنود تالف، مرفوض` });
+    return;
+  }
   if (!Array.isArray(row?.items) || row.items.length === 0) {
     problems.push({ path: `${path}.items`, message: `${label} بلا بنود — مفيش صنف واحد فيها` });
   }
+}
+
+/** بنود صف كقائمة آمنة للمرور — غير القائمة اتسمّت في needItems وترجع فاضية هنا */
+function itemsOf(row: any): any[] {
+  return Array.isArray(row?.items) ? row.items : [];
 }
 
 function rowName(row: any, index: number, label: string): string {
@@ -192,13 +246,11 @@ export function validateImportData(input: any): ImportProblem[] {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return [{ path: '(الملف)', message: 'الملف مش كائن بيانات صالح' }];
   }
-  // حد الحجم الاحتياطي (الشاشة بتفحص قبل القراءة أصلاً)
-  try {
-    const serialized = JSON.stringify(input);
-    if (serialized && importFileTooLarge(serialized.length)) {
-      return [{ path: '(الملف)', message: importTooLargeMessage(serialized.length) }];
-    }
-  } catch { /* غير قابل للتسلسل — باقي الفحوصات هتسمّي المشكلة */ }
+  // حد الحجم الاحتياطي بتقدير بلا إعادة تسلسل (الشاشة بتفحص قبل القراءة)
+  const approxBytes = approxSerializedBytes(input, MAX_IMPORT_FILE_BYTES);
+  if (importFileTooLarge(approxBytes)) {
+    return [{ path: '(الملف)', message: importTooLargeMessage(approxBytes) }];
+  }
   // B1/M-029: قسم غائب = يفضل زي ما هو عند الاستيراد (D-05) — ملف
   // مصروفات بس بلا عملاء صالح. الحاضر بشكل غلط، أو ملف بلا أي قسم، مرفوض.
   if (input.customers !== undefined && !Array.isArray(input.customers)) {
@@ -211,10 +263,31 @@ export function validateImportData(input: any): ImportProblem[] {
   if (!anySection) {
     return [{ path: '(الملف)', message: 'الملف لا يحتوي أي قسم بيانات' }];
   }
-  const d = remappedForValidation(input);
+  const remapped = remappedForValidation(input);
+  // إصلاح المراجع (عيب ٣) بنفس المنطق على مستوى الأقسام: قسم حاضر
+  // بشكل مش قائمة (نص/كائن/رقم) رفض مسمى بالعربي وبيتعامل كفاضي في
+  // باقي الفحص — مفيش انهيار إنجليزي خام من أي شكل متداخل أو قسمي.
+  const SECTION_KEYS = ['customers', 'products', 'invoices', 'representatives',
+    'collections', 'returns', 'stockReceipts', 'payments', 'stockMovements',
+    'inventoryLayers', 'openingStockDocs', 'representativeReturns',
+    'auditLogs', 'expenses'];
+  const d: any = { ...remapped };
+  for (const key of SECTION_KEYS) {
+    if (d[key] !== undefined && !Array.isArray(d[key])) {
+      problems.push({
+        path: key,
+        message: `قسم ${sectionLabelAr(key)} في الملف مش قائمة — شكل القسم تالف، مرفوض`
+      });
+      d[key] = [];
+    }
+  }
 
   // مجموعات المعرّفات — بيستخدمها فحص الروابط اليتيمة (D-06)
   const productIds = new Set(((d.products || []) as any[]).map((p2: any) => String(p2?.id ?? '')));
+  // قسم الأصناف غائب = بيُبقى الحالي عند الاستيراد، فغياب الصنف من الملف
+  // وحده مش يتيم. أما طبقة بلا productId أصلاً فهي قيمة شبحية في كل حال.
+  const productsInFile = Array.isArray(input.products);
+  const productOrphan = (id: any) => productsInFile && !!id && !productIds.has(String(id));
   const repIds = new Set(((d.representatives || []) as any[]).map((r2: any) => String(r2?.id ?? '')));
   // قسم المندوبين غائب من الملف = بيُبقى الحالي عند الاستيراد، فالربط
   // مايتحكمش عليه من الملف وحده. حاضر (حتى لو فاضي) = الحكم منه.
@@ -263,6 +336,26 @@ export function validateImportData(input: any): ImportProblem[] {
     }
     const customerIds = new Set(((d.customers || []) as any[]).map(c => String(c?.id ?? '')));
     const invoiceIds = new Set(((d.invoices || []) as any[]).map(i2 => String(i2?.id ?? '')));
+    // Band B/U-42: رقم فاتورة مكرر في الاستيراد كان بيعدّي (الفحص على
+    // المعرّفات بس) فيبقى رقمان لنفس المستند والمطابقة بالأرقام تكذب.
+    // رفض مسمى بالرقم والصفين — التوليد الطبيعي سليم بعدّاده، والاستيراد
+    // ما يدخّلش تكراراً صامتاً. رقم فاضي قديم مقبول (بلا رقم أصلاً).
+    {
+      const byNumber = new Map<string, number>();
+      ((d.invoices || []) as any[]).forEach((inv, i) => {
+        const num = String(inv?.number ?? '').trim();
+        if (!num) return;
+        // إصلاح المراجع (عيب ٤): مفتاح المقارنة مطبّع (مسافات طرفية +
+        // حالة أحرف) — «INV-1» و« inv-1 » نفس الرقم؛ المعروض زي ما هو.
+        const key = num.toUpperCase();
+        if (byNumber.has(key)) {
+          problems.push({
+            path: `invoices[${i}].number`,
+            message: `رقم الفاتورة «${num}» مكرر في الملف (فاتورة رقم ${byNumber.get(key)! + 1} وفاتورة رقم ${i + 1}) — مرفوض`
+          });
+        } else byNumber.set(key, i);
+      });
+    }
     ((d.invoices || []) as any[]).forEach((inv, i) => {
       if (inv?.customerId && !customerIds.has(String(inv.customerId))) {
         problems.push({ path: `invoices[${i}]`, message: `${rowName(inv, i, 'فاتورة')}: العميل «${inv.customerId}» مش موجود في قائمة العملاء` });
@@ -299,10 +392,10 @@ export function validateImportData(input: any): ImportProblem[] {
     const label = rowName(inv, i, 'فاتورة');
     needDate(problems, inv, path, label);
     needItems(problems, inv, path, label);
-    for (const f of ['subtotal', 'discount', 'paid']) needNumber(problems, inv, path, f, `${label}: ${f}`);
+    for (const f of ['subtotal', 'discount', 'paid']) needNumber(problems, inv, path, f, `${label}: ${fieldAr(f)}`);
     needRequiredMoney(problems, inv, path, 'total', `${label}: الإجمالي`);
-    for (const f of ['subtotal', 'discount', 'total', 'paid']) needNonNegative(problems, inv, path, f, `${label}: ${f}`);
-    (inv?.items || []).forEach((it: any, j: number) => {
+    for (const f of ['subtotal', 'discount', 'total', 'paid']) needNonNegative(problems, inv, path, f, `${label}: ${fieldAr(f)}`);
+    itemsOf(inv).forEach((it: any, j: number) => {
       const ip = `${path}.items[${j}]`;
       const il = `${label}، بند ${j + 1}`;
       // U-010: كمية/إجمالي بند سالب (أو كمية غائبة) كان بيعدّي — الفحص
@@ -321,7 +414,7 @@ export function validateImportData(input: any): ImportProblem[] {
       }
       // D-06e: سطر فاتورة بيشاور على صنف مش موجود — البيع بيتسجل باسم بلا صنف،
       // فالمخزون ماينقصش والتقييم بيغلط.
-      if (it?.productId && !productIds.has(String(it.productId))) {
+      if (productOrphan(it?.productId)) {
         problems.push({ path: `${ip}.productId`, message: `${il}: الصنف «${it.productId}» مش موجود في قائمة الأصناف` });
       }
     });
@@ -356,10 +449,24 @@ export function validateImportData(input: any): ImportProblem[] {
     const label = rowName(r, i, 'مرتجع');
     needDate(problems, r, path, label);
     needItems(problems, r, path, label);
-    for (const f of ['totalCost', 'refundAmount']) needNumber(problems, r, path, f, `${label}: ${f}`);
+    for (const f of ['totalCost', 'refundAmount', 'cashRefundOutstanding', 'cashRefundReturnedAmount']) needNumber(problems, r, path, f, `${label}: ${fieldAr(f)}`);
     needRequiredMoney(problems, r, path, 'total', `${label}: الإجمالي`);
-    for (const f of ['total', 'totalCost', 'refundAmount']) needNonNegative(problems, r, path, f, `${label}: ${f}`);
-    (r?.items || []).forEach((it: any, j: number) => {
+    for (const f of ['total', 'totalCost', 'refundAmount', 'cashRefundOutstanding', 'cashRefundReturnedAmount']) needNonNegative(problems, r, path, f, `${label}: ${fieldAr(f)}`);
+    // U-31: مردود + مستحق لا يتجاوزا الكاش المسترد أصلًا
+    {
+      const refund = numOrNull(r?.refundAmount);
+      const returned = numOrNull(r?.cashRefundReturnedAmount);
+      const outstanding = numOrNull(r?.cashRefundOutstanding);
+      if (refund != null && returned != null && outstanding != null
+        && returned + outstanding > refund + 0.01) {
+        problems.push({ path: `${path}.cashRefundReturnedAmount`,
+          message: `${label}: المردود (${returned}) + المستحق (${outstanding}) أكبر من الكاش المسترد (${refund})` });
+      }
+      if (r?.cashRefundReviewNeeded != null && typeof r.cashRefundReviewNeeded !== 'boolean') {
+        problems.push({ path: `${path}.cashRefundReviewNeeded`, message: `${label}: علم مراجعة الكاش لازم يكون صح/غلط` });
+      }
+    }
+    itemsOf(r).forEach((it: any, j: number) => {
       const ip = `${path}.items[${j}]`;
       const il = `${label}، بند ${j + 1}`;
       // U-010: نفس ثغرة بنود الفاتورة — كمية/إجمالي مرتجع سالب، وبند على
@@ -368,7 +475,7 @@ export function validateImportData(input: any): ImportProblem[] {
       needRequiredNonNegative(problems, it, ip, 'unitPrice', `${il}: السعر`);
       needNumber(problems, it, ip, 'total', `${il}: الإجمالي`);
       needNonNegative(problems, it, ip, 'total', `${il}: الإجمالي`);
-      if (it?.productId && !productIds.has(String(it.productId))) {
+      if (productOrphan(it?.productId)) {
         problems.push({ path: `${ip}.productId`, message: `${il}: الصنف «${it.productId}» مش موجود في قائمة الأصناف` });
       }
     });
@@ -430,7 +537,7 @@ export function validateImportData(input: any): ImportProblem[] {
   (d.stockMovements || []).forEach((m: any, i: number) => {
     const path = `stockMovements[${i}]`;
     const label = rowName(m, i, 'حركة مخزون');
-    if (m?.productId && !productIds.has(String(m.productId))) {
+    if (productOrphan(m?.productId)) {
       problems.push({ path: `${path}.productId`, message: `${label}: الصنف «${m.productId}» مش موجود في قائمة الأصناف` });
     }
     // U-010: حركة بلا كمية/نوع/تاريخ كانت بتعدّي — كمية الحركة في البرنامج
@@ -451,19 +558,19 @@ export function validateImportData(input: any): ImportProblem[] {
       problems.push({ path: `${path}.representativeId`, message: `${label}: المندوب «${s.representativeId}» مش موجود في قائمة المندوبين` });
     }
     // R21: الحقول المخزَّنة اللي كانت بتتكتب `as any` بقت مفحوصة كأرقام
-    for (const f of ['totalValue', 'paidAmount', 'costUnknownQty', 'overpaidGap']) needNumber(problems, s, path, f, `${label}: ${f}`);
+    for (const f of ['totalValue', 'paidAmount', 'costUnknownQty', 'overpaidGap']) needNumber(problems, s, path, f, `${label}: ${fieldAr(f)}`);
     // U-010: totalValue/paidAmount السالبة كانت بتعدّي (فحص رقم بس) —
     // استلام بقيمة سالبة بيقلب رصيد المندوب والتقييم.
-    for (const f of ['totalValue', 'paidAmount', 'costUnknownQty', 'overpaidGap']) needNonNegative(problems, s, path, f, `${label}: ${f}`);
+    for (const f of ['totalValue', 'paidAmount', 'costUnknownQty', 'overpaidGap']) needNonNegative(problems, s, path, f, `${label}: ${fieldAr(f)}`);
     // D-06c: بند استلام بيشاور على صنف مش موجود في الملف — كان بيعدّي،
     // والبضاعة بتتسجل باسم بلا صنف فالتقييم والرصيد بيحسبوها صفر.
-    (s?.items || []).forEach((it: any, j: number) => {
+    itemsOf(s).forEach((it: any, j: number) => {
       const pid = it?.productId;
-      if (pid && !productIds.has(String(pid))) {
+      if (productOrphan(pid)) {
         problems.push({ path: `${path}.items[${j}].productId`, message: `${label}، بند ${j + 1}: الصنف «${pid}» مش موجود في قائمة الأصناف` });
       }
     });
-    (s?.items || []).forEach((it: any, j: number) => {
+    itemsOf(s).forEach((it: any, j: number) => {
       const ip = `${path}.items[${j}]`;
       const il = `${label}، بند ${j + 1}`;
       // U-010: كمية بند استلام سالبة/غائبة كانت بتعدّي. التكلفة null =
@@ -507,13 +614,13 @@ export function validateImportData(input: any): ImportProblem[] {
     needNonNegative(problems, r, path, 'totalValue', `${label}: الإجمالي`);
     needNonNegative(problems, r, path, 'totalCost', `${label}: التكلفة`);
     needNonNegative(problems, r, path, 'costUnknownQty', `${label}: كمية التكلفة غير المعروفة`);
-    (r?.items || []).forEach((it: any, j: number) => {
+    itemsOf(r).forEach((it: any, j: number) => {
       const ip = `${path}.items[${j}]`;
       const il = `${label}، بند ${j + 1}`;
       needRequiredNonNegative(problems, it, ip, 'quantity', `${il}: الكمية`);
       needNonNegative(problems, it, ip, 'unitPrice', `${il}: السعر`);
       needNonNegative(problems, it, ip, 'unitCost', `${il}: التكلفة`);
-      if (it?.productId && !productIds.has(String(it.productId))) {
+      if (productOrphan(it?.productId)) {
         problems.push({ path: `${ip}.productId`, message: `${il}: الصنف «${it.productId}» مش موجود في قائمة الأصناف` });
       }
     });
@@ -539,7 +646,7 @@ export function validateImportData(input: any): ImportProblem[] {
     'openingStockDocs', 'expenses']) {
     (d[section] || []).forEach((row: any, i: number) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) {
-        problems.push({ path: `${section}[${i}]`, message: `${section}: سطر رقم ${i + 1} فاضي (مش كائن بيانات)` });
+        problems.push({ path: `${section}[${i}]`, message: `${sectionLabelAr(section)}: سطر رقم ${i + 1} فاضي (مش كائن بيانات)` });
       }
     });
   }
@@ -547,10 +654,15 @@ export function validateImportData(input: any): ImportProblem[] {
   (d.openingStockDocs || []).forEach((doc: any, i: number) => {
     const path = `openingStockDocs[${i}]`;
     const label = rowName(doc, i, 'بضاعة أول المدة');
-    if (!Array.isArray(doc?.lines) || doc.lines.length === 0) {
+    if (doc?.lines !== undefined && !Array.isArray(doc.lines)) {
+      problems.push({ path: `${path}.lines`, message: `${label}: سطور أول المدة في الملف مش قائمة — شكل السطور تالف، مرفوض` });
+    } else if (!Array.isArray(doc?.lines) || doc.lines.length === 0) {
       problems.push({ path: `${path}.lines`, message: `${label} بلا سطور — مفيش صنف واحد فيها` });
     }
-    for (const f of ['approvedValue']) needNumber(problems, doc, path, f, `${label}: ${f}`);
+    if (doc?.adjustments !== undefined && !Array.isArray(doc.adjustments)) {
+      problems.push({ path: `${path}.adjustments`, message: `${label}: تسويات أول المدة في الملف مش قائمة — شكل التسويات تالف، مرفوض` });
+    }
+    for (const f of ['approvedValue']) needNumber(problems, doc, path, f, `${label}: ${fieldAr(f)}`);
     // U-010: approvedValue/تكلفة سطر سالبة ويتامى سطور أول المدة كانت
     // بتعدّي. productId الفاضي = سطر مسودة لسه ما اتربطش (مش يتيم)،
     // وunitCost null = تكلفة غير معروفة صريحة.
@@ -562,33 +674,39 @@ export function validateImportData(input: any): ImportProblem[] {
       if (it && it.quantity != null && isNumericLike(it.quantity) && Number(it.quantity) <= 0) {
         problems.push({ path: `${ip}.quantity`, message: `${il}: الكمية يجب أن تكون أكبر من صفر` });
       }
-      if (it?.productId && !productIds.has(String(it.productId))) {
+      if (productOrphan(it?.productId)) {
         problems.push({ path: `${ip}.productId`, message: `${il}: الصنف «${it.productId}» مش موجود في قائمة الأصناف` });
       }
       if (repOrphan(it?.representativeId)) {
         problems.push({ path: `${ip}.representativeId`, message: `${il}: المندوب «${it.representativeId}» مش موجود في قائمة المندوبين` });
       }
     };
-    (doc?.lines || []).forEach((it: any, j: number) => {
+    (Array.isArray(doc?.lines) ? doc.lines : []).forEach((it: any, j: number) => {
       checkOpeningLine(it, `${path}.lines[${j}]`, `${label}، سطر ${j + 1}`);
     });
     // سطور التسويات بعد الاعتماد نفس القاعدة — كانت بره أي فحص
-    (doc?.adjustments || []).forEach((adj: any, a: number) => {
+    (Array.isArray(doc?.adjustments) ? doc.adjustments : []).forEach((adj: any, a: number) => {
       const ap = `${path}.adjustments[${a}]`;
       const al = `${label}، تسوية ${a + 1}`;
       for (const f of ['beforeValue', 'afterValue', 'phantomQtyTrimmed', 'phantomValueTrimmed']) {
         needNonNegative(problems, adj, ap, f, `${al}: ${f}`);
       }
-      (adj?.lines || []).forEach((it: any, j: number) => {
+      if (adj?.lines !== undefined && !Array.isArray(adj.lines)) {
+        problems.push({ path: `${ap}.lines`, message: `${al}: سطور التسوية في الملف مش قائمة — مرفوض` });
+      }
+      if (adj?.stocktake !== undefined && !Array.isArray(adj.stocktake)) {
+        problems.push({ path: `${ap}.stocktake`, message: `${al}: سطور الجرد في الملف مش قائمة — مرفوض` });
+      }
+      (Array.isArray(adj?.lines) ? adj.lines : []).forEach((it: any, j: number) => {
         checkOpeningLine(it, `${ap}.lines[${j}]`, `${al}، سطر ${j + 1}`);
       });
-      (adj?.stocktake || []).forEach((row: any, j: number) => {
+      (Array.isArray(adj?.stocktake) ? adj.stocktake : []).forEach((row: any, j: number) => {
         const rp = `${ap}.stocktake[${j}]`;
         const rl = `${al}، جرد ${j + 1}`;
         needRequiredNonNegative(problems, row, rp, 'oldQty', `${rl}: الكمية القديمة`);
         needRequiredNonNegative(problems, row, rp, 'newQty', `${rl}: الكمية الجديدة`);
         needRequiredNonNegative(problems, row, rp, 'unitCost', `${rl}: التكلفة`, { allowNull: true });
-        if (row?.productId && !productIds.has(String(row.productId))) {
+        if (productOrphan(row?.productId)) {
           problems.push({ path: `${rp}.productId`, message: `${rl}: الصنف «${row.productId}» مش موجود في قائمة الأصناف` });
         }
       });
@@ -646,10 +764,10 @@ export function validateImportData(input: any): ImportProblem[] {
     }
     // الاسم أنفع من المعرّف في رسالة الخطأ — صاحب المتجر بيدوّر على الصنف باسمه
     const label = p?.name ? `صنف «${p.name}»` : rowName(p, i, 'صنف');
-    for (const f of ['purchasePrice', 'salePrice', 'currentStock', 'minStock']) needNumber(problems, p, path, f, `${label}: ${f}`);
+    for (const f of ['purchasePrice', 'salePrice', 'currentStock', 'minStock']) needNumber(problems, p, path, f, `${label}: ${fieldAr(f)}`);
     // D-06b (المراجع): تكلفة أو سعر صنف سالب كان بيعدّي الاستيراد بصمت،
     // فيدخل الملف ويسمّم التقييم والأرباح من غير ما حد يعرف منين.
-    for (const f of ['purchasePrice', 'salePrice']) needNonNegative(problems, p, path, f, `${label}: ${f}`);
+    for (const f of ['purchasePrice', 'salePrice']) needNonNegative(problems, p, path, f, `${label}: ${fieldAr(f)}`);
     // E976: رصيد صنف سالب **حالة شغل معتمدة** (قرار المالك: بيع قبل تسجيل
     // الاستلام بتحذير، والمخزون ينزل سالب ويتوسم «محتاج جرد»). رفضه في
     // الاستيراد كان بيخلي تصدير البرنامج نفسه غير قابل للاسترجاع بعد أي
@@ -666,8 +784,16 @@ export function validateImportData(input: any): ImportProblem[] {
     needNonNegative(problems, L, path, 'quantity', `${label}: الكمية`);
     needNumber(problems, L, path, 'unitCost', `${label}: التكلفة`);
     needNonNegative(problems, L, path, 'unitCost', `${label}: التكلفة`);
-    if (L?.productId && !productIds.has(String(L.productId))) {
-      problems.push({ path: `${path}.productId`, message: `${label}: الصنف «${L.productId}» مش موجود في قائمة الأصناف` });
+    // Band B/U-03: طبقة بلا productId كانت بتستورد وتفضل قيمة شبحية في
+    // تقييم المخزون بعد بيع الصنف الحقيقي (3@100 بلا صنف = 300 وهمية).
+    // رفض مسمى بالكمية والقيمة — لا حذف صامت ولا قبول. الملف المتضرر
+    // أصلاً بيترفض هنا وبيتسمى، وإصلاحه قرار صاحب المحل من مصدره.
+    if (!L?.productId || !String(L.productId).trim()) {
+      const q = numOrNull(L?.quantity); const c = numOrNull(L?.unitCost);
+      const value = q != null && c != null ? ` بقيمة ${Math.round(q * c * 100) / 100}` : '';
+      problems.push({ path: `${path}.productId`, message: `${label} يتيمة بلا صنف (كمية ${L?.quantity ?? '؟'}${value}) — طبقة مخزون بلا صنف قيمة شبحية، مرفوضة` });
+    } else if (productOrphan(L.productId)) {
+      problems.push({ path: `${path}.productId`, message: `${label}: الصنف «${L.productId}» مش موجود في قائمة الأصناف — طبقة يتيمة مرفوضة` });
     }
     // مصدر الطبقة مش استلام بس: مستند أول مدة (receiptId = معرّف المستند)
     // ومصادر داخلية (تسوية/استعادة فاتورة أو مرتجع) — رفضها كان بيخلي
@@ -694,7 +820,7 @@ export function describeImportProblems(problems: ImportProblem[]): string {
 
 const MONEY_FIELDS: Record<string, string[]> = {
   invoices: ['subtotal', 'discount', 'total', 'paid', 'overpaidGap'],
-  returns: ['total', 'totalCost', 'refundAmount'],
+  returns: ['total', 'totalCost', 'refundAmount', 'cashRefundOutstanding', 'cashRefundReturnedAmount'],
   collections: ['amount'],
   payments: ['amount'],
   expenses: ['amount'],
