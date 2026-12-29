@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { validateImportData } from '../../src/db/importValidation';
+import fs from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -20,6 +21,13 @@ const root = path.join(here, '../..');
   try { execFileSync('node', [path.join(root, 'tools/build-import-rules.mjs'), '--check'], { cwd: root, stdio: 'pipe' }); }
   catch (e: any) { ok = false; }
   assert.ok(ok, 'shared/importRules.cjs مطابق لـsrc/db/importValidation.ts (شغّل tools/build-import-rules.mjs)');
+}
+
+{
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.ok(pkg.scripts['build:import-rules']?.includes('tools/build-import-rules.mjs'), 'سكربت توليد قواعد الاستيراد موجود');
+  assert.ok(pkg.scripts.build?.startsWith('npm run build:import-rules'), 'البناء بيولّد قواعد الاستيراد قبل أي خطوة');
+  assert.ok(pkg.scripts['test:guards']?.startsWith('npm run build:import-rules'), 'الحراس بيولّدوا قواعد الاستيراد قبل الفحص');
 }
 
 const now = '2026-12-14T00:00:00.000Z';

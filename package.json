@@ -1,7 +1,7 @@
 {
   "name": "agri-plus",
   "private": true,
-  "version": "1.7.48",
+  "version": "1.7.49",
   "packageManager": "npm@10.9.9",
   "description": "Agri Plus - Professional Accounting for Agricultural Pesticide Stores (SQLite)",
   "author": "Agri Plus",
@@ -9,7 +9,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "npm run typecheck && vite build && node scripts/build-stamp.cjs dist",
+    "build": "npm run build:import-rules && npm run typecheck && vite build && node scripts/build-stamp.cjs dist",
     "lint": "oxlint",
     "preview": "vite preview",
     "electron:dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
@@ -24,7 +24,7 @@
     "cap:add:android": "cap add android",
     "cap:sync": "npm run build && npx cap sync android",
     "cap:open:android": "npx cap open android",
-    "test:guards": "tsx tests/guards/run-all.mjs",
+    "test:guards": "npm run build:import-rules && tsx tests/guards/run-all.mjs",
     "test:accounting": "tsx tests/accounting-test.ts",
     "test": "npm run test:guards && npm run test:accounting && npm run test:b1",
     "test:b1": "node --import ./tests/b1-storage/register.mjs tests/b1-storage/run.mjs && tsx tests/guards/b1-import-gaps-and-false-success.ts && tsx tests/guards/b9-signing-abi-gates.ts",
@@ -36,7 +36,8 @@
     "test:b10": "tsx tests/guards/e972-b10-download-pdf-share.ts",
     "test:batch4": "tsx tests/guards/e973-b4-platform-security.ts",
     "test:final": "tsx tests/guards/e974-final-update.ts && tsx tests/guards/e974-final-license-security.ts && tsx tests/guards/e974-final-storage-accounting.ts && tsx tests/guards/e974-final-ui-build.ts && tsx tests/guards/e975-independent-review-license-rescue.ts && tsx tests/guards/e976-final-validation.ts && tsx tests/guards/e977-independent-open-items.ts && tsx tests/guards/e978-unknown-cost-owner-correction.ts && tsx tests/guards/e979-license-transfer-token.ts && tsx tests/guards/e980-trial-anchors-trusted-time.ts && tsx tests/guards/e981-lock-documents-rescue.ts && tsx tests/guards/e982-github-privacy-schedule.ts && tsx tests/guards/e983-export-device-state-merge.ts",
-    "test:fix33": "tsx tests/guards/e978-unknown-cost-owner-correction.ts && tsx tests/guards/e979-license-transfer-token.ts && tsx tests/guards/e980-trial-anchors-trusted-time.ts && tsx tests/guards/e981-lock-documents-rescue.ts && tsx tests/guards/e982-github-privacy-schedule.ts && tsx tests/guards/e983-export-device-state-merge.ts"
+    "test:fix33": "tsx tests/guards/e978-unknown-cost-owner-correction.ts && tsx tests/guards/e979-license-transfer-token.ts && tsx tests/guards/e980-trial-anchors-trusted-time.ts && tsx tests/guards/e981-lock-documents-rescue.ts && tsx tests/guards/e982-github-privacy-schedule.ts && tsx tests/guards/e983-export-device-state-merge.ts",
+    "build:import-rules": "node tools/build-import-rules.mjs"
   },
   "dependencies": {
     "@capacitor-community/speech-recognition": "^6.0.0",
@@ -154,8 +155,8 @@
     ],
     "npmRebuild": true,
     "android": {
-      "versionCode": 1070480,
-      "versionName": "1.7.48"
+      "versionCode": 1070490,
+      "versionName": "1.7.49"
     }
   },
   "engines": {

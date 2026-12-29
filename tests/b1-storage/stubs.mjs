@@ -126,4 +126,11 @@ export async function verifyAsync() { return false; }
 export async function signAsync() { return new Uint8Array(64); }
 export function clsx(...args) { return args.flat().filter(Boolean).join(' '); }
 export function twMerge(...args) { return args.flat().filter(Boolean).join(' '); }
+export function useEffect() {}
+export function useState(init) { return [typeof init === 'function' ? init() : init, () => {}]; }
+export function useContext() { return null; }
+export function useCallback(fn) { return fn; }
+export function useMemo(fn) { return fn(); }
+export function useRef(init) { return { current: init }; }
+export function createContext(def) { return { Provider: () => null, Consumer: () => null, _currentValue: def }; }
 export default {};

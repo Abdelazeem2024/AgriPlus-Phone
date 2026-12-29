@@ -90,10 +90,10 @@ assert.notStrictEqual(replay.code, 'not-newer', 'أقدم من الأرضية ي
 const newer = await au.verifyUpdateManifest(await signedManifest('1.7.48', 1070480), pubHex, ctx);
 assert.strictEqual(newer.ok, true, 'بيان أحدث سليم بيعدّي');
 
-// الإصدار الحالي 1.7.48 في كل أماكنه (اتحدّث مع إصدار 1.7.48)
+// الإصدار الحالي 1.7.49 في كل أماكنه (اتحدّث مع إصدار 1.7.49)
 for (const f of ['package.json', 'README.md', 'build/android/version.gradle']) {
-  assert.ok(read(f).includes('1.7.48'), `${f}: الإصدار 1.7.48`);
-  assert.ok(!read(f).includes('1.7.47'), `${f}: مفيش 1.7.47 متبقي`);
+  assert.ok(read(f).includes('1.7.49'), `${f}: الإصدار 1.7.49`);
+  assert.ok(!read(f).includes('1.7.48'), `${f}: مفيش 1.7.48 متبقي`);
 }
 
 console.log('PASS e987-owner-fixes-1.7.43');
