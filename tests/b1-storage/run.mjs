@@ -173,14 +173,16 @@ const cases = {
   // restart must not show the unconfirmed import.
   async 'import-phone-failure-rollback'() {
     setupEnv({ native: true });
-    globalThis.localStorage.setItem(KEY, JSON.stringify(makeData({ customers: [cust('c1')] })));
+    const seededImport = makeData({ customers: [cust('c1')] });
+    seededImport.settings.profitPassword = 'pbkdf2$120000$aa$bb';
+    globalThis.localStorage.setItem(KEY, JSON.stringify(seededImport));
     const st = await import('../../src/db/storage.ts');
     await st.loadDataAsync();
     globalThis.__fakeDb.failRun = true;
     const file = JSON.stringify(makeData({ customers: [cust('c9')] }));
     const res = await withTimeout(st.importFromJSON(file, { acknowledgeMissing: true }), 3000, 'import');
     assert.strictEqual(res.success, false, 'import must fail: ' + res.message);
-    assert.deepStrictEqual(mirror().customers.map(c => c.id), ['c1'], 'mirror rolled back');
+    assert.strictEqual(mirror().counts.customers, 1, 'Band B: metadata mirror rolled back');
     assert.deepStrictEqual(st.loadData().customers.map(c => c.id), ['c1'], 'cache rolled back');
   },
 
@@ -188,7 +190,9 @@ const cases = {
   // fail (or hang) an import whose write actually landed.
   async 'import-after-prior-failure-flush'() {
     setupEnv({ native: true });
-    globalThis.localStorage.setItem(KEY, JSON.stringify(makeData({ customers: [cust('c1')] })));
+    const seededImport = makeData({ customers: [cust('c1')] });
+    seededImport.settings.profitPassword = 'pbkdf2$120000$aa$bb';
+    globalThis.localStorage.setItem(KEY, JSON.stringify(seededImport));
     const st = await import('../../src/db/storage.ts');
     await st.loadDataAsync();
     globalThis.__fakeDb.failRun = true;
@@ -255,10 +259,10 @@ const cases = {
     const st = await import('../../src/db/storage.ts');
     await st.loadDataAsync();
     const disk = mirror();
-    assert.strictEqual(integrity.verifyIntegrity(disk), 'ok', 'mirror winner sealed on new content');
+    assert.strictEqual(disk.__agriMirrorMeta, 1, 'Band B: native mirror is metadata only');
     assert.strictEqual(disk.savedAt, dbData.savedAt, 'savedAt not advanced by load');
     assert.strictEqual(disk.revision, 7, 'revision not advanced by load');
-    assert.strictEqual(disk.invoices[0].date, '2026-12-01', 'date normalized');
+    assert.strictEqual(st.loadData().invoices[0].date, '2026-12-01', 'date normalized');
     assert.strictEqual(st.isIntegrityUnverified(), false, 'no false tamper flag');
   },
 
@@ -556,8 +560,8 @@ const cases = {
     assert.strictEqual(await st.saveDataToSqlite(empty, { allowEmpty: true }), true);
     assert.strictEqual(st.saveData(empty, { allowEmpty: true }), true, 'persist after wipe');
     assert.strictEqual(await withTimeout(st.awaitPendingPhoneWrite(), 2000, 'wipe phone write'), true);
-    assert.deepStrictEqual(mirror().customers, []);
-    assert.strictEqual(integrity.verifyIntegrity(mirror()), 'ok');
+    assert.strictEqual(mirror().counts.customers, 0, 'Band B: metadata mirror empty after wipe');
+    assert.strictEqual(integrity.verifyIntegrity(JSON.parse(globalThis.__fakeDb.row.json_blob)), 'ok');
     assert.deepStrictEqual(JSON.parse(globalThis.__fakeDb.row.json_blob).customers, []);
   },
 

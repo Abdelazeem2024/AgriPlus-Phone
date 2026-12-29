@@ -17,9 +17,9 @@ const ok = (v: unknown, msg: string) => { checks++; assert.ok(v, msg); };
 const eq = (a: unknown, b: unknown, msg: string) => { checks++; assert.strictEqual(a, b, msg); };
 
 // الإصدار
-eq(JSON.parse(read('package.json')).version, '1.7.46', 'package 1.7.46');
-ok(read('README.md').includes('1.7.46'), 'README 1.7.46');
-ok(read('build/android/version.gradle').includes('versionName "1.7.46"'), 'gradle fallback 1.7.46');
+eq(JSON.parse(read('package.json')).version, '1.7.47', 'package 1.7.47');
+ok(read('README.md').includes('1.7.47'), 'README 1.7.47');
+ok(read('build/android/version.gradle').includes('versionName "1.7.47"'), 'gradle fallback 1.7.47');
 
 // التباين والهالة
 const css = read('src/index.css');
@@ -89,7 +89,7 @@ setupDom({
         { id: 'p3', name: 'صنف كافٍ', currentStock: 9, minStock: 5, unit: 'عبوة' }
       ]
     })),
-    'agri-update-last-manifest': JSON.stringify({ versionCode: 1070470, version: '1.7.47' })
+    'agri-update-last-manifest': JSON.stringify({ versionCode: 1070480, version: '1.7.48' })
   },
   electron: { dbLoad: async () => ({ success: false }), dbSave: async () => ({ success: true }), getMachineId: async () => 'M1' }
 });

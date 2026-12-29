@@ -2,6 +2,8 @@
  * E174: تغيير الفترة لـ«الأسبوع ده» في متابعة — الفترة تتغيّر لوحدها، من غير تكرار السؤال.
  */
 import assert from 'node:assert';
+import { unlockProfit } from '../../src/lib/profitGate';
+unlockProfit(); // U-15
 import { assistantTurn, emptyAssistantContext } from '../../src/lib/assistantContext';
 
 const item = (name: string, qty: number, price: number, cost: number) => ({
@@ -20,7 +22,7 @@ const data: any = {
   products: [{ id: 'p1', name: 'ملاثيون ٥٧', purchasePrice: 10, salePrice: 20, currentStock: 100, minStock: 0 }],
   invoices: [inv('a', 'c1', 'أحمد علي', '2026-12-05', 400), inv('b', 'c2', 'سيد حسن', '2026-12-06', 90)],
   returns: [], collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
-  stockMovements: [], auditLogs: [], settings: {}, license: {}, trialStart: ''
+  stockMovements: [], auditLogs: [], settings: { profitPassword: 'pbkdf2$seed' }, license: {}, trialStart: ''
 };
 const money = (n: number) => n.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 

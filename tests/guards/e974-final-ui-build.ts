@@ -181,7 +181,15 @@ assert.ok(buildYml.includes('check-release-gates.mjs apk-contents'),
 const appGradle = read('android/app/build.gradle');
 assert.ok(/abiFilters\s+'armeabi-v7a',\s*'arm64-v8a'/.test(appGradle),
   'ABI معلن arm32 + arm64 في abiFilters');
-const guide = read('دليل-بناء-الهاتف-على-GitHub.md');
+// اسم الدليل العربي بيترمّز #U.... في بعض نسخ الشجرة (mojibake من فك
+// الأرشيف) — بنحلّه بلاحقة -GitHub.md الفريدة، وفحوص المحتوى زي ما هي.
+const { readdirSync } = await import('node:fs');
+const guideNames = readdirSync(new URL('../../', import.meta.url))
+  .filter((f: string) => f.endsWith('-GitHub.md'));
+assert.strictEqual(guideNames.length, 1,
+  'دليل بناء الهاتف موجود باسم واحد بلاحقة -GitHub.md: ' + guideNames.join(','));
+// الاسم المرمّز بيبدأ بـ# — من غير ترميز URL بيبقى fragment وبيقرا المجلد
+const guide = read(encodeURIComponent(guideNames[0]));
 assert.ok(guide.includes('AGRI_UPDATE_PUBKEY_HEX'), 'دليل البناء بيسمّي متغير مفتاح التحديث العام');
 assert.ok(!guide.includes('السر `AGRI_UPDATE_PUBKEY`'), 'والدليل مابيسمّيش مفتاح التحديث العام سرًا');
 

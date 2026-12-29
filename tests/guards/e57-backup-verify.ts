@@ -24,8 +24,19 @@ mobileBackupFs.writeFile = async (o: any) => { stored = String(o.data); return {
 mobileBackupFs.readFile = async () => ({ data: stored });
 mobileBackupFs.readdir = async () => ({ files: [] });
 
-assert.strictEqual(await autoBackupMobileIfNeeded(valid, '2026-12-12'), true, 'نسخة سليمة تنجح');
+// Band B/U-06+U-24: التلقائية مشفرة بكلمة سر البرنامج؛ بلا كلمة سر
+// رفض مسمى وبلا ملف، وبكلمة سر تنجح وتتقرأ راجعة وتتحقق سلامتها.
+const { hashPassword } = await import('../../src/lib/password');
+const profitHash = await hashPassword('سر-المحل-12345');
+const noPw = await autoBackupMobileIfNeeded(valid, '2026-12-12', undefined);
+assert.strictEqual(noPw.ok, false, 'بلا كلمة سر برنامج: رفض');
+assert.ok(String(noPw.message).includes('كلمة سر'), 'رفض مسمى');
+assert.strictEqual(stored, '', 'ولا ملف صريح اتكتب');
+const okRes = await autoBackupMobileIfNeeded(valid, '2026-12-12', profitHash);
+assert.strictEqual(okRes.ok, true, 'نسخة سليمة مشفرة تنجح');
+assert.ok(stored.includes('agri-plus-backup') && !stored.includes('عميل'), 'الملف غلاف مشفر مش صريح');
 mobileBackupFs.writeFile = async () => ({ uri: 'x' });
 mobileBackupFs.readFile = async () => ({ data: '{}' });
-assert.strictEqual(await autoBackupMobileIfNeeded(valid, '2026-12-13'), false, 'نسخة ما ترجعش تُقرأ تفشل');
+const badRes = await autoBackupMobileIfNeeded(valid, '2026-12-13', profitHash);
+assert.strictEqual(badRes.ok, false, 'نسخة ما ترجعش تُقرأ تفشل');
 console.log('PASS E57: النسخة تُقرأ بعد كتابتها والتالفة تُرفض');

@@ -29,7 +29,7 @@ W().localStorage.setItem(STORAGE_KEY, JSON.stringify(makeData({
   customers: [{ id: 'c1', name: 'أحمد', phone: '0100', openingBalance: 0, status: 'active', createdAt: now, updatedAt: now }],
   products: [{ id: 'p1', name: 'صنف', unit: 'عبوة', purchasePrice: 60, salePrice: 100, minStock: 0, currentStock: 0, category: 'insecticide', createdAt: now, updatedAt: now }],
   invoices,
-  settings: { name: 'محل', phone: '', address: '', currency: 'ج.م', profitPassword: '9977' },
+  settings: { name: 'محل', phone: '', address: '', currency: 'ج.م', profitPassword: '9977', profitRecoveryHash: 'pbkdf2$seed' },
   savedAt: new Date().toISOString(), revision: 5, writeToken: 'seed'
 })));
 let app = await renderApp(Profits);

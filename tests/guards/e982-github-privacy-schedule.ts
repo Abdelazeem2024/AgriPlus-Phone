@@ -60,10 +60,22 @@ assert.ok(fetches.length >= 3 && fetches.every((f: string) => f.includes("creden
   'كل طلبات التحديث بلا cookies ولا referrer');
 assert.ok(!/fetch\([^)]*\b(machineId|deviceId|licenseCode|shopName)\b/i.test(src), 'مفيش معرّف محل/جهاز في أي طلب');
 const settings = read('src/pages/Settings.tsx');
-assert.ok(!settings.includes('update-privacy-notice') && settings.includes('auto-update-check-toggle')
-  && settings.includes('التحديث التلقائي'),
-  'الإعدادات: «التحديث التلقائي» وزر تفعيل/إيقاف فقط، بلا شرح');
+// U-21 (نص المالك حرفيًا): لا مفتاح تحديث تلقائي ولا عنوان شرح —
+// «البحث عن تحديثات» ⇒ «جاري البحث» ⇒ أحدث نسخة / سؤال موافق/لاحقًا بس.
+assert.ok(!settings.includes('update-privacy-notice')
+  && !settings.includes('auto-update-check-toggle')
+  && !settings.includes('التحديث التلقائي'),
+  'U-21: الإعدادات بلا مفتاح/عنوان تحديث تلقائي وبلا شرح');
+for (const exact of ['البحث عن تحديثات', "'جاري البحث'",
+  "none: 'أنت على أحدث نسخة من البرنامج'", 'يوجد تحديث، هل تريد التحديث الآن؟',
+  'data-testid="check-for-updates"', 'data-testid="update-confirm"',
+  'data-testid="update-later"'])
+  assert.ok(settings.includes(exact), 'U-21: موجود حرفيًا: ' + exact);
+assert.ok(/>\s*موافق\s*</.test(settings) && />\s*لاحقًا\s*</.test(settings),
+  'U-21: موافق/لاحقًا حرفيًا');
+assert.ok(settings.includes('runUpdateFlow(false)') && settings.includes('runUpdateFlow(true)'),
+  'U-21: فحص أولاً، والتنزيل/التثبيت بعد موافق بس');
 const app = read('src/App.tsx');
 assert.ok(!app.includes('run(true)') && app.includes('run(false)'), 'حدث online ما بيفرضش فحصًا فوريًا');
 
-console.log('PASS E982: force محجوب بالـbackoff والفاصل الأدنى + طلبات صفر معرّفات + لا شرح في الإعدادات + إيقاف تلقائي بقرار مالك');
+console.log('PASS E982: force محجوب بالـbackoff والفاصل الأدنى + طلبات صفر معرّفات + U-21 نص المالك حرفيًا بلا مفتاح تحديث تلقائي + إيقاف داخلي بقرار مالك');

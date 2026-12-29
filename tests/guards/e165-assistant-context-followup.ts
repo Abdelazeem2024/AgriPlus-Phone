@@ -3,6 +3,8 @@
  * ونافذة الذاكرة ٣٠ رسالة (مش أكتر) وفي الذاكرة بس.
  */
 import assert from 'node:assert';
+import { unlockProfit } from '../../src/lib/profitGate';
+unlockProfit(); // U-15
 import { assistantTurn, emptyAssistantContext, MAX_HISTORY } from '../../src/lib/assistantContext';
 import { computeProfit } from '../../src/lib/profit';
 
@@ -26,7 +28,7 @@ const data: any = {
     inv('d2', 'c2', 'أحمد محمد', '2026-11-05', 200, 150)
   ],
   returns: [], collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
-  stockMovements: [], auditLogs: [], settings: {}, license: {}, trialStart: ''
+  stockMovements: [], auditLogs: [], settings: { profitPassword: 'pbkdf2$seed' }, license: {}, trialStart: ''
 };
 const money = (n: number) => n.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const profitOf = (from: string, to: string) => {

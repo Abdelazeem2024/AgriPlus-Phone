@@ -31,7 +31,7 @@ Object.defineProperty(D(), 'hidden', { value: true, configurable: true });
 await app.act(async () => { D().dispatchEvent(new (W().Event)('visibilitychange')); });
 Object.defineProperty(D(), 'hidden', { value: false, configurable: true });
 // ok(!content()) مش strictEqual: تنسيق عنصر DOM في رسالة الفشل بيستهلك الذاكرة (OOM بيخفي السبب)
-assert.ok(!content(), 'لما التطبيق يروح للخلفية البوابة تقفل تاني');
+assert.ok(content() && content().closest('[aria-hidden="true"]'), 'U-10: قفل طبقة تغطية فوق شجرة حية لا فكّها');
 assert.ok(/الرقم السري|فتح|بصمة/.test((D().body.textContent || '')), 'وشاشة القفل ظاهرة');
 
 await app.unmount();

@@ -68,6 +68,9 @@ assert.ok(!knownLine.costShortfallQty, 'ومفيش نقص تكلفة في الب
 
 // 3) الربح على مستوى الشاشة: البند المجهول بيخلي الربح غير معروف، مش 400
 const { understandAndExecute } = await import('../../src/lib/aiEngine');
+// U-15: تعيين + فتح قبل سؤال المساعد عن الربح
+await app.act(async () => { app.ctx().updateSettings({ profitPassword: 'pbkdf2$seed' }); });
+(await import('../../src/lib/profitGate')).unlockProfit();
 const answer = understandAndExecute('صافي الربح كل الفترات', savedData());
 // R31 (قرار المالك ١٤ ديسمبر): «غير معروف (المعروف X — ناقص N وحدة)» بدل الكلمة لوحدها.
 // النية زي ما هي: الرقم مايتقدمش كأنه كامل.

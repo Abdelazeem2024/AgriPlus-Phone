@@ -118,8 +118,12 @@ for (const incomingTrial of [new Date().toISOString(), '2020-01-01T00:00:00.000Z
   const file = JSON.stringify(storage.buildCompleteBackup(rescue));
   const res = await storage.importFromJSON(file, { acknowledgeMissing: true });
   assert.strictEqual(res.success, true, 'M-056: استيراد الإنقاذ شغال عند الانتهاء: ' + res.message);
-  assert.strictEqual(storage.loadData().trialStart, receiverTrialStart,
-    'M-071: تجربة المستقبِل ثابتة مهما كان تاريخ الملف');
+  // Band B: بداية التجربة بالأقدم — ملف أحدث ما يجدّدش، وملف أقدم
+  // يفضل منتهياً؛ المستقبِل ما بياخدش تجربة أجدد من بتاعته أبداً.
+  const expectedTrial = Date.parse(incomingTrial) < Date.parse(receiverTrialStart)
+    ? incomingTrial : receiverTrialStart;
+  assert.strictEqual(storage.loadData().trialStart, expectedTrial,
+    'M-071/Band B: تجربة المستقبِل ما بتتجددش بالاستيراد في أي اتجاه');
   assert.strictEqual(storage.loadData().customers[0].id, 'c2', 'بيانات الإنقاذ وصلت');
 }
 assert.strictEqual(JSON.parse(storage.exportToJSON()).customers[0].id, 'c2', 'التصدير مفتوح بعد إنقاذ بلا ترخيص');

@@ -11,7 +11,7 @@ assert.strictEqual(a.incoming.inventoryLayers, 1, `المعاينة بتعدّ �
 const b = previewImportFromJSON(JSON.stringify(noLayers));
 const text = describeImportPreview(b.incoming, a.incoming, b.present);
 assert.ok(/طبقات/.test(text), 'نص التأكيد بيذكر الطبقات: ' + text.slice(0, 400));
-assert.ok(/طبقات تكلفة المخزون/.test(text), 'الاسم واضح في النص');
+assert.ok(/طبقات المخزون/.test(text), 'Band B/U-37 الاسم العربي واضح في النص');
 assert.ok(/مستندات أول المدة/.test(text), 'ومستندات أول المدة كمان');
 assert.ok(/هيتمسح/.test(text.split('طبقات')[1] || ''), 'ولازم يقول إن طبقاتك هيتمسح لو الملف مفيهاش');
 console.log('PASS E212: المعاينة بتعدّ الطبقات (1) والنص بيحذّر إنها هتتمسح');

@@ -16,7 +16,7 @@ const data: any = {
     subtotal: 150, discount: 0, total: 150, paid: 150, notes: '', date: '2026-12-05', createdAt: now, updatedAt: now }],
   returns: [], collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
   stockMovements: [], auditLogs: [],
-  settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977' },
+  settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977', profitRecoveryHash: 'pbkdf2$seed' },
   license: { activated: false, type: 'trial', machineId: '' }, trialStart: now
 };
 
@@ -24,6 +24,9 @@ setupDom({ storage: { 'agri-plus-data': JSON.stringify(data) } });
 const app = await renderApp(Profits);
 const doc = (globalThis as any).document;
 const input = doc.querySelector('input[type="password"]') as any;
+assert.ok(input, 'شاشة الأرباح طلبت كلمة السر');
+assert.ok(!doc.querySelector('[data-testid="profit-reconcile"]'),
+  'U-15: مقفولة الأول — سطر المصالحة مش ظاهر قبل إدخال الكلمة');
 const setter = Object.getOwnPropertyDescriptor((globalThis as any).window.HTMLInputElement.prototype, 'value')!.set!;
 await app.act(async () => {
   setter.call(input, '9977');

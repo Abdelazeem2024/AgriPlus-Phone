@@ -34,7 +34,7 @@ const base: any = {
     total: 60, totalCost: 10, date: '2026-12-04', notes: '', createdAt: now }],
   collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
   stockMovements: [], auditLogs: [],
-  settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977' },
+  settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977', profitRecoveryHash: 'pbkdf2$seed' },
   license: { activated: false, type: 'trial', machineId: '' }, trialStart: now
 };
 
@@ -44,6 +44,8 @@ async function openProfits(data: any) {
   const doc = (globalThis as any).document;
   const input = doc.querySelector('input[type="password"]') as any;
   assert.ok(input, 'شاشة الأرباح طلبت كلمة السر');
+  assert.ok(!doc.querySelector('[data-testid="profit-reconcile"]'),
+    'U-15: مقفولة الأول — لا مصالحة ولا شرح قبل إدخال الكلمة');
   const setter = Object.getOwnPropertyDescriptor((globalThis as any).window.HTMLInputElement.prototype, 'value')!.set!;
   await app.act(async () => {
     setter.call(input, '9977');
@@ -90,7 +92,8 @@ if (CASE === 'unknown') {
   const unknown: any = JSON.parse(JSON.stringify(base));
   // فاتورة اتسجلت قبل التحديث: مفيش costAtSale أصلاً
   unknown.invoices = unknown.invoices.map((i: any) => ({ ...i, items: i.items.map((it: any) => { const c = { ...it }; delete c.costAtSale; return c; }) }));
-  const { app } = await openProfits(unknown);
+  const { app, line } = await openProfits(unknown);
+  assert.ok(line, 'بعد الفتح سطر المصالحة ظاهر (الفتح نجح فعلًا)');
   const doc = (globalThis as any).document;
   const note = doc.querySelector('[data-testid="profit-unknown-note"]');
   assert.ok(note, 'شرح «غير معروفة» ظاهر لما فيه بنود بتكلفة مجهولة');
@@ -102,7 +105,8 @@ if (CASE === 'unknown') {
 }
 
 if (CASE === 'known') {
-  const { app } = await openProfits(base);
+  const { app, line } = await openProfits(base);
+  assert.ok(line, 'بعد الفتح سطر المصالحة ظاهر — غياب الشرح مش بسبب القفل');
   const doc = (globalThis as any).document;
   const note = doc.querySelector('[data-testid="profit-unknown-note"]');
   assert.strictEqual(note, null, 'مفيش شرح لما كل التكاليف معروفة');

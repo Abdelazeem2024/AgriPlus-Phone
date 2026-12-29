@@ -42,7 +42,7 @@ await app.act(async () => {
   await new Promise(r => setTimeout(r, 30));
 });
 // ok(!content()) مش strictEqual: تنسيق عنصر DOM في رسالة الفشل بيستهلك الذاكرة (OOM بيخفي السبب)
-assert.ok(!content(), 'لما التطبيق يروح للخلفية البوابة تقفل');
+assert.ok(content() && content().closest('[aria-hidden="true"]'), 'U-10: قفل طبقة تغطية فوق شجرة حية لا فكّها');
 assert.strictEqual(verifyCalls, 1, 'وفي الخلفية مفيش طلب بصمة (أندرويد ما بيعرضهاش)');
 
 const bgMsg = message();

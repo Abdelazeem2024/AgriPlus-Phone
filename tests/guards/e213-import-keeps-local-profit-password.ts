@@ -9,16 +9,16 @@
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 const src = readFileSync(new URL('../../src/db/storage.ts', import.meta.url), 'utf8');
-const start = src.indexOf('let sanitized: AppData = {');
-assert.ok(start >= 0, 'كتلة sanitized موجودة');
-const block = src.slice(start, src.indexOf('savedAt: undefined', start));
-assert.ok(/settings: \{/.test(block), 'الإعدادات بتبني صريح مش بتاخد الملف كله');
-// الغايب بيتكمّل من الجهاز الحالي أولاً…
-const currentIdx = block.indexOf('...((current.settings || {}) as any)');
-assert.ok(currentIdx >= 0, 'إعدادات الجهاز الحالي أساس التكملة');
-// …والحاضر في الملف يكسب بعده (شمول المالك: كلمة الأرباح من الملف)
-const incomingIdx = block.indexOf('Object.fromEntries(Object.entries((incoming as any).settings)');
-assert.ok(incomingIdx > currentIdx, 'إعدادات الملف الحاضرة بتكسب فوق المحلية (بما فيها profitPassword)');
+// Band B: ملف شامل إعداداته حرفياً؛ ملف قديم جزئي الغايب فيه بيتكمّل
+const start = src.indexOf('const mergedSettings');
+assert.ok(start >= 0, 'كتلة mergedSettings موجودة');
+const block = src.slice(start, src.indexOf('let sanitized: AppData = {', start));
+assert.ok(block.includes('isCompleteFile && settingsPresent ? {}'),
+  'ملف شامل: لا تكملة من الجهاز الحالي');
+assert.ok(block.includes('((current.settings || {}) as any)'),
+  'ملف جزئي: إعدادات الجهاز الحالي أساس التكملة');
+assert.ok(block.includes('Object.fromEntries(Object.entries(incomingSettings)'),
+  'إعدادات الملف الحاضرة بتكسب (بما فيها profitPassword)');
 assert.ok(/\.filter\(\(\[, v\]\) => v !== undefined\)/.test(block),
   'الحاضر صراحةً يكسب ولو فارغاً، والغايب (undefined) بس ما يمسحش المحلي');
 assert.ok(!/profitPassword: \(current\.settings/.test(block),

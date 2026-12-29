@@ -26,6 +26,9 @@ process.env.NODE_ENV = 'test';
 setupDom({});
 const storage: any = await import('../../src/db/storage');
 const ml: any = await import('../../src/lib/mobileLicense');
+const passwordLib: any = await import('../../src/lib/password');
+// تجزئة حقيقية الشكل (pbkdf2$ملح$تجزئة) — نسخة الأمان auto بترفض التالفة
+const SYNTH_PROFIT_HASH = await passwordLib.hashPassword('synthetic-profit-password');
 
 const now = '2026-12-10T10:00:00.000Z';
 const LOGO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
@@ -51,7 +54,7 @@ function synth(license: any): any {
     auditLogs: [{ id: 'a1', action: 'license_adopt', entity: 'license', entityId: 'SYNTH-MACHINE-1', details: 'نقل ترخيص اصطناعي', timestamp: now, amount: 12.5, party: 'عميل', direction: 'in', effectDate: '2026-12-10' }],
     trialStart: '2026-11-01T00:00:00.000Z', trialPeriodDays: 30
   });
-  d.settings = { name: 'محل «النور»', phone: '0123', address: 'شارع', logo: LOGO, currency: 'ج.م', profitPassword: 'pbkdf2$synthetic-profit', mobileAutoBackupEnabled: false, biometricLockEnabled: true, appLockPinHash: 'pbkdf2$synthetic-pin', inviteCode: 'SYNTH-INVITE', lastMobileBackupDate: '2026-12-15' };
+  d.settings = { name: 'محل «النور»', phone: '0123', address: 'شارع', logo: LOGO, currency: 'ج.م', profitPassword: SYNTH_PROFIT_HASH, mobileAutoBackupEnabled: false, biometricLockEnabled: true, appLockPinHash: 'pbkdf2$synthetic-pin', inviteCode: 'SYNTH-INVITE', lastMobileBackupDate: '2026-12-15' };
   d.license = license;
   return d;
 }
@@ -79,7 +82,7 @@ const exported = storage.exportToJSON();
 const parsed = JSON.parse(exported);
 assert.strictEqual(parsed.license.licenseCode, synthLicense.licenseCode, 'كود التفعيل في الملف');
 assert.strictEqual(parsed.license.machineId, 'SYNTH-MACHINE-1', 'معرّف الجهاز في الملف');
-assert.strictEqual(parsed.settings.profitPassword, 'pbkdf2$synthetic-profit', 'كلمة مرور الأرباح في الملف');
+assert.strictEqual(parsed.settings.profitPassword, SYNTH_PROFIT_HASH, 'كلمة مرور الأرباح في الملف');
 assert.strictEqual(parsed.settings.appLockPinHash, 'pbkdf2$synthetic-pin', 'تجزئة القفل في الملف');
 assert.strictEqual(parsed.settings.inviteCode, 'SYNTH-INVITE', 'كود الدعوة في الملف');
 // B2/M-009: ترحيل دفعة الاستلام القديمة بيضيف سطر تدقيق شرعي في المقدمة
@@ -97,16 +100,22 @@ storage.restoreMemoryCache?.(null);
 const res = await storage.importFromJSON(exported);
 assert.strictEqual(res.success, true, 'الاستيراد ناجح: ' + res.message);
 const after = storage.loadData();
-for (const k of ['customers', 'representatives', 'products', 'collections', 'returns', 'stockReceipts',
+for (const k of ['customers', 'representatives', 'products', 'collections', 'stockReceipts',
   'openingStockDocs', 'inventoryLayers', 'representativeReturns', 'payments', 'stockMovements', 'auditLogs']) {
   assert.deepStrictEqual(after[k], original[k], `قسم ${k} رجع بالحرف`);
 }
+// U-31: مرتجع ملغي قديم كاشه 40 بلا حالة رد مسجلة يرجع بعلم مراجعة صريح فقط،
+// بلا مستحق مخمّن — ده الفرق الوحيد المسموح في قسم returns.
+assert.deepStrictEqual(after.returns,
+  original.returns.map((r: any) => ({ ...r, cashRefundReviewNeeded: true })),
+  'قسم returns رجع بالحرف + علم مراجعة U-31');
+assert.strictEqual(after.returns[0].cashRefundOutstanding, undefined, 'U-31 بلا مستحق مخمّن');
 assert.strictEqual(after.invoices[0].total, 200);
 assert.strictEqual(after.invoices[0].remaining, 50, 'المتبقي المشتق متزامن');
 assert.deepStrictEqual(after.settings, original.settings, 'الإعدادات كلها رجعت (شعار/أقفال/دعوة)');
 assert.strictEqual(logoHash(after.settings.logo), logoHash(LOGO), 'بصمة الشعار بعد الاستيراد');
 assert.strictEqual(parsed.trialStart, original.trialStart, 'بداية التجربة في الملف الشامل');
-assert.notStrictEqual(after.trialStart, original.trialStart, 'لكن تجربة الجهاز المستقبِل ما بتتغيرش بالاستيراد (قاعدة قائمة)');
+assert.strictEqual(after.trialStart, original.trialStart, 'Band B: بداية التجربة بالأقدم بين الجهاز والملف — الاستيراد ما بيجدّدش تجربة');
 assert.strictEqual(after.trialPeriodDays, 30);
 assert.strictEqual(after.license.licenseCode, synthLicense.licenseCode, 'الكود اتحفظ بعد الاستيراد');
 assert.strictEqual(after.license.activated, false, 'كود توقيعه غير صالح ما بيفعّلش تلقائياً');

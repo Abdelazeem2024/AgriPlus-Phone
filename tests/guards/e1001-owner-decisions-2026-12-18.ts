@@ -65,7 +65,7 @@ const appCtx = read('src/store/AppContext.tsx');
 ok(appCtx.includes("confirmWord !== 'حذف'") && appCtx.includes("writeSafetyBackup('pre-wipe'"), 'M-035 كلمة حذف + نسخة قبل المسح شرط');
 ok(appCtx.includes('verifyPassword(password'), 'M-035 كلمة سر الأرباح');
 const mobileExport = read('src/lib/mobileExport.ts');
-ok(mobileExport.includes('scrubInternalBackupJson'), 'M-046 اليومية مجرّدة الأسرار');
+ok(mobileExport.includes('encodeBackupEnvelope') && mobileExport.includes("kind: 'auto'"), 'Band B/U-06 اليومية شاملة مشفرة بكلمة سر البرنامج');
 const storage = read('src/db/storage.ts');
 ok(storage.includes('buildCompleteBackup'), 'M-046 التصدير اليدوي شامل');
 ok(appCtx.includes('M-053') && appCtx.includes('appConfirm(transferGate.message'), 'M-053 تبنّي بتأكيد صريح');

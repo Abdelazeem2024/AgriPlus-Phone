@@ -3,6 +3,7 @@
  */
 import assert from 'node:assert';
 import { understandAndExecute } from '../../src/lib/aiEngine';
+import { lockProfit, unlockProfit, profitGateLocked, PROFIT_LOCKED_LABEL } from '../../src/lib/profitGate';
 
 const today = new Date();
 const prevFrom = new Date(today.getFullYear(), today.getMonth() - 1, 1);
@@ -21,7 +22,9 @@ const data: any = {
   products: [{ id: 'p1', name: 'صنف', purchasePrice: 10, salePrice: 20, currentStock: 100, minStock: 0 }],
   invoices: [inv('a', 500, prevDay), inv('b', 900, thisDay)],
   returns: [], collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
-  stockMovements: [], auditLogs: [], settings: {}, license: {}, trialStart: ''
+  stockMovements: [], auditLogs: [],
+  settings: { profitPassword: 'pbkdf2$seed$hash', profitRecoveryHash: 'pbkdf2$seed' },
+  license: {}, trialStart: ''
 };
 
 const money = (n: number) => n.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -33,6 +36,15 @@ assert.ok(!sales.title.includes('هذا الشهر'), 'العنوان مش بي�
 assert.ok(sales.summary!.includes(money(500)), 'الرقم بتاع الشهر اللي فات: ' + sales.summary);
 assert.ok(!sales.summary!.includes(money(900)), 'رقم الشهر الحالي مش داخل في الإجابة');
 
+// U-15: مقفول الأول — المساعد ما يقولش رقم ربح قبل الفتح
+lockProfit();
+assert.strictEqual(profitGateLocked(data.settings), true, 'U-15: بوابة الأرباح مقفولة قبل الفتح');
+const lockedProfit = understandAndExecute('ربح الشهر الماضي', data);
+assert.ok(String(lockedProfit.summary).includes(PROFIT_LOCKED_LABEL),
+  'U-15: الرد المقفول بيقول مقفول: ' + lockedProfit.summary);
+assert.ok(!String(lockedProfit.summary).includes(money(500 - 10)),
+  'U-15: رقم الربح مش في الرد المقفول');
+unlockProfit();
 const profit = understandAndExecute('ربح الشهر الماضي', data);
 assert.ok(profit.title.includes('الشهر اللي فات'), 'صيغة «الشهر الماضي» كذلك: ' + profit.title);
 assert.ok(profit.summary!.includes(money(500 - 10)), 'ربح الشهر اللي فات من مبيعاته هو: ' + profit.summary);

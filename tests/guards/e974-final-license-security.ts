@@ -78,10 +78,13 @@ mobileExport.mobileBackupFs.writeFile = async (o: any) => { files.set(o.path, o.
 mobileExport.mobileBackupFs.readFile = async (o: any) => ({ data: files.get(o.path) });
 mobileExport.mobileBackupFs.readdir = async () => ({ files: [...files.keys()].map(name => ({ name: name.split('/').pop() })) });
 mobileExport.mobileBackupFs.deleteFile = async (o: any) => { files.delete(o.path); };
-assert.strictEqual(await mobileExport.autoBackupMobileIfNeeded(JSON.stringify(fullData), '2026-12-16'), true, 'U-079: نسخة يومية اتكتبت واتحققت');
+// Band B/U-06: اليومية شاملة حرفياً ومشفرة بكلمة سر البرنامج وقابلة للنقل
+const autoRes = await mobileExport.autoBackupMobileIfNeeded(
+  JSON.stringify(fullData), '2026-12-16', fullData.settings.profitPassword);
+assert.strictEqual(autoRes.ok, true, 'Band B: نسخة يومية اتكتبت واتحققت');
 const daily = [...files.values()][0];
-assert.ok(atRest.isEncryptedEnvelope(daily) && !daily.includes('عميل') && !daily.includes('SECRETCODE'),
-  'U-079/U-016: اليومية مشفّرة وبلا أسرار ولا بيانات صريحة');
+assert.ok(daily.includes('agri-plus-backup') && !daily.includes('عميل') && !daily.includes('SECRETCODE'),
+  'Band B/U-24: اليومية غلاف مشفر وبلا بيانات صريحة');
 
 // ── U-014: حد نقل + عدّاد مختوم + reissueCount + تفعيل مطابق ──────────────
 const lic: any = await import('../../src/lib/mobileLicense');

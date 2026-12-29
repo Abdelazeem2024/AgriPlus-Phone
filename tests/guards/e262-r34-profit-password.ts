@@ -94,15 +94,20 @@ async function waitForStored(app: any, read: () => any, ms = 2000): Promise<any>
   assert.ok(!ph.includes('كلمة المرور للمتابعة') && !ph.includes('كلمة المرور'), 'مفيش شاشة دخول قبل التعيين');
   assert.ok(!/صافي الربح/.test(D().body.textContent || ''), 'والأرباح نفسها مش ظاهرة');
   const inputs = [...D().querySelectorAll('input')];
-  await app.act(async () => { setVal(inputs[0], '9977'); });
-  await app.act(async () => { setVal(inputs[1], '9977'); });
+  await app.act(async () => { setVal(inputs[0], '997711'); });
+  await app.act(async () => { setVal(inputs[1], '997711'); });
   await submit(app, inputs[0].closest('form'));
   // e262 (جودة حارس، ١٦ ديسمبر): القراءة كانت على طول بعد الحفظ. تحت حمل
   // المعالج الحفظ (PBKDF2 + persist) لسه ما خلصش، فالسطر بيرجع «» والحارس
   // بيفشل — والمنتج سليم (PASS لوحده، FAIL بنفس الرسالة في التشغيل المتوازي).
   const stored = await waitForStored(app, () => savedData()?.settings?.profitPassword, 2000);
-  assert.ok(stored && stored !== '9977' && stored !== '1234', `الكلمة اتخزنت مجزّأة — طلع «${stored}»`);
-  assert.ok(/صافي الربح/.test(D().body.textContent || ''), 'وبعد التعيين الصفحة بتفتح');
+  assert.ok(stored && stored !== '997711' && stored !== '1234', `الكلمة اتخزنت مجزّأة — طلع «${stored}»`);
+  // U-01: بعد التعيين كود استرجاع يتعرض مرة واحدة قبل الأرباح
+  assert.ok(/كود استرجاع كلمة الأرباح/.test(D().body.textContent || ''), 'كود استرجاع بعد أول تعيين');
+  assert.ok(savedData()?.settings?.profitRecoveryHash?.startsWith('pbkdf2$'), 'تجزئة كود الاسترجاع محفوظة');
+  const ackBtn = [...D().querySelectorAll('button')].find((b: any) => /حفظته في مكانين/.test(b.textContent || ''));
+  await app.act(async () => { ackBtn.dispatchEvent(new (globalThis as any).window.MouseEvent('click', { bubbles: true })); });
+  assert.ok(/صافي الربح/.test(D().body.textContent || ''), 'وبعد تأكيد حفظ الكود الصفحة بتفتح');
   await app.unmount();
 }
 
@@ -134,7 +139,11 @@ async function waitForStored(app: any, read: () => any, ms = 2000): Promise<any>
   for (let attempt = 0; attempt < 3 && !opened; attempt++) {
     await app.act(async () => { setVal(unlockInput(), '5511'); });
     await submit(app, unlockInput().closest('form'));
-    opened = await waitFor(app, () => /صافي الربح/.test(D().body.textContent || ''));
+    opened = await waitFor(app, () => /صافي الربح|كود استرجاع كلمة الأرباح/.test(D().body.textContent || ''));
+    // U-01: قديم بلا كود بياخده أول دخول ناجح قبل الأرباح
+    const ack = [...D().querySelectorAll('button')].find((b: any) => /حفظته في مكانين/.test(b.textContent || ''));
+    if (ack) await app.act(async () => { ack.dispatchEvent(new (globalThis as any).window.MouseEvent('click', { bubbles: true })); });
+    opened = /صافي الربح/.test(D().body.textContent || '');
   }
   assert.ok(opened && /صافي الربح/.test(D().body.textContent || ''), 'والصح بتفتح');
 
@@ -145,8 +154,8 @@ async function waitForStored(app: any, read: () => any, ms = 2000): Promise<any>
   const pwInputs = [...D().querySelectorAll('input[type="password"]')];
   assert.ok(pwInputs.length >= 3, `خانات التغيير (الحالية/الجديدة/التأكيد) — لقينا ${pwInputs.length}`);
   await app.act(async () => { setVal(pwInputs[0], '5511'); });
-  await app.act(async () => { setVal(pwInputs[1], '8822'); });
-  await app.act(async () => { setVal(pwInputs[2], '8822'); });
+  await app.act(async () => { setVal(pwInputs[1], '882211'); });
+  await app.act(async () => { setVal(pwInputs[2], '882211'); });
   await submit(app, pwInputs[0].closest('form'));
   const { verifyPassword } = await import('../../src/lib/password');
   // التجزئة PBKDF2 غير متزامنة: ٦٠ مللي ثانية كانت كفاية على جهاز فاضي وبقت
@@ -154,7 +163,7 @@ async function waitForStored(app: any, read: () => any, ms = 2000): Promise<any>
   let after: any = { ok: false };
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    after = await verifyPassword('8822', savedData().settings.profitPassword);
+    after = await verifyPassword('882211', savedData().settings.profitPassword);
     if (after.ok) break;
     await app.act(async () => { await new Promise(r => setTimeout(r, 40)); });
   }

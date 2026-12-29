@@ -74,8 +74,8 @@ const ann: any = await import('../../src/lib/announcements');
 {
   const settings = read('src/pages/Settings.tsx');
   assert.ok(!settings.includes('بلا كود تفعيل ولا أسرار أقفال'), 'F-03: فقرة شرح نسخ قبل التحديث محذوفة');
-  assert.ok(settings.includes('text-slate-900 dark:text-slate-100">التحديث التلقائي'),
-    'F-03: عنوان التحديث التلقائي بتباين صريح');
+  assert.ok(!settings.includes('auto-update-check-toggle'),
+    'U-21: لا مفتاح تحديث تلقائي — حماية صامتة ونص المالك بس');
   assert.ok(settings.includes('text-slate-900 dark:text-slate-100">نسخ ملفات قبل التحديث'),
     'F-03: عنوان نسخ الملفات بتباين صريح');
   const css = read('src/index.css');
@@ -151,7 +151,18 @@ const ai: any = await import('../../src/lib/aiEngine');
   assert.strictEqual(
     applyExpensesToProfit(gross, totalExpenses(expenses, '2026-12-01', '2026-12-31')).netProfit, 250,
     'F-07: فترة ديسمبر ٤٠٠-١٥٠=٢٥٠ (مصروف نوفمبر برّه)');
-  const data = makeData({ products, invoices, expenses });
+  const data = makeData({ products, invoices, expenses,
+    settings: { name: 'محل', phone: '', address: '', currency: 'ج.م',
+      profitPassword: 'pbkdf2$seed$hash', profitRecoveryHash: 'pbkdf2$seed' } });
+  // U-15: مقفول الأول — المساعد ما يقولش ٢٠٠ قبل الفتح
+  const gate: any = await import('../../src/lib/profitGate');
+  gate.lockProfit();
+  assert.strictEqual(gate.profitGateLocked(data.settings), true, 'F-07/U-15: مقفول قبل الفتح');
+  const lockedAnswer = ai.understandAndExecute('صافي الربح كل الفترات', data);
+  const lockedStat = String(lockedAnswer.stats?.find((s: any) => s.label === 'صافي الربح')?.value || '');
+  assert.ok(lockedStat.includes(gate.PROFIT_LOCKED_LABEL) && !lockedStat.includes('٢٠٠'),
+    'F-07/U-15: الرد المقفول بلا رقم: ' + lockedStat);
+  gate.unlockProfit();
   const answer = ai.understandAndExecute('صافي الربح كل الفترات', data);
   const stat = String(answer.stats?.find((s: any) => s.label === 'صافي الربح')?.value || '');
   assert.ok(stat.includes('٢٠٠'), 'F-07: المساعد يقول ٢٠٠ بعد المصروفات: ' + stat);

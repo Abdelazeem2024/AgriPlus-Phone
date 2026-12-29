@@ -9,10 +9,14 @@ import assert from 'node:assert';
 import { repBalance, repBalanceCell } from '../../src/lib/repBalance';
 
 const now = '2026-12-14T00:00:00.000Z';
+// U-29: الإجمالي المعلن = مجموع البنود المعروفة (إعداد قديم كان 0 دايمًا،
+// وده بقى فرق إجمالي/بنود مسمّى يمنع الحكم — متغطي صراحة في الحالة ٥).
 const data = (receiptItems: any[]) => ({
   representatives: [{ id: 'rep1', name: 'مندوب أ', phone: '', company: '', active: true, createdAt: now, updatedAt: now }],
   stockReceipts: [{ id: 'sr1', number: 'SR-1', representativeId: 'rep1', date: '2026-12-01',
-    items: receiptItems, totalValue: 0, paidAmount: 0, createdAt: now, updatedAt: now }],
+    items: receiptItems,
+    totalValue: receiptItems.reduce((s, it) => s + (Number(it.unitCost) > 0 ? it.quantity * it.unitCost : 0), 0),
+    paidAmount: 0, createdAt: now, updatedAt: now }],
   representativeReturns: [], payments: []
 }) as any;
 
@@ -52,5 +56,16 @@ const data = (receiptItems: any[]) => ({
   const page = readFileSync(new URL('../../src/pages/Representatives.tsx', import.meta.url), 'utf8');
   assert.ok(/repBalanceCell/.test(page), 'صفحة المندوبين بتستخدم repBalanceCell');
   assert.ok(!/formatCurrency\(bal\.balance\)/.test(page), 'ومش بتطبع الرصيد الخام على طول');
+}
+// ── ٥) U-29: معلن يخالف البنود ⇒ مش محسوب وبفرق مسمّى، مش رقم واثق ──
+{
+  const d: any = data([{ productId: 'p1', productName: 'صنف', quantity: 5, unitCost: 100 }]);
+  d.stockReceipts[0].totalValue = 0;
+  const bal = repBalance(d, 'rep1');
+  assert.strictEqual(bal.balanceKnown, false, 'فرق إجمالي/بنود ⇒ الرصيد مش معروف');
+  assert.strictEqual(bal.receiptMismatches[0]?.diff, -500, 'الفرق −500 مسمّى');
+  const cell = repBalanceCell(bal);
+  assert.strictEqual(cell.tone, 'unknown', 'الخانة مش حكم على المندوب');
+  assert.ok(/يخالف مجموع بنوده/.test(cell.note), `الوسم بيسمّي الفرق — ${cell.note}`);
 }
 console.log('PASS E344: قايمة المندوبين بتقول «مش محسوب» مش «٠٫٠٠» لما التكلفة مجهولة');

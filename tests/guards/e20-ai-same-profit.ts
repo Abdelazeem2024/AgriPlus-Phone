@@ -4,6 +4,7 @@
 import assert from 'node:assert';
 import { computeProfit } from '../../src/lib/profit';
 import { understandAndExecute } from '../../src/lib/aiEngine';
+import { unlockProfit } from '../../src/lib/profitGate';
 
 const products = [{ id: 'p1', name: 'صنف', purchasePrice: 0 }] as any;
 const invoice = (id: string, cost: number | null) => ({
@@ -14,8 +15,9 @@ const invoice = (id: string, cost: number | null) => ({
 const data: any = {
   customers: [], representatives: [], products, invoices: [invoice('i1', 40)], collections: [], returns: [],
   stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [], stockMovements: [],
-  settings: {}, license: {}, auditLogs: [], trialStart: ''
+  settings: { profitPassword: 'pbkdf2$seed' }, license: {}, auditLogs: [], trialStart: ''
 };
+unlockProfit(); // U-15: بلا تعيين/فتح المساعد مقفول
 const profit = computeProfit(data.invoices, [], products);
 const answer = understandAndExecute('صافي الربح كل الفترات', data);
 const stat = answer.stats?.find(s => s.label === 'صافي الربح')?.value as string;

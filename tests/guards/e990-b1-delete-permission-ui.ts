@@ -124,8 +124,18 @@ const ctxSrc = read('src/store/AppContext.tsx');
 assert.ok(!ctxSrc.includes('النسخة اليومية شاملة زي التصدير اليدوي'), 'M-040: تعليق اليومية اتصحح');
 assert.ok(ctxSrc.includes('awaitPendingPhoneWrite'), 'M-043: التفعيل بيستنى تأكيد قاعدة الهاتف');
 const appSrc = read('src/App.tsx');
-assert.ok(appSrc.includes("reconciled?.state === 'still-old'") && appSrc.includes('التحديث ما اكتملش'),
-  'M-044: بانر تحديث ما اكتملش بيودي للإعدادات');
+// U-21: فحص صامت بلا بانر — التسوية بتتنادى، والإشعار بيودي للإعدادات،
+// والجديد بيبان في الجرس؛ لا نص بانر فوق الشاشات.
+assert.ok(appSrc.includes('reconcilePendingUpdate(currentVersionCode())'),
+  'M-044/U-21: تسوية التحديث المعلّق بتتنادى عند الفتح');
+assert.ok(appSrc.includes('consumeOpenUpdate()') && appSrc.includes("navigate('/settings')"),
+  'M-044/U-21: إشعار التحديث بيودي للإعدادات');
+assert.ok(!appSrc.includes('التحديث ما اكتملش'),
+  'U-21: لا بانر «التحديث ما اكتملش» فوق الشاشات');
+assert.ok(settings.includes('البحث عن تحديثات')
+  && settings.includes('يوجد تحديث، هل تريد التحديث الآن؟')
+  && !settings.includes('auto-update-check-toggle'),
+  'U-21: الإعدادات بنص المالك حرفيًا وبلا مفتاح تحديث تلقائي');
 for (const page of ['Customers', 'Products', 'Collections', 'CustomerReturns',
   'RepresentativeReturns', 'Representatives', 'StockReceipts', 'RepPayments', 'Profits']) {
   const src = read(`src/pages/${page}.tsx`);
@@ -133,6 +143,6 @@ for (const page of ['Customers', 'Products', 'Collections', 'CustomerReturns',
   assert.ok(!backdrop.includes('onClick'), `M-045: خلفية ${page} ما تقفلش النموذج`);
 }
 const mobileExport = read('src/lib/mobileExport.ts');
-assert.ok(mobileExport.includes('scrubInternalBackupJson'), 'M-046: اليومية مجرّدة الأسرار قبل الكتابة');
+assert.ok(mobileExport.includes('encodeBackupEnvelope') && mobileExport.includes("kind: 'auto'"), 'Band B/U-06: اليومية شاملة مشفرة بكلمة سر البرنامج قبل الكتابة');
 
 console.log('PASS e990 B1: حذف فاتورة/استلام يخلي النسخة قابلة للاسترجاع · إذن مستندات يطلب · تقليم قبل كتابة ما قبل التحديث · نصوص صادقة وخلفية ما تضيّعش إدخال');

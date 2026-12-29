@@ -23,7 +23,7 @@ const base: any = {
   invoices: [inv('i1', 250, 60, '2026-12-01'), inv('i2', 150, 40, '2026-12-02')],
   returns: [], collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
   stockMovements: [], auditLogs: [],
-  settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977' },
+  settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977', profitRecoveryHash: 'pbkdf2$seed' },
   license: { activated: false, type: 'trial', machineId: '' }, trialStart: now
 };
 

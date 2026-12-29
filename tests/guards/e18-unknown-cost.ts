@@ -29,6 +29,9 @@ const inv = savedData().invoices[0];
 assert.strictEqual(inv.items[0].costAtSale, null, 'التكلفة المجهولة يجب أن تُخزَّن null لا صفراً');
 
 const { understandAndExecute } = await import('../../src/lib/aiEngine');
+// U-15: تعيين + فتح قبل سؤال المساعد عن الربح
+await app.act(async () => { app.ctx().updateSettings({ profitPassword: 'pbkdf2$seed' }); });
+(await import('../../src/lib/profitGate')).unlockProfit();
 const answer = understandAndExecute('صافي الربح كل الفترات', savedData());
 assert.ok(String(answer.summary).includes('غير معروف'), 'المساعد يجب أن يقول إن الربح غير معروف');
 // R31 (قرار المالك ١٤ ديسمبر): النص بقى «غير معروف (مفيش جزء معروف — ناقص N وحدة)».

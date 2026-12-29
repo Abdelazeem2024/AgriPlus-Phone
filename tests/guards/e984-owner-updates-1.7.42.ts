@@ -69,10 +69,18 @@ assert.ok(wf.includes('AGRI_ANNOUNCE_URL') && wf.includes('AGRI_ANNOUNCE_PUBKEY_
   && wf.includes('VITE_AGRI_ANNOUNCE_URL'), 'رابط/مفتاح الإعلانات متغيرا بناء اختياريان');
 assert.ok(read('src/components/TopBar.tsx').includes('NotificationBell'), 'الجرس في الشريط العلوي');
 
-// ── ٣) الإعدادات: «التحديث التلقائي» وزر فقط ────────────────────────────
+// ── ٣) الإعدادات U-21: نص المالك حرفيًا، بلا مفتاح تحديث تلقائي ────────
 const settings = read('src/pages/Settings.tsx');
-assert.ok(settings.includes('التحديث التلقائي') && settings.includes('auto-update-check-toggle')
-  && settings.includes('البحث عن تحديثات'), 'العنوان والزر وزر التنزيل موجودون');
+assert.ok(!settings.includes('التحديث التلقائي')
+  && !settings.includes('auto-update-check-toggle'),
+  'U-21: لا عنوان ولا مفتاح تحديث تلقائي');
+for (const exact of ['البحث عن تحديثات', "'جاري البحث'",
+  "none: 'أنت على أحدث نسخة من البرنامج'", 'يوجد تحديث، هل تريد التحديث الآن؟',
+  'data-testid="check-for-updates"', 'data-testid="update-confirm"',
+  'data-testid="update-later"'])
+  assert.ok(settings.includes(exact), 'U-21: موجود حرفيًا: ' + exact);
+assert.ok(/>\s*موافق\s*</.test(settings) && />\s*لاحقًا\s*</.test(settings),
+  'U-21: موافق/لاحقًا حرفيًا');
 assert.ok(!settings.includes('update-privacy-notice') && !settings.includes('UPDATE_PRIVACY_NOTICE'),
   'لا شرح خصوصية في الإعدادات');
 
@@ -164,10 +172,19 @@ assert.strictEqual(exp.validateExpense({ category: '', amount: 10, date: '2026-1
 assert.strictEqual(exp.validateExpense({ category: 'إيجار', amount: 10.999, date: '2026-12-01' }).ok, false, '٣ خانات مرفوض');
 assert.strictEqual(exp.validateExpense({ category: 'إيجار', amount: 10, date: '2026-13-01' }).ok, false, 'تاريخ فاسد مرفوض');
 // المساعد: صافي ربح الشهر بعد المصروفات بنفس الرقم
-const aiData: any = { ...emptyData, expenses: [
+const aiData: any = { ...emptyData,
+  settings: { profitPassword: 'pbkdf2$seed$hash', profitRecoveryHash: 'pbkdf2$seed' },
+  expenses: [
   { id: 'x9', category: 'إيجار', amount: 500, date: new Date().toISOString().slice(0, 10), note: '', createdAt: '' }
 ], invoices: [{ id: 'i9', customerId: 'c1', customerName: 'ع', date: new Date().toISOString().slice(0, 10),
   total: 3000, discount: 0, items: [{ productId: 'p1', quantity: 10, unitPrice: 300, total: 3000, costAtSale: 100 }] }] };
+// U-15: مقفول الأول، وبعد الفتح نفس الرقم
+const gate984: any = await import('../../src/lib/profitGate');
+gate984.lockProfit();
+const lockedAiProfit = ai.understandAndExecute('كام ربح الشهر', aiData);
+assert.ok(String(lockedAiProfit.summary).includes(gate984.PROFIT_LOCKED_LABEL),
+  'U-15: المساعد مقفول قبل الفتح: ' + lockedAiProfit.summary);
+gate984.unlockProfit();
 const aiProfit = ai.understandAndExecute('كام ربح الشهر', aiData);
 assert.ok(aiProfit.stats?.some((st: any) => st.label === 'المصروفات'), 'المساعد يعرض المصروفات');
 assert.ok(String(aiProfit.summary).includes('1,500') || String(aiProfit.summary).includes('١٬٥٠٠')

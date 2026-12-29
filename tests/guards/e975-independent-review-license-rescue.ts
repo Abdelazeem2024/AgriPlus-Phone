@@ -288,6 +288,9 @@ capDb.capacitorDbIo.getConnection = async () => ({
   // اختلاف بيانات حقيقي: نسخة واحدة محمية، وتكرار الفتح ما بيكررهاش
   const dbData2 = { ...dbData, customers: [cust('c1', 'عميل اتغيّر')], savedAt: new Date(Date.now() + 60000).toISOString(), revision: 8 };
   diskRow = { json_blob: await atRest.encryptTextAtRest(JSON.stringify(dbData2)), updated_at: dbData2.savedAt };
+  // Band B: المرآة الوصفية قاعدة-أولاً بلا محتوى؛ كشف الخاسر بيتم
+  // على مرآة كاملة قديمة لسه ما اتحوّلتش.
+  ls.setItem('agri-plus-data', atRest.scrubInternalBackupJson(JSON.stringify(dbData)));
   storage.restoreMemoryCache(null);
   await storage.loadDataAsync();
   assert.strictEqual(recoveryKeys().length, 1, 'عيب٥: الخاسر الحقيقي اتحفظ مرة واحدة');
@@ -423,45 +426,44 @@ capDb.capacitorDbIo.getConnection = async () => ({
     'إعادة مراجعة A: إلغاء صريح بلا كود من بيانات كاملة يمسح الشاهد');
 }
 
-// ══ إعادة مراجعة B: نسخ قبل استيراد/مسح مجرّدة+مشفرة واسترجاعها يفك ══
+// ══ Band B: نسخ قبل استيراد/مسح شاملة مشفرة بكلمة سر البرنامج ══
 {
+  const { hashPassword } = await import('../../src/lib/password');
+  const { decodeBackupEnvelope } = await import('../../src/lib/backupEnvelope');
+  const realHash = await hashPassword('سر-المحل-12345');
   const mk = (name: string) => makeData({
     customers: [cust('c1', name)],
-    settings: { name: 'محل', profitPassword: 'pbkdf2$secret-profit', appLockPinHash: 'pbkdf2$secret-pin' },
+    settings: { name: 'محل', profitPassword: realHash, appLockPinHash: 'pbkdf2$secret-pin' },
     license: { activated: true, type: 'permanent', machineId: 'M1', licenseCode: 'AGRI2.SECRET-CODE-123' }
   });
   const preImport = await storage.writeSafetyBackup('pre-import', mk('عميل قبل الاستيراد'));
   const preWipe = await storage.writeSafetyBackup('pre-wipe', mk('عميل قبل المسح'));
-  assert.strictEqual(preImport.ok, true, 'إعادة مراجعة B: نسخة قبل استيراد اتكتبت');
-  assert.strictEqual(preWipe.ok, true, 'إعادة مراجعة B: نسخة قبل مسح اتكتبت');
+  assert.strictEqual(preImport.ok, true, 'Band B: نسخة قبل استيراد اتكتبت');
+  assert.strictEqual(preWipe.ok, true, 'Band B: نسخة قبل مسح اتكتبت');
   for (const [res, name] of [[preImport, 'عميل قبل الاستيراد'], [preWipe, 'عميل قبل المسح']] as const) {
     const stored = ls.getItem(res.key);
-    assert.ok(atRest.isEncryptedEnvelope(stored),
-      `إعادة مراجعة B: نسخة ${res.key} مشفّرة مش صريحة`);
-    for (const plain of [name, 'SECRET-CODE', 'secret-profit', 'secret-pin']) {
-      assert.ok(!stored.includes(plain), `إعادة مراجعة B: لا صريح في النسخة: ${plain}`);
+    assert.ok(stored && stored.includes('agri-plus-backup'),
+      `Band B: نسخة ${res.key} غلاف مشفر مش صريحة`);
+    for (const plain of [name, 'SECRET-CODE', 'secret-pin']) {
+      assert.ok(!stored.includes(plain), `Band B: لا صريح في النسخة: ${plain}`);
     }
-    const raw = await atRest.unprotectInternalBackupJson(stored);
-    assert.ok(raw && raw.includes(name), 'إعادة مراجعة B: الفك على نفس الجهاز بيرجع البيانات');
-    assert.ok(!raw.includes('SECRET-CODE') && !raw.includes('secret-pin'),
-      'إعادة مراجعة B: المفكوكة مجرّدة الأسرار');
+    const raw = (await decodeBackupEnvelope(stored, 'سر-المحل-12345')).innerJson;
+    assert.ok(raw.includes(name), 'Band B: الفك بكلمة سر البرنامج بيرجع البيانات');
+    assert.ok(raw.includes('SECRET-CODE'), 'Band B: المفكوكة شاملة حرفياً');
   }
-  const restoredImport = await storage.restoreSafetyBackup(preImport.key);
+  const restoredImport = await storage.restoreSafetyBackup(preImport.key, { password: 'سر-المحل-12345', acknowledgeLocks: true });
   assert.strictEqual(restoredImport.success, true,
-    'إعادة مراجعة B: استرجاع قبل-استيراد المشفّرة: ' + restoredImport.message);
+    'Band B: استرجاع قبل-استيراد المشفّرة: ' + restoredImport.message);
   assert.strictEqual(storage.loadData().customers[0].name, 'عميل قبل الاستيراد',
-    'إعادة مراجعة B: بيانات قبل الاستيراد رجعت فعلاً');
-  const restoredWipe = await storage.restoreSafetyBackup(preWipe.key);
+    'Band B: بيانات قبل الاستيراد رجعت فعلاً');
+  const restoredWipe = await storage.restoreSafetyBackup(preWipe.key, { password: 'سر-المحل-12345', acknowledgeLocks: true });
   assert.strictEqual(restoredWipe.success, true,
-    'إعادة مراجعة B: استرجاع قبل-مسح المشفّرة: ' + restoredWipe.message);
+    'Band B: استرجاع قبل-مسح المشفّرة: ' + restoredWipe.message);
   assert.strictEqual(storage.loadData().customers[0].name, 'عميل قبل المسح',
-    'إعادة مراجعة B: بيانات قبل المسح رجعت فعلاً');
-  // وجه مصدر: الحماية في writeSafetyBackup نفسها (مش تجريد بس على أي منصة)
+    'Band B: بيانات قبل المسح رجعت فعلاً');
   const storageSrc = read('src/db/storage.ts');
-  assert.ok(storageSrc.includes('await protectInternalBackupJson(completeSnapshot)'),
-    'إعادة مراجعة B: writeSafetyBackup بيستخدم protectInternalBackupJson');
-  assert.ok(!storageSrc.includes('scrubInternalBackupJson(completeSnapshot)'),
-    'إعادة مراجعة B: مفيش مسار تجريد-فقط لنسخة الأمان');
+  assert.ok(storageSrc.includes("encodeBackupEnvelope(innerJson, { kind: 'auto', profitHash })"),
+    'Band B: writeSafetyBackup بيشفر بكلمة سر البرنامج');
 }
 
 console.log('PASS E975: عيوب المراجعة المستقلة ١ و٢ و٥ و٦ + إعادة مراجعة A/B — شاهد هوية من الذاكرة والمرآة القديمة الكاملة، بوابة بلا حسم قبل الجاهزية، إنقاذ مقيد، فقد مفتاح بلا دهس، نسخ داخلية محمية (قبل استيراد/مسح مشفّرة)، وreissueCount لا يقفل شرعياً');

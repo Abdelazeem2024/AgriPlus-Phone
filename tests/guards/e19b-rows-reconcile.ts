@@ -25,7 +25,7 @@ const base: any = {
     total: 60, totalCost: 10, date: '2026-12-04', notes: '', createdAt: now }],
   collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
   stockMovements: [], auditLogs: [],
-  settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977' },
+  settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977', profitRecoveryHash: 'pbkdf2$seed' },
   license: { activated: false, type: 'trial', machineId: '' }, trialStart: now
 };
 
@@ -35,6 +35,8 @@ async function openProfits(data: any) {
   const doc = (globalThis as any).document;
   const input = doc.querySelector('input[type="password"]') as any;
   assert.ok(input, 'شاشة الأرباح طلبت كلمة السر');
+  assert.ok(!doc.querySelector('[data-testid="profit-reconcile"]'),
+    'U-15: مقفولة الأول — سطر المصالحة مش ظاهر قبل إدخال الكلمة');
   const setter = Object.getOwnPropertyDescriptor((globalThis as any).window.HTMLInputElement.prototype, 'value')!.set!;
   await app.act(async () => {
     setter.call(input, '9977');

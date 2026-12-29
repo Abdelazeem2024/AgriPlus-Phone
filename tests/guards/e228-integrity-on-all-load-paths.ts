@@ -11,7 +11,13 @@ const getIntegrityNotice = (storage as any).getIntegrityNotice as () => string |
 const sqliteBranch = src.slice(src.indexOf('dbLoad()'), src.indexOf('dbLoad()') + 2500);
 assert.ok(/noteIntegrityIfTampered\(res\.data\)/.test(sqliteBranch), 'فرع SQLite بيتحقق من البصمة');
 const capBranch = src.slice(src.indexOf('loadFromCapacitor()'), src.indexOf('loadFromCapacitor()') + 2500);
-assert.ok(/noteIntegrityIfTampered\(JSON\.parse\(raw\)\)/.test(capBranch), 'فرع الهاتف بيتحقق من البصمة');
+assert.ok(/noteIntegrityIfTampered\(parsedRaw\)/.test(capBranch), 'فرع الهاتف بيتحقق من البصمة (تحليل مرة واحدة)');
+// U-26: تحليل واحد للحمولة — parseStoredJson مرة واحدة في الفرع، والبصمة
+// والتطبيع على نفس الكائن parsedRaw (مش تحليل منفصل لكل خطوة)
+assert.strictEqual((capBranch.match(/parseStoredJson\(raw\)/g) || []).length, 1,
+  'فرع الهاتف بيحلّل الحمولة مرة واحدة بس');
+assert.ok(/normalizeData\(parsedRaw\)/.test(capBranch),
+  'والتطبيع على نفس الكائن المحلَّل مرة واحدة');
 assert.ok(/noteIntegrityIfTampered\(parsed\)/.test(src), 'والمسار المحلي بيستخدم نفس الدالة');
 // ٢) السلوك: تعديل في القاعدة (كأنه من مسار SQLite) بيترصد ويطلع تحذير
 const base: any = { customers: [{ id: 'c1', name: 'عميل' }], invoices: [] };

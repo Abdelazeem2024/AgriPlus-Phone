@@ -217,14 +217,31 @@ const archEntry = (i: number, base = Date.UTC(2020, 0, 1)) => ({
   assert.ok(text.includes('٧٧٧'), 'M-002: بعد فتح الجلسة سعر الشراء ظاهر');
   await app.unmount();
 
-  // بلا كلمة سر أصلاً: مفيش بوابة (نفس قاعدة باقي الأسطح)
+  // U-15: بلا كلمة سر أصلاً = مقفول افتراضيًا، وفتح جلسة ما بيفتحوش
   gate.lockProfit();
+  assert.strictEqual(gate.profitGateLocked({ profitPassword: '' }), true,
+    'U-15: بلا كلمة سر البوابة مقفولة');
   setupDom({ storage: { [STORAGE_KEY]: JSON.stringify(shop('')) } });
   storage.restoreMemoryCache(shop(''));
   app = await renderApp(Page);
   text = D().body.textContent || '';
-  assert.ok(text.includes('٧٧٧'), 'M-002: بلا كلمة سر مفيش قناع');
+  assert.ok(text.includes(gate.PROFIT_MASKED_VALUE), 'U-15: بلا كلمة سر القناع ظاهر');
+  assert.ok(!text.includes('٧٧٧') && !text.includes('777'),
+    'U-15: بلا كلمة سر سعر الشراء مش على الشاشة');
+  assert.strictEqual(D().querySelector('[data-testid="product-purchase-p1"]')?.textContent,
+    gate.PROFIT_MASKED_VALUE, 'U-15: سعر شراء الصنف مقنّع بلا كلمة سر');
   await app.unmount();
+  gate.unlockProfit();
+  assert.strictEqual(gate.profitGateLocked({ profitPassword: '' }), true,
+    'U-15: فتح جلسة ما بيفتحش بلا كلمة معيّنة');
+  setupDom({ storage: { [STORAGE_KEY]: JSON.stringify(shop('')) } });
+  storage.restoreMemoryCache(shop(''));
+  app = await renderApp(Page);
+  text = D().body.textContent || '';
+  assert.ok(!text.includes('٧٧٧') && !text.includes('777'),
+    'U-15: بعد فتح جلسة وبلا كلمة لسه مقنّع');
+  await app.unmount();
+  gate.lockProfit();
 }
 
 console.log('PASS e999: قسم تالف في المرآة بيتحجر بإنقاذ · أرشيف تدقيق محدوّد بعدّاد قص يسافر · تكلفة شراء مقنّعة ببوابة الأرباح والإدخال شغال');

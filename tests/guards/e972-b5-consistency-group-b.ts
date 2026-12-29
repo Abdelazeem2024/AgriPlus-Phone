@@ -28,7 +28,9 @@ const src = (p: string) => fs.readFileSync(path.join(root, p), 'utf8');
   const p = computeProfit([inv], [], [] as any);
   assert.strictEqual(p.knownProfit, 40, `knownProfit=${p.knownProfit}`);
   assert.ok(/المعروف 40\.00/.test(profitValueLabel(p, n => n.toFixed(2))));
-  const data: any = makeData({ invoices: [inv] });
+  const data: any = makeData({ invoices: [inv],
+    settings: { name: 'محل', phone: '', address: '', currency: 'ج.م', profitPassword: 'pbkdf2$seed' } });
+  (await import('../../src/lib/profitGate')).unlockProfit(); // U-15
   const res: any = understandAndExecute('كام صافي الربح كل الفترات', data);
   assert.ok(/المعروف ٤٠|المعروف 40/.test(JSON.stringify(res)), JSON.stringify(res).slice(0, 300));
   // خصم: معروف 100/تكلفة60 + مجهول100، خصم100 على 200 => صافي معروف50 => خسارة معروفة -10

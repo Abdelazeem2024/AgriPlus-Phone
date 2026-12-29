@@ -10,6 +10,8 @@
 import assert from 'node:assert';
 import { setupDom, renderApp, savedData, makeData } from './lib/harness';
 import { valuationSummary } from '../../src/lib/stockValue';
+import { hashPassword } from '../../src/lib/password';
+import { profitGateLocked, unlockProfit, lockProfit, PROFIT_LOCKED_LABEL } from '../../src/lib/profitGate';
 import { formatCurrency } from '../../src/lib/utils';
 
 const now = '2026-12-01T00:00:00.000Z';
@@ -26,7 +28,12 @@ const line = (over: Record<string, unknown> = {}) => ({
   ...over
 });
 
+// U-15: كلمة أرباح معيّنة والجلسة مقفولة افتراضيًا — الكارت مقنّع الأول،
+// وبعد الفتح يعرض الرقم نفسه (الحساب ما اتغيّرش، البوابة بس).
+lockProfit();
 const seeded = makeData({
+  settings: { name: 'شركة المبادر', phone: '', address: '', currency: 'ج.م',
+    profitPassword: await hashPassword('كلمة-المحل-9'), profitRecoveryHash: 'pbkdf2$seed' },
   customers: [{ id: 'c1', name: 'عميل', phone: '', address: '', region: '', notes: '', status: 'active', openingBalance: 0, createdAt: now, updatedAt: now }],
   products: [product('p1', 'صنف 1'), product('p2', 'صنف 2')]
 });
@@ -75,10 +82,20 @@ assert.strictEqual(v.knownQty + v.unknownQty, 11, 'التقييم بيغطي 11 
 const { HashRouter } = await import('react-router-dom');
 const { default: Dashboard } = await import('../../src/pages/Dashboard');
 const React = await import('react');
-const app2 = await renderApp(function Wrapper() {
+assert.strictEqual(profitGateLocked(savedData().settings), true, 'U-15: مقفول قبل الفتح رغم تعيين الكلمة');
+let app2 = await renderApp(function Wrapper() {
   return React.createElement(HashRouter, null, React.createElement(Dashboard, null));
 });
-const text = (globalThis as any).document.body.textContent as string;
+let text = (globalThis as any).document.body.textContent as string;
+assert.ok(text.includes(PROFIT_LOCKED_LABEL), 'U-15: قيمة المخزون مقنّعة قبل الفتح');
+assert.ok(!text.includes(formatCurrency(84)), 'U-15: رقم 84 مش ظاهر قبل الفتح');
+await app2.unmount();
+unlockProfit();
+assert.strictEqual(profitGateLocked(savedData().settings), false, 'بعد الفتح البوابة مفتوحة');
+app2 = await renderApp(function Wrapper() {
+  return React.createElement(HashRouter, null, React.createElement(Dashboard, null));
+});
+text = (globalThis as any).document.body.textContent as string;
 assert.ok(text.includes('قيمة المخزون'), 'كارت قيمة المخزون ظاهر في لوحة التحكم');
 const shown = formatCurrency(84);
 assert.ok(text.includes(shown), `الكارت بيعرض ${shown}، والمكتوب: ${text.slice(0, 400)}`);

@@ -38,7 +38,7 @@ const exp = stripSecretsForExport({
 assert.strictEqual(Number((exp.invoices[0] as any).remaining), 100,
   'المتبقي = 500 − تحصيل 300 − مرتجع 100 = 100 (مش 400 من الحقل الممسوح)');
 const storage = read('src/db/storage.ts');
-assert.ok(/invoiceRemaining\(inv as any, \(data as any\)\.collections, \(data as any\)\.returns\)/.test(storage), 'التزامن بياخد المدفوع من التحصيلات عبر الدالة الواحدة');
+assert.ok(/buildInvoicePaymentIndex\(\(data as any\)\.collections, \(data as any\)\.returns\)/.test(storage) && /invoiceRemainingFromIndex\(inv as any, index\)/.test(storage), 'Band B: التزامن بياخد المدفوع من التحصيلات عبر فهرس واحد (خطي مش تربيعي)');
 assert.ok(!/const paid = Number\(inv\.paid\) \|\| 0;/.test(storage), 'ومبقاش بياخده من الحقل');
 // R31: الترحيل بقى جوّه `normalizeLegacyDates` (تطبيع تواريخ السلاش) — نفس النية:
 // المزامنة بتحصل عند التحميل، والصف القديم مايفضلش شايل رقم قديم.
@@ -81,8 +81,8 @@ const r25 = invoiceRemaining(
 );
 assert.strictEqual(r25, 500, `١٠٠٠ − ٣٠٠ − ٢٠٠ (والملغي مش بيتحسب) = ٥٠٠ — طلع ${r25}`);
 assert.strictEqual(invoiceRemaining({ id: 'i1', total: 1000 } as any, [] as any, [] as any), 1000, 'وبدون مرتجعات زي الأول');
-assert.ok(/invoiceRemaining\(inv as any, \(data as any\)\.collections, \(data as any\)\.returns\)/.test(storage),
-  'والتزامن بيستخدم نفس الدالة (مصدر واحد)');
+assert.ok(/invoiceRemainingFromIndex\(inv as any, index\)/.test(storage),
+  'Band B: والتزامن بيستخدم فهرس المدفوع الواحد (مصدر واحد)');
 
 // ── R25b: الرصيد الدائن (سالب) له لون وتسمية مختلفة عن الصفر ──
 const reps = readFileSync(new URL('../../src/pages/Representatives.tsx', import.meta.url), 'utf8');

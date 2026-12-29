@@ -32,6 +32,7 @@ const seed = makeData({
     unit: 'عبوة', purchasePrice: 0, salePrice: 30, minStock: 0, currentStock: 0,
     category: 'insecticide', notes: '', createdAt: '2026-01-01', updatedAt: '2026-01-01'
   })),
+  settings: { name: 'محل', phone: '', address: '', currency: 'ج.م', profitPassword: 'pbkdf2$seed', profitRecoveryHash: 'pbkdf2$seed' },
   savedAt: new Date().toISOString(), revision: 5, writeToken: 'seed-token'
 });
 W().localStorage.setItem(STORAGE_KEY, JSON.stringify(seed));
@@ -62,6 +63,8 @@ const receipt1 = data().stockReceipts[0];
 const issue = unknownFix.listUnknownCostIssues(data())
   .find((i: any) => i.kind === 'receipt' && i.docId === receipt1.id);
 assert.ok(issue, 'بند تصحيح الاستلام موجود');
+// U-05: التصحيح خلف بوابة مفتوحة
+(await import('../../src/lib/profitGate')).unlockProfit();
 const fixRes = await act(() => ctx.correctUnknownCost(issue.id,
   { unitCost: 20, sourceNote: 'فاتورة مورد رقم ٧ بتاريخ ١ يناير' }));
 assert.strictEqual(fixRes.ok, true, 'التصحيح نجح: ' + fixRes.message);

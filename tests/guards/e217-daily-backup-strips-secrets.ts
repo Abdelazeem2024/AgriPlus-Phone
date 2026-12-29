@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { stripSecretsForExport } from '../../src/db/storage';
 const src = readFileSync(new URL('../../src/store/AppContext.tsx', import.meta.url), 'utf8');
-assert.ok(/autoBackupMobileIfNeeded\(JSON\.stringify\(await buildCompleteBackupAsync\(/.test(src),
+assert.ok(/autoBackupMobileIfNeeded\(\s*JSON\.stringify\(await buildCompleteBackupAsync\(/.test(src),
   'النسخة اليومية لازم تمرّ على buildCompleteBackupAsync');
 const data: any = {
   customers: [], products: [], invoices: [], collections: [], returns: [], payments: [],

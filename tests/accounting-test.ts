@@ -89,6 +89,9 @@ await app.act(async () => {
 const last = savedData().invoices[savedData().invoices.length - 1];
 assert.strictEqual(last.items[0].costAtSale, null, 'التكلفة المجهولة تُخزَّن null');
 const { understandAndExecute } = await import('../src/lib/aiEngine');
+// U-15: بلا كلمة أرباح المساعد مقفول — هنا بنعيّن ونفتح عشان نقيس الربح
+await app.act(async () => { app.ctx().updateSettings({ profitPassword: 'pbkdf2$seed' }); });
+(await import('../src/lib/profitGate')).unlockProfit();
 const answer = understandAndExecute('صافي الربح كل الفترات', savedData());
 assert.ok(String(answer.summary).includes('غير معروف'), 'المساعد يقول إن الربح غير معروف');
 

@@ -27,7 +27,7 @@ const data: any = {
   expenses: [{ id: 'e1', category: 'نقل', amount: 50, date: '2026-01-04', note: '', createdAt: now }],
   stockReceipts: [], payments: [], representativeReturns: [], inventoryLayers: [],
   stockMovements: [], auditLogs: [],
-  settings: { name: 'محل', phone: '', address: '', currency: 'ج.م', profitPassword: '' },
+  settings: { name: 'محل', phone: '', address: '', currency: 'ج.م', profitPassword: 'pbkdf2$seed' },
   license: { activated: false, type: 'trial', machineId: '' }, trialStart: now
 };
 
@@ -39,6 +39,7 @@ const pr = expenses.applyExpensesToProfit(
 assert.strictEqual(pr.netProfit, 310, `صافي ٣١٠ — طلع ${pr.netProfit}`);
 
 const ai: any = await import('../../src/lib/aiEngine');
+(await import('../../src/lib/profitGate')).unlockProfit(); // U-15
 const answer: any = ai.understandAndExecute('كام صافي الربح كل الفترات', data);
 assert.ok(/٣١٠|310/.test(JSON.stringify(answer)),
   'المساعد بيقول ٣١٠ زي الحساب: ' + JSON.stringify(answer).slice(0, 250));

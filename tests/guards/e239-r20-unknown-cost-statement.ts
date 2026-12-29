@@ -17,15 +17,24 @@ assert.strictEqual(bal.balanceKnown, false, 'الرصيد «مش محسوب» ل
 assert.strictEqual(bal.receivedValue, 0, 'القيمة المعروفة صفر (مش بيتحسب صفر كأنه مجاني)');
 
 // استلام بتكلفة معروفة يفضل يحكم عادي
-const known: any = { ...data, stockReceipts: [{ id: 's2', representativeId: 'r1', date: '2026-12-01', totalValue: 0, items: [{ productId: 'p1', productName: 'صنف', quantity: 10, unitCost: 50 }] }] };
+// U-29: الإجمالي المعلن لازم يطابق مجموع البنود (10×50=500) — إعداد قديم
+// كان معلنًا 0 مع بنود 500، وده بقى فرقًا مسمّى يمنع الحكم (تحت).
+const known: any = { ...data, stockReceipts: [{ id: 's2', representativeId: 'r1', date: '2026-12-01', totalValue: 500, items: [{ productId: 'p1', productName: 'صنف', quantity: 10, unitCost: 50 }] }] };
 const kb = repBalance(known, 'r1');
 assert.strictEqual(kb.balanceKnown, true, 'التكلفة المعروفة ⇒ الرصيد محسوب');
 assert.strictEqual(kb.balance, 300, `500 − 200 = 300 — طلع ${kb.balance}`);
+// U-29 صريح: معلن 0 وبنود معروفة 500 ⇒ فرق −500 مسمّى والرصيد مش محسوب
+const mismatch: any = { ...data, stockReceipts: [{ id: 's3', representativeId: 'r1', date: '2026-12-01', totalValue: 0, items: [{ productId: 'p1', productName: 'صنف', quantity: 10, unitCost: 50 }] }] };
+const mmb = repBalance(mismatch, 'r1');
+assert.strictEqual(mmb.balanceKnown, false, 'فرق إجمالي/بنود ⇒ الرصيد مش محسوب');
+assert.strictEqual(mmb.receiptMismatches.length, 1, 'والفرق مسمّى بمستند واحد');
+assert.strictEqual(mmb.receiptMismatches[0].diff, -500, `الفرق معلن−بنود = −500 — طلع ${mmb.receiptMismatches[0].diff}`);
 
 const stmt = readFileSync(new URL('../../src/pages/RepresentativeStatement.tsx', import.meta.url), 'utf8');
 assert.ok(/بتكلفة غير معروفة/.test(stmt), 'الكشف بيقول «بتكلفة غير معروفة» بدل 0.00');
 assert.ok(/!statement\.balanceKnown/.test(stmt), 'والحكم مربوط بمعرفة الرصيد');
-assert.ok(/الرصيد مش محسوب — قيمة غير معروفة \(أول مدة\/استلام\/مرتجع\)/.test(stmt), 'B2+F-09: ولما ميعرفش يحكم بيقول كده صريح (أول مدة/استلام/مرتجع)');
+assert.ok(/الرصيد غير محسوب — قيمة غير معروفة/.test(stmt), 'B2+F-09: ولما ميعرفش يحكم بيقول كده صريح على الشاشة');
+assert.ok(/الرصيد مش محسوب — قيمة غير معروفة \$\{statement\.periodLabel\}/.test(stmt), 'ونفس الحكم في فوتر الـPDF بفترة الكشف');
 assert.ok(!/text-xl font-bold text-orange-600 mt-1">\{formatCurrency\(statement\.totalDebit\)\}/.test(stmt.split('بضاعة مستلمة')[1]?.slice(0, 400) || ''), 'القيمة ما بتتعرضش كرقم لما تكون مجهولة');
 
 const mov = readFileSync(new URL('../../src/lib/movements.ts', import.meta.url), 'utf8');

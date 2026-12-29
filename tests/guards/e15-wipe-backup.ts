@@ -41,7 +41,9 @@ assert.strictEqual(ok, true, 'المسح بكلمة صحيحة ينجح');
 assert.strictEqual(savedData().customers.length, 0, 'البيانات اتمسحت');
 const key = localStorage.getItem('agri-plus-pre-wipe-latest');
 assert.ok(key, 'لازم تكون فيه نسخة قبل المسح');
-const backup = JSON.parse(localStorage.getItem(key!)!);
+// Band B: نسخة الأمان غلاف مشفر بكلمة سر البرنامج
+const { decodeBackupEnvelope } = await import('../../src/lib/backupEnvelope');
+const backup = JSON.parse((await decodeBackupEnvelope(localStorage.getItem(key!)!, '9977')).innerJson);
 assert.strictEqual(backup.customers.length, 1, 'النسخة فيها بيانات المحل قبل المسح');
 console.log('PASS E15: نسخة قبل المسح وكلمة تأكيد مكتوبة');
 await app.unmount();

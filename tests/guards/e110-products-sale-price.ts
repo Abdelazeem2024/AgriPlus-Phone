@@ -67,4 +67,20 @@ assert.ok(editPrice, 'فورم التعديل فيه خانة سعر البيع'
 assert.strictEqual(editPrice.value, '15', 'وبيعرض السعر المحفوظ: ' + editPrice.value);
 await app.unmount();
 
+// جوه الراوتر التركيز لسه شغال (U-17): ?focus= بيوصل للخطاف زي ما هو،
+// وبرّه الراوتر الصفحة فوق اشتغلت بلا رمي — الاتنين مع بعض.
+{
+  const React = await import('react');
+  const { MemoryRouter } = await import('react-router-dom');
+  const { useFocusRecord } = await import('../../src/lib/useFocusRecord');
+  let seen = '';
+  function Probe() { seen = useFocusRecord(['p1'], () => {}); return null; }
+  const app3 = await renderApp(function Wrap() {
+    return React.createElement(MemoryRouter, { initialEntries: ['/products?focus=p1'] },
+      React.createElement(Probe, null));
+  });
+  assert.strictEqual(seen, 'p1', 'جوه الراوتر focus=p1 بيوصل للخطاف');
+  await app3.unmount();
+}
+
 console.log('PASS E110: سعر البيع موجود ومطلوب في الإضافة والتعديل، وبيتحفظ وبيتعرض');

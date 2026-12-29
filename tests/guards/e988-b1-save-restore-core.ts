@@ -17,9 +17,9 @@ const db = new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE app_data (id INTEGER PRIMARY KEY CHECK (id = 1),
   json_blob TEXT NOT NULL, updated_at TEXT, write_token TEXT);`);
 const conn = {
+  // Band B/U-08: الاستعلام الحقيقي بيتنفذ زي ما هو (أقسام + صف قديم)
   query: async (sql: string) => {
-    const row = db.prepare('SELECT json_blob, updated_at, write_token FROM app_data WHERE id = 1').get();
-    return { values: row ? [row] : [] };
+    return { values: db.prepare(sql).all() };
   },
   run: async (sql: string, params: any[]) => {
     const info = db.prepare(sql).run(...params);
@@ -30,7 +30,19 @@ const conn = {
 const cap: any = await import('../../src/db/capacitorDb');
 cap.capacitorDbIo.getConnection = async () => conn;
 const storage: any = await import('../../src/db/storage');
-const row = () => db.prepare('SELECT json_blob, updated_at, write_token FROM app_data WHERE id = 1').get() as any;
+// Band B/U-08: القرص الحالي = الأقسام (meta نقطة الالتزام)؛ الصف القديم ترحيل
+const row = () => {
+  try {
+    const sections = db.prepare('SELECT section, json_blob, updated_at, write_token FROM app_sections').all() as any[];
+    const meta = sections.find(r => r.section === '__meta__');
+    if (meta) {
+      const data: any = { ...(JSON.parse(meta.json_blob).rest || {}) };
+      for (const r of sections) if (r.section !== '__meta__') data[r.section] = JSON.parse(r.json_blob);
+      return { json_blob: JSON.stringify(data), updated_at: meta.updated_at, write_token: meta.write_token };
+    }
+  } catch { /* جدول الأقسام لسه ما اتعملش */ }
+  return db.prepare('SELECT json_blob, updated_at, write_token FROM app_data WHERE id = 1').get() as any;
+};
 const cust = (id: string, name: string) => ({ id, name, phone: '', address: '', balance: 0, openingBalance: 0, createdAt: '2026-01-01', updatedAt: '2026-01-01' });
 
 // ── M-025: blob قديم بلا savedAt/updated_at ──────────────────────────
@@ -81,7 +93,8 @@ const mirrorSeed = makeData({ customers: [cust('c1', 'أحمد')],
 ls.setItem(STORAGE_KEY, JSON.stringify(mirrorSeed));
 storage.loadData();
 cap.setSessionBaseline(Date.parse(mirrorSeed.savedAt), 'mirror-base');
-// القاعدة على نفس الأساس
+// القاعدة على نفس الأساس (صف قديم — الأقسام بتتمسح عشان الأساس يبقى منه)
+try { db.exec('DELETE FROM app_sections'); } catch { /* ignore */ }
 db.prepare('UPDATE app_data SET json_blob = ?, updated_at = ?, write_token = ? WHERE id = 1')
   .run(JSON.stringify(mirrorSeed), mirrorSeed.savedAt, 'mirror-base');
 const proto = Object.getPrototypeOf(ls);
@@ -102,7 +115,10 @@ const next = { ...storage.loadData(), customers: [...storage.loadData().customer
 assert.strictEqual(storage.saveData(next), true, 'حفظة بعد فشل المرآة ناجحة');
 assert.ok(await storage.awaitPendingPhoneWrite(), 'وتأكيدها وصل');
 assert.strictEqual(JSON.parse(row().json_blob).customers.length, 3, 'القاعدة فيها التلاتة — مفيش دهس للقديم');
-assert.strictEqual(JSON.parse(ls.getItem(STORAGE_KEY)).customers.length, 3, 'والمرآة رجعت متزامنة');
+const mirrorMeta = JSON.parse(ls.getItem(STORAGE_KEY));
+assert.strictEqual(mirrorMeta.__agriMirrorMeta, 1, 'Band B: مرآة الهاتف بيانات وصفية بس');
+assert.strictEqual(mirrorMeta.counts.customers, 3, 'والمرآة رجعت متزامنة بالأعداد');
+assert.ok(ls.getItem(STORAGE_KEY).length <= 1024 * 1024, 'المرآة ≤ 1MB');
 
 // ── M-052/M-048 ويب: فشل = لا لمس للمتصل ولا الكاش ─────────────────
 await forceNativeForTest(false);
