@@ -304,7 +304,7 @@ const retItem = (qty: number, price: number, extra: any = {}) => ({ productId: '
   const repPage = readFileSync(new URL('../../src/pages/RepresentativeReturns.tsx', import.meta.url), 'utf8');
   ok(repPage.includes('manualUnitValue') && repPage.includes('اكتب قيمة الوحدة يدويًا'), 'خانة قيمة يدوية لمرتجع المندوب');
   const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  ok(pkg.version === '1.7.49' && pkg.build?.android?.versionCode === 1070490 && pkg.build?.android?.versionName === '1.7.49', 'إصدار 1.7.49 وversionCode 1070490');
+  ok(pkg.version === '1.7.51' && pkg.build?.android?.versionCode === 1070510 && pkg.build?.android?.versionName === '1.7.51', 'إصدار 1.7.51 وversionCode 1070510');
 }
 
 console.log(`PASS E1004: مرتجع غير مرتبط بقاعدة المالك 1.7.46 — ${checks} فحصاً`);

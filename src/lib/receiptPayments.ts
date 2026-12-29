@@ -22,7 +22,7 @@ export function migrateLegacyReceiptPayments<T extends {
     const legacyId = `legacy-receipt-payment-${rec.id}`;
     if (payments.some(p => p?.id === legacyId)) continue;
     const linkedSum = round2(payments
-      .filter(p => p && p.receiptId === rec.id && (!p.kind || p.kind === 'cash'))
+      .filter(p => p && (p.receiptId === rec.id || p.stockReceiptId === rec.id) && (!p.kind || p.kind === 'cash'))
       .reduce((s, p) => s + (Number(p.amount) || 0), 0));
     const gap = round2(paidAmount - linkedSum);
     if (!(gap > 0.005)) continue;

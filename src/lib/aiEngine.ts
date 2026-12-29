@@ -415,6 +415,10 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
             ? [{ label: 'كاش مرتجع ملغي مستحق (اتلغى ومااتردش)', value: money(led.cancelOutstanding) }]
             : []),
           { label: 'المدفوع (تحصيلات)', value: money(led.collections + led.legacyPaid) },
+          // 1.7.51: التسوية بند مستقل — مش تحصيل، وبدونها البنود ما تجمعش على الرصيد
+          ...(Math.abs(Number((led as any).settlements) || 0) > 0.005
+            ? [{ label: 'تسويات (خصم من المديونية)', value: money((led as any).settlements) }]
+            : []),
           { label: 'الرصيد الحالي', value: money(led.balance), tone: led.balance > 0 ? 'bad' : 'good' }
         ];
         const nonZero = stats;

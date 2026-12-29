@@ -23,15 +23,19 @@
 import { hashPassword, verifyPassword } from './password';
 import { sha256Hex } from './dataIntegrity';
 
-/* ── كلمة أرباح جديدة: أطول من القديم بلا كسر الحالي (U-14) ────────── */
-export const MIN_NEW_PROFIT_PASSWORD = 6;
+/* ── كلمة أرباح جديدة: حد أدنى 4 بقرار المالك 2026-12-29 (U-14) ─────
+ * PIN عادي من 4 أرقام/أحرف مقبول في التعيين والتغيير والاسترجاع
+ * (عميل/مطوّر — نفس الدالة). الضعيف الواضح بس مرفوض: 1234 لأنها
+ * الافتراضية القديمة وقبولها بيعيد شاشة التعيين، والمكرر كله
+ * (1111/0000)، و123456 وpassword. قفل التطبيق منفصل ولسه 6. */
+export const MIN_NEW_PROFIT_PASSWORD = 4;
 const WEAK_NEW_PASSWORDS = new Set(['1234', '123456', '111111', '000000', 'password']);
 
 /** سبب رفض كلمة جديدة، أو null لو مقبولة. الحالية القصيرة لسه بتفتح. */
 export function describeNewProfitPasswordProblem(password: string): string | null {
   const pw = String(password || '');
   if (pw.length < MIN_NEW_PROFIT_PASSWORD) {
-    return `كلمة المرور لازم ${MIN_NEW_PROFIT_PASSWORD} أحرف على الأقل.`;
+    return `كلمة المرور لازم ${MIN_NEW_PROFIT_PASSWORD} أرقام أو أحرف على الأقل.`;
   }
   if (WEAK_NEW_PASSWORDS.has(pw.toLowerCase()) || /^(.)\1+$/.test(pw)) {
     return 'كلمة المرور دي سهلة التخمين — اختار كلمة تانية.';

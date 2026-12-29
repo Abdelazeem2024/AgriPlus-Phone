@@ -140,6 +140,24 @@ export interface Collection {
   source?: string;
 }
 
+/** 1.7.51: تسوية عميل — خصم صريح من مديونية العميل بلا كاش: مش تحصيل
+ *  (الخزنة ما بتتحركش)، ومش بيع/مرتجع/مصروف (المخزون وربح الفواتير
+ *  القديمة ما بيتلمسوش). أثرها الوحيد: دائن في كشف العميل. */
+export interface CustomerSettlement {
+  id: string;
+  customerId: string;
+  customerName: string;
+  amount: number;
+  date: string;
+  notes: string;
+  createdAt: string;
+  updatedAt?: string;
+  /** مفتاح منع تكرار الضغطة — محفوظ فيُفحص بعد إعادة التشغيل */
+  requestId?: string;
+  /** التسوية زادت عن الرصيد وقت تسجيلها واتأكدت صراحة بالرقمين */
+  overBalanceConfirmed?: boolean;
+}
+
 export interface Return {
   id: string;
   invoiceId: string;
@@ -226,6 +244,8 @@ export interface Payment {
   kind?: 'cash' | 'bonus' | 'discount';
   /** الاستلام الذي سُجّلت معه الدفعة (إن وُجد) — الربط بالمعرّف لا بنص الملاحظة */
   receiptId?: string;
+  /** اسم خارجي/قديم لنفس الربط — يتوحّد لـreceiptId عند الاستيراد (1.7.50) */
+  stockReceiptId?: string;
   representativeId: string;
   representativeName: string;
   amount: number;

@@ -5,17 +5,71 @@ import { Plus, Search, Pencil, Trash2, Phone, MapPin, FileText } from 'lucide-re
 import { useApp } from '../store/AppContext';
 import type { Customer } from '../types';
 import { appAlert, appConfirm } from '../lib/dialogs';
-import { ambiguousWarningsByName, normalizeCustomerNameKey } from '../lib/statement';
+import { ambiguousWarningsByName, normalizeCustomerNameKey, customerBalance } from '../lib/statement';
+import { formatCurrency, formatBalance, formatDate, generateId, localDateString } from '../lib/utils';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
-import { localDateString } from '../lib/utils';
+
 
 export default function Customers() {
-  const { data, addCustomer, updateCustomer, deleteCustomer } = useApp();
+  const { data, addCustomer, updateCustomer, deleteCustomer,
+    addCustomerSettlement, updateCustomerSettlement, deleteCustomerSettlement } = useApp();
   const [search, setSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(50);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
   const [form, setForm] = useState<{ name: string; phone: string; address: string; region: string; notes: string; status: 'active' | 'inactive'; openingBalance: number; openingBalanceDate: string }>({ name: '', phone: '', address: '', region: '', notes: '', status: 'active', openingBalance: 0, openingBalanceDate: localDateString() });
+
+  // 1.7.51: تسوية عميل — بحث ذكي واختيار صريح (الأسماء المتشابهة ما تتخمّنش)
+  const [showSettlement, setShowSettlement] = useState(false);
+  const [settlementSearch, setSettlementSearch] = useState('');
+  const [settlementCustomerId, setSettlementCustomerId] = useState('');
+  const [settlementAmount, setSettlementAmount] = useState(0);
+  const [settlementDate, setSettlementDate] = useState(localDateString());
+  const [settlementNotes, setSettlementNotes] = useState('');
+  const [editingSettlementId, setEditingSettlementId] = useState<string | null>(null);
+  const [settlementRequestId, setSettlementRequestId] = useState('');
+  const [settlementSaving, setSettlementSaving] = useState(false);
+  const settlementMatches = data.customers
+    .filter(c => matchesSearch(settlementSearch, c.name, c.phone, c.region))
+    .slice(0, 20);
+  const settlementCustomer = data.customers.find(c => c.id === settlementCustomerId);
+  const settlementBalanceBefore = settlementCustomer
+    ? customerBalance(settlementCustomer.id, editingSettlementId
+      ? { ...data, customerSettlements: (data.customerSettlements || []).filter(x => x.id !== editingSettlementId) }
+      : data)
+    : 0;
+  const openSettlement = () => {
+    setEditingSettlementId(null); setSettlementCustomerId(''); setSettlementSearch('');
+    setSettlementAmount(0); setSettlementDate(localDateString()); setSettlementNotes('');
+    setSettlementRequestId(generateId()); setShowSettlement(true);
+  };
+  const openEditSettlement = (st: any) => {
+    setEditingSettlementId(st.id); setSettlementCustomerId(st.customerId);
+    setSettlementSearch(st.customerName || ''); setSettlementAmount(Number(st.amount) || 0);
+    setSettlementDate(String(st.date || '').slice(0, 10)); setSettlementNotes(st.notes || '');
+    setSettlementRequestId(generateId()); setShowSettlement(true);
+  };
+  const submitSettlement = (e: React.FormEvent) => {
+    const badMoney = invalidMoneyText();
+    if (badMoney) { appAlert(`«${badMoney}» مش رقم — صحّح الخانة قبل الحفظ.`); return; }
+    e.preventDefault();
+    if (settlementSaving) return;
+    if (!settlementCustomer) { appAlert('اختار العميل الأول من نتائج البحث.'); return; }
+    if (!(settlementAmount > 0)) { appAlert('مبلغ التسوية لازم يكون أكبر من صفر.'); return; }
+    setSettlementSaving(true);
+    try {
+      const payload = {
+        customerId: settlementCustomer.id, customerName: settlementCustomer.name,
+        amount: settlementAmount, date: settlementDate, notes: settlementNotes,
+        requestId: settlementRequestId
+      };
+      const saved = editingSettlementId
+        ? updateCustomerSettlement(editingSettlementId, payload)
+        : addCustomerSettlement(payload);
+      if (saved !== true) return;
+      setShowSettlement(false);
+    } finally { setSettlementSaving(false); }
+  };
 
   const filtered = data.customers.filter(c =>
     matchesSearch(search, c.name, c.phone, c.region)
@@ -60,9 +114,14 @@ export default function Customers() {
           <h2 className="text-2xl font-bold">العملاء</h2>
           <p className="text-sm text-slate-500">{data.customers.length} عميل</p>
         </div>
-        <button onClick={openAdd} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600 transition-colors">
-          <Plus className="w-4 h-4" /> إضافة عميل
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={openSettlement} data-testid="customer-settlement-open" className="flex items-center gap-2 bg-amber-500 text-white px-5 py-3 rounded-xl font-bold text-base hover:bg-amber-600 transition-colors">
+            تسوية عميل
+          </button>
+          <button onClick={openAdd} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600 transition-colors">
+            <Plus className="w-4 h-4" /> إضافة عميل
+          </button>
+        </div>
       </div>
 
       <div className="relative max-w-md">
@@ -83,13 +142,14 @@ export default function Customers() {
               <th className="text-right p-4 font-medium">الاسم</th>
               <th className="text-right p-4 font-medium">الهاتف</th>
               <th className="text-right p-4 font-medium">المنطقة</th>
+              <th className="text-right p-4 font-medium">الرصيد</th>
               <th className="text-right p-4 font-medium">الحالة</th>
               <th className="text-right p-4 font-medium">إجراءات</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
-              <tr><td colSpan={5} className="p-8 text-center text-slate-400">لا يوجد عملاء</td></tr>
+              <tr><td colSpan={6} className="p-8 text-center text-slate-400">لا يوجد عملاء</td></tr>
             ) : filtered.slice(0, visibleCount).map(c => (
               <tr key={c.id} className="border-t border-slate-100 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50">
                 <td className="p-4 font-medium">
@@ -102,6 +162,7 @@ export default function Customers() {
                 </td>
                 <td className="p-4"><div className="flex items-center gap-1"><Phone className="w-3.5 h-3.5 text-slate-400" />{c.phone}</div></td>
                 <td className="p-4"><div className="flex items-center gap-1"><MapPin className="w-3.5 h-3.5 text-slate-400" />{c.region || '—'}</div></td>
+                <td className="p-4 font-bold whitespace-nowrap">{formatBalance(customerBalance(c.id, data), { debit: 'مدين', credit: 'دائن', zero: 'مسدد' })}</td>
                 <td className="p-4">
                   <span className={`px-2.5 py-1 rounded-full text-xs font-medium ${c.status === 'active' ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300' : 'bg-slate-100 text-slate-600'}`}>
                     {c.status === 'active' ? 'نشط' : 'متوقف'}
@@ -133,6 +194,75 @@ export default function Customers() {
         )}
       </div>
 
+
+      {showSettlement && (
+        <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto">
+          <form onClick={e => e.stopPropagation()} onSubmit={submitSettlement} className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 my-6">
+            <h3 className="text-lg font-bold">{editingSettlementId ? 'تعديل تسوية عميل' : 'تسوية عميل'}</h3>
+            <p className="text-xs text-slate-500">خصم من مديونية العميل — مش تحصيل نقدي، الخزنة ما بتتحركش.</p>
+            <div className="relative">
+              <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input value={settlementSearch} data-testid="settlement-customer-search"
+                onChange={e => { setSettlementSearch(e.target.value); setSettlementCustomerId(''); }}
+                placeholder="ابحث عن العميل بالاسم أو الهاتف..."
+                className="w-full pr-10 pl-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-amber-500" />
+            </div>
+            <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700">
+              {settlementMatches.length === 0 ? (
+                <p className="p-3 text-sm text-slate-400">لا يوجد عميل مطابق</p>
+              ) : settlementMatches.map(c => (
+                <button key={c.id} type="button" data-testid="settlement-customer-option"
+                  onClick={() => { setSettlementCustomerId(c.id); setSettlementSearch(c.name); }}
+                  className={`w-full text-right p-3 text-sm flex justify-between gap-2 ${settlementCustomerId === c.id ? 'bg-amber-50 dark:bg-amber-900/30 font-bold' : 'hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+                  <span>{c.name}{c.phone ? ` — ${c.phone}` : ''}{c.region ? ` — ${c.region}` : ''}</span>
+                  <span className="whitespace-nowrap">{formatBalance(customerBalance(c.id, data), { debit: 'مدين', credit: 'دائن', zero: 'مسدد' })}</span>
+                </button>
+              ))}
+            </div>
+            {settlementCustomer && (
+              <p className="text-sm font-bold" data-testid="settlement-balance-preview">
+                رصيد «{settlementCustomer.name}» قبل التسوية: {formatCurrency(settlementBalanceBefore)}
+                {settlementAmount > 0 ? ` — وبعدها: ${formatCurrency(Math.round((settlementBalanceBefore - settlementAmount) * 100) / 100)}` : ''}
+              </p>
+            )}
+            <label className="block text-sm">
+              <span className="text-slate-500 mb-1 block">مبلغ التسوية</span>
+              <NumberInput min={0.01} step={0.01} required value={settlementAmount} onChange={setSettlementAmount}
+                placeholder="مبلغ التسوية" className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-amber-500" />
+            </label>
+            <label className="block text-sm">
+              <span className="text-slate-500 mb-1 block">تاريخ التسوية</span>
+              <input type="date" required value={settlementDate} onChange={e => setSettlementDate(e.target.value)}
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
+            </label>
+            <textarea value={settlementNotes} onChange={e => setSettlementNotes(e.target.value)} placeholder="ملاحظات (اختياري)" rows={2}
+              className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
+            <div className="flex gap-3 pt-1">
+              <button type="submit" disabled={settlementSaving} data-testid="settlement-save" className="flex-1 bg-amber-500 text-white py-2.5 rounded-xl font-bold hover:bg-amber-600 disabled:opacity-50">
+                {settlementSaving ? 'جاري الحفظ...' : 'حفظ التسوية'}
+              </button>
+              <button type="button" onClick={() => setShowSettlement(false)} className="flex-1 bg-slate-100 dark:bg-slate-700 py-2.5 rounded-xl font-medium">إلغاء</button>
+            </div>
+            {(data.customerSettlements || []).length > 0 && (
+              <div className="pt-2">
+                <h4 className="text-sm font-bold mb-2">تسويات مسجلة</h4>
+                <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700">
+                  {[...(data.customerSettlements || [])].sort((a, b) => String(b.date).localeCompare(String(a.date))).map(st => (
+                    <div key={st.id} className="p-3 text-sm flex items-center justify-between gap-2">
+                      <span>{st.customerName} — {formatCurrency(st.amount)} — {formatDate(st.date)}</span>
+                      <span className="flex gap-1 shrink-0">
+                        <button type="button" title="تعديل التسوية" onClick={() => openEditSettlement(st)} className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"><Pencil className="w-4 h-4 text-slate-500" /></button>
+                        <button type="button" title="حذف التسوية" onClick={() => deleteCustomerSettlement(st.id)} className="p-2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30"><Trash2 className="w-4 h-4 text-danger" /></button>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </form>
+        </div>
+      )}
+
       {showForm && (
         <div className="fixed inset-0 bg-black/40 z-40 flex items-center justify-center p-4 overflow-y-auto" >
           <form onClick={e => e.stopPropagation()} onSubmit={handleSubmit} className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 my-6">
@@ -145,6 +275,7 @@ export default function Customers() {
               const locked = !!editing && (
                 data.invoices.some(i => i.customerId === editing.id)
                 || data.collections.some(c => c.customerId === editing.id)
+                || (data.customerSettlements || []).some(x => x.customerId === editing.id)
                 || data.returns.some(r => r.customerId === editing.id));
               return (
                 <div className="space-y-1">

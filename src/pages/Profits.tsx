@@ -329,10 +329,10 @@ export default function Profits() {
           <div className="text-center">
             <KeyRound className="w-12 h-12 text-secondary mx-auto mb-3" />
             <h2 className="text-xl font-bold">كلمة مرور جديدة</h2>
-            <p className="text-sm text-slate-500 mt-1">عيّن كلمة جديدة، وهيطلع لك كود استرجاع جديد</p>
+            <p className="text-sm text-slate-500 mt-1">عيّن كلمة جديدة (4 أرقام أو أحرف على الأقل)، وهيطلع لك كود استرجاع جديد</p>
           </div>
           <input type="password" value={recoveryNewPass} onChange={e => setRecoveryNewPass(e.target.value)}
-            placeholder="كلمة المرور الجديدة" required autoFocus
+            placeholder="كلمة المرور الجديدة (4 أرقام أو أحرف على الأقل)" required autoFocus
             className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
           <input type="password" value={recoveryNewConfirm} onChange={e => setRecoveryNewConfirm(e.target.value)}
             placeholder="تأكيد كلمة المرور" required
@@ -351,10 +351,10 @@ export default function Profits() {
           <div className="text-center">
             <KeyRound className="w-12 h-12 text-secondary mx-auto mb-3" />
             <h2 className="text-xl font-bold">تعيين كلمة مرور الأرباح</h2>
-            <p className="text-sm text-slate-500 mt-2">لأول مرة — اختر كلمة مرور لحماية صفحة الأرباح</p>
+            <p className="text-sm text-slate-500 mt-2">لأول مرة — اختر كلمة مرور لحماية صفحة الأرباح (4 أرقام أو أحرف على الأقل)</p>
           </div>
           <input type="password" value={setupPass} onChange={e => setSetupPass(e.target.value)}
-            placeholder="كلمة المرور الجديدة" required
+            placeholder="كلمة المرور الجديدة (4 أرقام أو أحرف على الأقل)" required
             className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
           <input type="password" value={setupConfirm} onChange={e => setSetupConfirm(e.target.value)}
             placeholder="تأكيد كلمة المرور" required
@@ -529,7 +529,7 @@ export default function Profits() {
               placeholder="كلمة المرور الحالية" required
               className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
             <input type="password" value={newPass} onChange={e => setNewPass(e.target.value)}
-              placeholder="كلمة المرور الجديدة" required
+              placeholder="كلمة المرور الجديدة (4 أرقام أو أحرف على الأقل)" required
               className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
             <input type="password" value={newConfirm} onChange={e => setNewConfirm(e.target.value)}
               placeholder="تأكيد كلمة المرور الجديدة" required

@@ -76,12 +76,13 @@ export function isAmbiguousOrphan(record: any, data: any): boolean {
   return ambiguousOrphanMatchCount(record, data) >= 2;
 }
 
-export function ambiguousOrphanRows(data: any): { invoices: any[]; returns: any[]; collections: any[] } {
+export function ambiguousOrphanRows(data: any): { invoices: any[]; returns: any[]; collections: any[]; customerSettlements: any[] } {
   const pick = (arr: any[]) => (arr || []).filter((r: any) => isAmbiguousOrphan(r, data));
   return {
     invoices: pick(data?.invoices || []),
     returns: pick(data?.returns || []),
     collections: pick(data?.collections || []),
+    customerSettlements: pick(data?.customerSettlements || []),
   };
 }
 
@@ -90,7 +91,7 @@ export const normalizeCustomerNameKey = normName;
 export function ambiguousWarningsByName(data: any): Map<string, number> {
   const rows = ambiguousOrphanRows(data);
   const out = new Map<string, number>();
-  for (const r of [...rows.invoices, ...rows.returns, ...rows.collections]) {
+  for (const r of [...rows.invoices, ...rows.returns, ...rows.collections, ...rows.customerSettlements]) {
     const n = normName(r.customerName);
     if (n) out.set(n, (out.get(n) || 0) + 1);
   }
@@ -112,7 +113,7 @@ export interface StatementRow {
   /** الصف ده معرّفه مش موجود في قائمة العملاء — اتطابق بالاسم */
   orphanId?: boolean;
   /** AGP-084: نوع الصف — بيسمح بجمع البنود اللي بتفسّر الرصيد بدل تقديرات */
-  kind?: 'opening' | 'invoice' | 'discount' | 'legacyPaid' | 'collection' | 'return' | 'refund' | 'cancelOutstanding' | 'cancelReview';
+  kind?: 'opening' | 'invoice' | 'discount' | 'legacyPaid' | 'collection' | 'return' | 'refund' | 'settlement' | 'cancelOutstanding' | 'cancelReview';
   /** B5/U-089: دفعة زيادة على الفاتورة — حق دائن لا يختفي من الكشف */
   overpaidGap?: number;
 }
@@ -129,7 +130,7 @@ export function statementSortKey(date: string, createdAt: string | undefined, ki
   const created = String(createdAt || '');
   const rank: Record<string, string> = {
     opening: '0', invoice: '1', discount: '2', legacyPaid: '3',
-    return: '4', refund: '5', collection: '6', cancelOutstanding: '7', cancelReview: '8'
+    return: '4', refund: '5', collection: '6', settlement: '7', cancelOutstanding: '8', cancelReview: '9'
   };
   const debitKind = kind === 'opening' || kind === 'invoice' || kind === 'refund' || kind === 'cancelOutstanding';
   const time = created.slice(0, 10) === day && created.length > 11
@@ -277,6 +278,21 @@ export function buildCustomerStatement(
     }
   }
 
+  // 1.7.51: تسوية العميل — دائن صريح بلا كاش. هنا بس بيتحسب أثرها،
+  // فالكشف والرصيد والمديونون والمساعد والطباعة كلهم من نفس الصف.
+  for (const st of (data.customerSettlements || []).filter((s: any) => belongsToCustomer(s, customer as any, data))) {
+    rows.push({
+      date: st.date,
+      desc: 'تسوية عميل' + (st.notes ? ` — ${st.notes}` : ''),
+      kind: 'settlement',
+      debit: 0,
+      credit: Number(st.amount) || 0,
+      detail: mode === 'detailed' ? 'خصم من مديونية العميل — مش تحصيل نقدي، الخزنة ما اتحركتش' : undefined,
+      sort: statementSortKey(st.date, st.createdAt, 'settlement'),
+      orphanId: orphanCustomerRecord(st, data)
+    });
+  }
+
   // مرتجع اتلغى والعميل ما رجّعش الكاش اللي اتدفع له: الكاش يفضل مديونية عليه
   // (الإلغاء شال أثر البضاعة بس، مش أثر الفلوس).
   for (const ret of (data.returns || []).filter((r: any) => r.cancelledAt && Number(r.cashRefundOutstanding || 0) > 0 && belongsToCustomer(r, customer as any, data))) {
@@ -325,11 +341,11 @@ export function buildCustomerStatement(
  */
 export function customerLedger(customer: { id: string; name?: string; openingBalance?: number } | undefined, data: any): {
   opening: number; invoices: number; discounts: number; legacyPaid: number;
-  collections: number; returns: number; refunds: number; cancelOutstanding: number;
+  collections: number; returns: number; refunds: number; settlements: number; cancelOutstanding: number;
   balance: number; reconciles: boolean; gap: number;
 } {
   if (!customer) {
-    return { opening: 0, invoices: 0, discounts: 0, legacyPaid: 0, collections: 0, returns: 0, refunds: 0, cancelOutstanding: 0, balance: 0, reconciles: true, gap: 0 };
+    return { opening: 0, invoices: 0, discounts: 0, legacyPaid: 0, collections: 0, returns: 0, refunds: 0, settlements: 0, cancelOutstanding: 0, balance: 0, reconciles: true, gap: 0 };
   }
   const st = buildCustomerStatement(customer as any, data, 'summary');
   const sum = (kind: string, side: 'debit' | 'credit') =>
@@ -341,11 +357,12 @@ export function customerLedger(customer: { id: string; name?: string; openingBal
   const collections = sum('collection', 'credit');
   const returns = sum('return', 'credit');
   const refunds = sum('refund', 'debit');
+  const settlements = sum('settlement', 'credit');
   const cancelOutstanding = sum('cancelOutstanding', 'debit');
-  const computed = opening + invoices - discounts - legacyPaid - collections - returns + refunds + cancelOutstanding;
+  const computed = opening + invoices - discounts - legacyPaid - collections - returns + refunds - settlements + cancelOutstanding;
   const gap = Math.round((st.balance - computed) * 100) / 100;
   return {
-    opening, invoices, discounts, legacyPaid, collections, returns, refunds, cancelOutstanding,
+    opening, invoices, discounts, legacyPaid, collections, returns, refunds, settlements, cancelOutstanding,
     balance: st.balance, reconciles: Math.abs(gap) < 0.005, gap
   };
 }

@@ -194,7 +194,8 @@ function getConnection(): Promise<SQLiteDBConnection> {
 export const SECTION_KEYS = [
   'customers', 'representatives', 'products', 'invoices', 'collections',
   'returns', 'stockReceipts', 'representativeReturns', 'payments',
-  'stockMovements', 'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses'
+  'stockMovements', 'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses',
+  'customerSettlements'
 ] as const;
 const META_SECTION = '__meta__';
 

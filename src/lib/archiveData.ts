@@ -55,6 +55,8 @@ export function planArchive(data: any, cutoff: string): ArchivePlan {
   };
   strip('invoices', inv => !archivedInvoiceIds.has(String(inv.id)));
   strip('collections', keepLinked);
+  // 1.7.51: تسوية قديمة تتشال مع الفترة وأثرها يترحّل للافتتاحي بفرق الرصيد
+  strip('customerSettlements', row => !dateOf(row) || dateOf(row) >= cutoff);
   strip('returns', keepLinked);
   strip('expenses', row => !dateOf(row) || dateOf(row) >= cutoff);
   strip('auditLogs', row => !dateOf(row) || dateOf(row) >= cutoff);

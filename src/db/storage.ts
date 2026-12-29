@@ -15,7 +15,7 @@ import { verifyMobileLicenseCode, readTransferLedgerCounts, mergeTransferLedgerC
 import { mergeUsedTransferTokens, mergeTransferredOut, readUsedTransferTokenHashes, readTransferredOut } from '../lib/licenseTransfer';
 // AGP-189 (r59): أنكور بداية التجربة — مصدر تاني أقدم من trialStart في الملف
 import { trialAnchorStartMs, hydrateTrialAnchor, readTrialAnchor, mergeTrialAnchor, monotonicNowMs } from '../lib/trialAnchor';
-import { validateImportData, describeImportProblems, normalizeImportAmounts, sectionLabelAr, type ImportProblem } from './importValidation';
+import { validateImportData, describeImportProblems, normalizeImportAmounts, normalizeImportAliases, sectionLabelAr, type ImportProblem } from './importValidation';
 import { encodeBackupEnvelope, decodeBackupEnvelope, isBackupEnvelope, backupEnvelopeNeedsPassword, BackupEnvelopeError, type BackupKind } from '../lib/backupEnvelope';
 import { invoiceSeqFloorByDay } from '../lib/utils';
 import { verifyPassword, isDefaultPassword } from '../lib/password';
@@ -81,7 +81,7 @@ function mirrorMetaJson(data: any): string {
   const counts: Record<string, number> = {};
   for (const k of ['customers', 'representatives', 'products', 'invoices', 'collections',
     'returns', 'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
-    'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses']) {
+    'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements']) {
     counts[k] = Array.isArray(data?.[k]) ? data[k].length : 0;
   }
   const settings: any = { ...(data?.settings || {}) };
@@ -208,6 +208,8 @@ export interface AppData {
   products: Product[];
   invoices: Invoice[];
   collections: Collection[];
+  /** 1.7.51: تسويات العملاء — خصم من المديونية بلا كاش. غائب في ملفات قديمة = فاضي */
+  customerSettlements: import('../types').CustomerSettlement[];
   returns: Return[];
   stockReceipts: StockReceipt[];
   /** مستندات بضاعة أول المدة — مش فواتير شراء، ومابتتحسبش في أرصدة المندوبين */
@@ -248,6 +250,7 @@ export function getDefaultData(): AppData {
     products: [],
     invoices: [],
     collections: [],
+    customerSettlements: [],
     returns: [],
     stockReceipts: [],
     openingStockDocs: [],
@@ -937,7 +940,7 @@ export function getLastLegacyLinkReport(): LegacyLinkReport | null {
  * الترحيل هنا في المسار المشترك (محلي + SQLite + استيراد)، فبيفضل مرة واحدة.
  */
 export interface DateMigrationReport {
-  invoices: number; returns: number; collections: number;
+  invoices: number; returns: number; collections: number; customerSettlements: number;
   stockReceipts: number; representativeReturns: number; openingStockDocs: number;
   /** الصفوف اللي اتطبَّعت فعلاً — بتراجع من صاحب المحل (مفيش تخمين صامت) */
   normalized: Array<{ label: string; from: string; to: string }>;
@@ -948,7 +951,7 @@ let lastDateMigration: DateMigrationReport | null = null;
 export function getLastDateMigrationReport(): DateMigrationReport | null { return lastDateMigration; }
 
 const DATE_SECTION_LABEL: Record<string, string> = {
-  invoices: 'فاتورة', returns: 'مرتجع', collections: 'تحصيل',
+  invoices: 'فاتورة', returns: 'مرتجع', collections: 'تحصيل', customerSettlements: 'تسوية عميل',
   stockReceipts: 'استلام', representativeReturns: 'مرتجع مندوب', openingStockDocs: 'بضاعة أول المدة'
 };
 
@@ -1037,7 +1040,7 @@ function migrateCancelledReturnNotes(d: AppData): AppData {
 
 function normalizeLegacyDates(d: AppData): AppData {
   const rep: DateMigrationReport = {
-    invoices: 0, returns: 0, collections: 0, stockReceipts: 0, representativeReturns: 0, openingStockDocs: 0,
+    invoices: 0, returns: 0, collections: 0, customerSettlements: 0, stockReceipts: 0, representativeReturns: 0, openingStockDocs: 0,
     normalized: [], invalid: []
   };
   const fix = <T extends { date?: string }>(rows: T[] | undefined, key: keyof DateMigrationReport, section: string): T[] =>
@@ -1062,6 +1065,7 @@ function normalizeLegacyDates(d: AppData): AppData {
     invoices: fix(d.invoices, 'invoices', 'invoices'),
     returns: fix((d as any).returns, 'returns', 'returns'),
     collections: fix(d.collections, 'collections', 'collections'),
+    customerSettlements: fix((d as any).customerSettlements, 'customerSettlements', 'customerSettlements'),
     stockReceipts: fix((d as any).stockReceipts, 'stockReceipts', 'stockReceipts'),
     representativeReturns: fix((d as any).representativeReturns, 'representativeReturns', 'representativeReturns'),
     openingStockDocs: fix((d as any).openingStockDocs, 'openingStockDocs', 'openingStockDocs')
@@ -1117,7 +1121,7 @@ export function isQuarantinePendingAck(): boolean { return quarantinePendingAck;
 
 const DATA_SECTIONS = ['customers', 'representatives', 'products', 'invoices', 'collections',
   'returns', 'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
-  'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses'] as const;
+  'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements'] as const;
 
 function quarantineInvalidRows(d: any): any {
   if (!d || typeof d !== 'object' || Array.isArray(d)) return d;
@@ -1188,7 +1192,7 @@ export function normalizeData(
   d: any,
   options?: { surfaceInvalidDates?: boolean }
 ): AppData {
-  d = quarantineInvalidRows(d);
+  d = quarantineInvalidRows(normalizeImportAliases(d));
   const base = getDefaultData();
   // `deviceState` غلاف ملف التصدير بس (حالة جهاز جانبية) — مش جزء من
   // بيانات المحل المخزَّنة، فما يدخلش القاعدة ولا يفضل يتنسخ في كل حفظة.
@@ -1206,6 +1210,7 @@ export function normalizeData(
     products: section('products'),
     invoices: section('invoices'),
     collections: section('collections'),
+    customerSettlements: section('customerSettlements'),
     returns: section('returns'),
     stockReceipts: section('stockReceipts'),
     payments: section('payments'),
@@ -2985,7 +2990,7 @@ export function remapOrphanIds(data: any): { fixedCustomers: number; fixedReps: 
       if (next && next !== row.representativeId) { row.representativeId = next; fixedReps += 1; }
     }
   };
-  fixC(data.invoices); fixC(data.returns); fixC(data.collections);
+  fixC(data.invoices); fixC(data.returns); fixC(data.collections); fixC(data.customerSettlements);
   fixR(data.stockReceipts); fixR(data.representativeReturns); fixR(data.payments);
   return { fixedCustomers, fixedReps };
 }
@@ -3115,7 +3120,7 @@ export async function writeSafetyBackup(
   // جهاز نظيف فاضي: مفيش حاجة تتحمي، ونسخة أمان فاضية مش لازم تقفل
   // استيراد الإنقاذ عشان مفيش كلمة سر ولا Keystore لسه.
   const recordCount = ['customers', 'products', 'invoices', 'collections', 'returns',
-    'stockReceipts', 'representativeReturns', 'payments', 'expenses']
+    'stockReceipts', 'representativeReturns', 'payments', 'expenses', 'customerSettlements']
     .reduce((a, k) => a + (Array.isArray((data as any)?.[k]) ? (data as any)[k].length : 0), 0);
   if (recordCount === 0 && !(data as any)?.license?.licenseCode
     && !(data as any)?.settings?.profitPassword) {
@@ -3217,7 +3222,9 @@ export const IMPORT_SECTION_LABELS: Record<string, string> = {
   // «بنجاح» ويمسحهم بصمت (مرتجعات المندوبين + سجل التعديلات).
   representativeReturns: 'مرتجعات المندوبين', auditLogs: 'سجل التعديلات',
   // B1/M-029: المصروفات كانت بره العدّ والمعاينة — ملف مصروفات بس يترفض فاضي
-  expenses: 'مصروفات'
+  expenses: 'مصروفات',
+  // 1.7.51: تسويات العملاء في العدّ والمعاينة زي أي قسم فلوس
+  customerSettlements: 'تسويات العملاء'
 };
 
 export interface ImportCounts {
@@ -3228,6 +3235,7 @@ export interface ImportCounts {
   // وقيمة المخزون تقع لصفر بعد استيراد ملف بلا طبقات من غير ما حد ينتبه.
   inventoryLayers: number; openingStockDocs: number;
   representativeReturns: number; auditLogs: number; expenses: number;
+  customerSettlements: number;
 }
 
 function countImport(d: any): ImportCounts {
@@ -3245,7 +3253,8 @@ function countImport(d: any): ImportCounts {
     openingStockDocs: d.openingStockDocs?.length || 0,
     representativeReturns: d.representativeReturns?.length || 0,
     auditLogs: d.auditLogs?.length || 0,
-    expenses: d.expenses?.length || 0
+    expenses: d.expenses?.length || 0,
+    customerSettlements: d.customerSettlements?.length || 0
   };
 }
 
@@ -3328,6 +3337,7 @@ export interface ImportPreview {
 
 /** معاينة على بيانات محلّلة مرة واحدة — بلا إعادة تحليل */
 export function previewImportData(incoming: any): ImportPreview {
+  incoming = normalizeImportAliases(incoming);
   if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
     return { success: false, message: 'ملف غير صالح' };
   }
@@ -3621,6 +3631,7 @@ function sanitizedInvoicesNumbers(incoming: any, normalized: any): string[] {
 }
 
 export async function importFromData(incomingRaw: any, options?: ImportOptions): Promise<ImportResult> {
+  incomingRaw = normalizeImportAliases(incomingRaw);
   try {
     if (loadInFlight) {
       return { success: false, message: 'البرنامج لسه بيحمّل البيانات من قاعدة البيانات — استنى لحظة وجرّب الاستيراد تاني. لم يتم استبدال شيء.' };

@@ -32,11 +32,36 @@ assert.strictEqual(gate.profitGateLocked({ profitPassword: 'pbkdf2$x$y' }), fals
 assert.strictEqual(gate.profitGateLocked({ profitPassword: '' }), true, 'فتح جلسة ما بيفتحش بلا كلمة');
 gate.lockProfit();
 
-/* ── U-14: سياسة كلمة جديدة أطول، والحالية القصيرة لسه بتفتح ──────── */
-assert.ok(rec.describeNewProfitPasswordProblem('1234'), 'جديدة ٤ مرفوضة');
-assert.ok(rec.describeNewProfitPasswordProblem('abcde'), 'جديدة ٥ مرفوضة');
-assert.ok(rec.describeNewProfitPasswordProblem('123456'), 'جديدة متسلسلة مرفوضة');
-assert.strictEqual(rec.describeNewProfitPasswordProblem('سر-المحل-9'), null, 'جديدة ٦+ مقبولة');
+/* ── U-14: حد أدنى 4 بقرار المالك 2026-12-29، والحالية لسه بتفتح ──── */
+assert.strictEqual(rec.MIN_NEW_PROFIT_PASSWORD, 4, 'حد كلمة الأرباح الأدنى 4');
+// 3 مرفوضة بالرسالة اللي بتقول 4، و4 عادية (أرقام أو أحرف) مقبولة
+for (const short of ['123', 'abc', '']) {
+  assert.match(rec.describeNewProfitPasswordProblem(short) || '', /4 أرقام أو أحرف على الأقل/,
+    `جديدة أقل من 4 مرفوضة: «${short}»`);
+}
+assert.strictEqual(rec.describeNewProfitPasswordProblem('4829'), null, 'PIN عادي 4 أرقام مقبول');
+assert.strictEqual(rec.describeNewProfitPasswordProblem('ab9x'), null, 'جديدة 4 أحرف مقبولة');
+assert.strictEqual(rec.describeNewProfitPasswordProblem('abcde'), null, 'جديدة 5 مقبولة');
+assert.strictEqual(rec.describeNewProfitPasswordProblem('سر-المحل-9'), null, 'جديدة أطول مقبولة');
+// الضعيف الواضح بس مرفوض: 1234 الافتراضية القديمة، المكرر، المتسلسل الشهير
+for (const weak of ['1234', '1111', '0000', 'aaaa', '123456', 'password']) {
+  assert.ok(rec.describeNewProfitPasswordProblem(weak), `ضعيفة واضحة مرفوضة: ${weak}`);
+}
+// نفس البوابة في المسارات الثلاثة: تعيين أول مرة + تغيير + استرجاع
+// (عميل/مطوّر بيوصلوا لنفس شاشة الكلمة الجديدة)، ونص الواجهة بيقول 4
+{
+  const profitsSrc = read('src/pages/Profits.tsx');
+  for (const handler of ['handleSetup', 'handleRecoveryNewPassword', 'handleChangePassword']) {
+    const at = profitsSrc.indexOf(`const ${handler}`);
+    assert.ok(at >= 0 && profitsSrc.slice(at, at + 900).includes('describeNewProfitPasswordProblem('),
+      `${handler} على بوابة الحد الأدنى 4`);
+  }
+  assert.strictEqual(
+    profitsSrc.split('كلمة المرور الجديدة (4 أرقام أو أحرف على الأقل)').length - 1, 3,
+    'placeholder الـ4 في التعيين والاسترجاع والتغيير');
+  // قفل التطبيق ما اتضعفش: لسه 6 (أرباح بس اللي بقت 4)
+  assert.match(read('src/lib/appLock.ts'), /PIN_MIN_LENGTH = 6/, 'PIN قفل التطبيق لسه 6');
+}
 {
   const oldHash = await pw.hashPassword('1234');
   assert.strictEqual((await pw.verifyPassword('1234', oldHash)).ok, true, 'حالية قصيرة ما اتكسرتش');

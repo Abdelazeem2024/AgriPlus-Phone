@@ -12,7 +12,8 @@ import { autoBackupMobileIfNeeded, shouldRunMobileBackup } from '../lib/mobileEx
 import type {
   Customer, Representative, Product, Invoice, Collection, Return,
   StockReceipt, Payment, RepresentativeReturn, CompanySettings, InventoryLayer,
-  OpeningStockDoc, OpeningStockLine, OpeningStockAdjustment, OpeningStockTakeRow, OpeningEntryMode, Expense
+  OpeningStockDoc, OpeningStockLine, OpeningStockAdjustment, OpeningStockTakeRow, OpeningEntryMode, Expense,
+  CustomerSettlement
 } from '../types';
 import { generateId, generateInvoiceNumber, invoiceSeqForDay, localDateString, normalizeDateStr, hasTooManyDecimals, setDisplayCurrency, getDisplayCurrency } from '../lib/utils';
 import { appAlert, appConfirm } from '../lib/dialogs';
@@ -65,6 +66,10 @@ interface AppContextType {
   // Collections
   addCollection: (c: Omit<Collection, 'id' | 'createdAt'>, opts?: { asAdvance?: boolean }) => WriteResult;
   deleteCollection: (id: string) => WriteResult;
+  // 1.7.51: تسوية عميل — خصم من المديونية بلا كاش (مش تحصيل/بيع/مرتجع/مصروف)
+  addCustomerSettlement: (s: Omit<CustomerSettlement, 'id' | 'createdAt' | 'updatedAt'>) => WriteResult;
+  updateCustomerSettlement: (id: string, s: Omit<CustomerSettlement, 'id' | 'createdAt' | 'updatedAt'>) => WriteResult;
+  deleteCustomerSettlement: (id: string) => WriteResult;
   // Expenses
   addExpense: (e: Omit<Expense, 'id' | 'createdAt'>) => WriteResult;
   updateExpense: (id: string, e: Omit<Expense, 'id' | 'createdAt'>) => WriteResult;
@@ -748,6 +753,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       patch.invoices = fix(base.invoices);
       patch.returns = fix(base.returns);
       patch.collections = fix(base.collections);
+      patch.customerSettlements = fix(base.customerSettlements);
     } else if (kind === 'representative') {
       const live = new Set<string>((base.representatives || []).map((c: any) => c.id));
       const fix = (rows: any[]) => (rows || []).map((r: any) =>
@@ -817,7 +823,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // صريحة بتاريخها، مش بإعادة كتابة بداية الحساب.
         const docCount = (dataRef.current.invoices || []).filter((i: any) => i.customerId === id).length
           + (dataRef.current.collections || []).filter((c2: any) => c2.customerId === id).length
-          + (dataRef.current.returns || []).filter((r: any) => r.customerId === id).length;
+          + (dataRef.current.returns || []).filter((r: any) => r.customerId === id).length
+          + (dataRef.current.customerSettlements || []).filter((x: any) => x.customerId === id).length;
         if (docCount > 0) {
           appAlert(`الرصيد الافتتاحي للعميل «${before.name}» مقفول: عليه ${docCount} مستند مسجل بالفعل. تغييره دلوقتي بيقلب الكشف والفترات اللي فاتت. لو فيه تصحيح، سجّله تحصيلًا أو دفعة مقدمة بتاريخ النهارده عشان يبان في الكشف.`);
           return false;
@@ -838,7 +845,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       const docCount = (dataRef.current.invoices || []).filter((i: any) => i.customerId === id).length
         + (dataRef.current.collections || []).filter((c2: any) => c2.customerId === id).length
-        + (dataRef.current.returns || []).filter((r: any) => r.customerId === id).length;
+        + (dataRef.current.returns || []).filter((r: any) => r.customerId === id).length
+          + (dataRef.current.customerSettlements || []).filter((x: any) => x.customerId === id).length;
       if (docCount > 0) {
         appAlert(`تاريخ الرصيد الافتتاحي للعميل «${before.name}» مقفول: عليه ${docCount} مستند مسجل بالفعل.`);
         return false;
@@ -897,7 +905,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // بيرفض الملف اللي فيه روابط يتيمة ⇒ العميل مايتحذفش وهو ساحب سجل ملغي.
     const cancelledReturnRows = (dataRef.current.returns || []).filter((r: any) => r.cancelledAt && r.customerId === id);
     const cancelledReturns = cancelledReturnRows.length;
-    return { name: customer?.name || '', balance, invoices, collections, returns, cancelledReturns, cancelledReturnRows };
+    const settlements = (dataRef.current.customerSettlements || []).filter((x: any) => x.customerId === id).length;
+    return { name: customer?.name || '', balance, invoices, collections, returns, cancelledReturns, cancelledReturnRows, settlements };
   };
 
   const deleteCustomer = (id: string): boolean => {
@@ -907,6 +916,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (u.invoices) blockers.push(`ظاهر في ${u.invoices} فاتورة`);
     if (u.collections) blockers.push(`له ${u.collections} تحصيل`);
     if (u.returns) blockers.push(`له ${u.returns} مرتجع`);
+    if ((u as any).settlements) blockers.push(`له ${(u as any).settlements} تسوية عميل`);
     if ((u as any).cancelledReturns) {
       // قرار المشرف: المنع يفضل، بشرط إن الرسالة تسمّي المستند المانع وتدّي خطوة.
       const names = (u as any).cancelledReturnRows
@@ -2763,6 +2773,118 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
 
+
+  // ── 1.7.51: تسوية عميل ──────────────────────────────────────────────
+  // خصم صريح من مديونية العميل بلا كاش: مش تحصيل (الخزنة وإجمالي
+  // التحصيلات ما بيتحركوش)، ومش بيع/مرتجع/مصروف (المخزون وربح
+  // الفواتير القديمة ما بيتلمسوش). الأثر الوحيد صف دائن في كشف
+  // العميل (statement.ts) — ومنه الرصيد في كل الشاشات والتقارير.
+  const validateSettlement = (
+    input: Omit<CustomerSettlement, 'id' | 'createdAt' | 'updatedAt'>,
+    excludeId?: string
+  ): { customer: any; amount: number; date: string; balanceBefore: number; balanceAfter: number } | null => {
+    const customer = (dataRef.current.customers || []).find((x: any) => x.id === input.customerId);
+    if (!customer) {
+      appAlert('التسوية لازم تكون لعميل موجود — اختار العميل من القايمة.');
+      return null;
+    }
+    const amount = Number(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      appAlert('مبلغ التسوية لازم يكون رقماً أكبر من صفر.');
+      return null;
+    }
+    if (hasTooManyDecimals(amount)) {
+      appAlert('مبلغ التسوية بخانتين عشريتين بس (زي ٩٩٫٩٩).');
+      return null;
+    }
+    if (moneyOverLimit(amount)) { appAlert(moneyLimitMessage('مبلغ التسوية', amount)); return null; }
+    const date = requireDate(input.date, 'التسوية');
+    if (!date) return null;
+    // الرصيد قبل التسوية دي بالذات (عند التعديل: من غير الصف القديم)
+    const base = excludeId
+      ? { ...dataRef.current, customerSettlements: (dataRef.current.customerSettlements || []).filter((x: any) => x.id !== excludeId) }
+      : dataRef.current;
+    const balanceBefore = roundMoney(customerBalance(String(customer.id), base));
+    const balanceAfter = roundMoney(balanceBefore - amount);
+    // أكبر من الرصيد: تحذير مسمّى بالرقمين وتأكيد صريح — مفيش رصيد
+    // دائن بيتصنع من دوسة غلط، ومفيش منع مطلق لو المالك قاصد.
+    if (amount > balanceBefore + 0.005) {
+      const ok = appConfirm(
+        `⚠️ تسوية أكبر من رصيد العميل\n\n`
+        + `العميل «${customer.name}» رصيده الحالي ${balanceBefore}، والتسوية ${amount} أكبر منه.\n`
+        + `بعد التسوية هيبقى له رصيد دائن ${Math.abs(balanceAfter)}.\n\n`
+        + 'التسوية خصم من المديونية بس — مش تحصيل نقدي والخزنة ما بتتحركش. أكمّل؟');
+      if (!ok) return null;
+    }
+    return { customer, amount, date, balanceBefore, balanceAfter };
+  };
+
+  const addCustomerSettlement = (input: Omit<CustomerSettlement, 'id' | 'createdAt' | 'updatedAt'>): boolean => {
+    // منع تكرار الضغطة: نفس requestId = تسوية واحدة حتى بعد إعادة التشغيل
+    if (input.requestId && (dataRef.current.customerSettlements || []).some((x: any) => x.requestId === input.requestId)) {
+      appAlert('التسوية دي اتسجلت بالفعل — ما اتسجلتش مرة تانية.');
+      return false;
+    }
+    const v = validateSettlement(input);
+    if (!v) return false;
+    const now = new Date().toISOString();
+    const row: CustomerSettlement = {
+      id: generateId(), customerId: v.customer.id, customerName: v.customer.name,
+      amount: v.amount, date: v.date, notes: String(input.notes || ''),
+      createdAt: now, updatedAt: now,
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      ...(v.amount > v.balanceBefore + 0.005 ? { overBalanceConfirmed: true } : {})
+    };
+    const saved = persist({ ...dataRef.current, customerSettlements: [...(dataRef.current.customerSettlements || []), row] });
+    if (!saved) return false;
+    auditChecked('create', 'customerSettlement', row.id,
+      `تسوية عميل «${v.customer.name}» ${v.amount}: الرصيد ${v.balanceBefore} ← ${v.balanceAfter} (خصم مديونية، مش تحصيل نقدي)`,
+      { amount: v.amount, party: v.customer.name, effectDate: v.date });
+    return true;
+  };
+
+  const updateCustomerSettlement = (id: string, input: Omit<CustomerSettlement, 'id' | 'createdAt' | 'updatedAt'>): boolean => {
+    const target: any = (dataRef.current.customerSettlements || []).find((x: any) => x.id === id);
+    if (!target) { appAlert('التسوية مش موجودة — يمكن اتحذفت. حدّث الصفحة.'); return false; }
+    const v = validateSettlement(input, id);
+    if (!v) return false;
+    const balanceWithOld = roundMoney(customerBalance(String(target.customerId), dataRef.current));
+    const row: CustomerSettlement = {
+      ...target, customerId: v.customer.id, customerName: v.customer.name,
+      amount: v.amount, date: v.date, notes: String(input.notes || ''),
+      updatedAt: new Date().toISOString(),
+      overBalanceConfirmed: v.amount > v.balanceBefore + 0.005 ? true : undefined
+    };
+    const saved = persist({
+      ...dataRef.current,
+      customerSettlements: (dataRef.current.customerSettlements || []).map((x: any) => x.id === id ? row : x)
+    });
+    if (!saved) return false;
+    auditChecked('update', 'customerSettlement', id,
+      `تعديل تسوية عميل «${v.customer.name}»: المبلغ ${Number(target.amount) || 0} ← ${v.amount}، التاريخ ${target.date} ← ${v.date}، الرصيد ${balanceWithOld} ← ${v.balanceAfter}`,
+      { amount: v.amount, party: v.customer.name, effectDate: v.date });
+    return true;
+  };
+
+  const deleteCustomerSettlement = (id: string): boolean => {
+    const target: any = (dataRef.current.customerSettlements || []).find((x: any) => x.id === id);
+    if (!target) return false;
+    const balanceBefore = roundMoney(customerBalance(String(target.customerId), dataRef.current));
+    const balanceAfter = roundMoney(balanceBefore + (Number(target.amount) || 0));
+    if (!appConfirm(
+      `⚠️ حذف تسوية عميل\n\nتسوية ${Number(target.amount) || 0} للعميل «${target.customerName || ''}» بتاريخ ${target.date}.\n`
+      + `رصيده هيرجع من ${balanceBefore} إلى ${balanceAfter}.\nهل أنت متأكد؟`)) return false;
+    const saved = persist({
+      ...dataRef.current,
+      customerSettlements: (dataRef.current.customerSettlements || []).filter((x: any) => x.id !== id)
+    });
+    if (!saved) return false;
+    auditChecked('delete', 'customerSettlement', id,
+      `حذف تسوية عميل «${target.customerName || ''}» ${Number(target.amount) || 0}: الرصيد ${balanceBefore} ← ${balanceAfter}`,
+      { amount: Number(target.amount) || 0, party: target.customerName || '', effectDate: String(target.date || '') });
+    return true;
+  };
+
   // ── المصروفات: تنقص صافي الربح في كل الصفحات من مصدر حساب واحد ──
   const addExpense = (e: Omit<Expense, 'id' | 'createdAt'>): boolean => {
     const v = validateExpense(e);
@@ -3874,7 +3996,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // سؤال صريح يسمّي الاستلام، والرفض يسيب الدفعة حرة وpaidAmount زي ما هو.
   const resolvePaymentReceipt = (pay: any): string | null => {
     if (!pay) return null;
-    if (pay.receiptId) return String(pay.receiptId);
+    if (pay.receiptId || pay.stockReceiptId) return String(pay.receiptId || pay.stockReceiptId);
     const receipts = dataRef.current.stockReceipts || [];
     const note = normalizeNote(pay.notes);
     const exact = receipts.filter((r: any) =>
@@ -3885,7 +4007,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (r.representativeId !== pay.representativeId) return false;
       if (Math.abs((Number(r.paidAmount) || 0) - (Number(pay.amount) || 0)) >= 0.005) return false;
       const hasOwnPayment = (dataRef.current.payments || [])
-        .some((x: any) => x.id !== pay.id && x.receiptId === r.id);
+        .some((x: any) => x.id !== pay.id && (x.receiptId === r.id || x.stockReceiptId === r.id));
       return !hasOwnPayment;
     });
     if (candidates.length !== 1) return null;
@@ -3910,6 +4032,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const paymentDate = requireDate((p as any).date, 'الدفعة');
     if (!paymentDate) return false;
     p = { ...p, date: paymentDate };
+    if (!(p as any).receiptId && (p as any).stockReceiptId) p = { ...p, receiptId: (p as any).stockReceiptId } as any;
+    delete (p as any).stockReceiptId;
     // B5/U-036: مندوب موقوف/غير موجود مرفوض، ونوع المكافأة/الخصم معروف فقط
     {
       const payRep = (dataRef.current.representatives || []).find((x: any) => x.id === (p as any).representativeId);
@@ -4044,8 +4168,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // paidAmount>0، فدفعة مربوطة من ملف متناقض (paidAmount=0) تفضل
     // معلّقة وتمنع استرجاع النسخة. المطابقة بالمعرّف، وللقديم بالنص الكامل.
     const legacyNote = normalizeNote(legacyPaymentNote(receipt.id));
-    const linkedPayments = payments.filter(p => p.receiptId === receipt.id
-      || (!p.receiptId && p.representativeId === receipt.representativeId
+    const linkedPayments = payments.filter((p: any) => p.receiptId === receipt.id || p.stockReceiptId === receipt.id
+      || (!p.receiptId && !p.stockReceiptId && p.representativeId === receipt.representativeId
           && normalizeNote(p.notes) === legacyNote));
     const linkedPaymentsTotal = linkedPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
     payments = payments.filter(p => !linkedPayments.includes(p));
@@ -4675,13 +4799,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // مفيش `paidAmount` في الطلب ⇒ مفيش أي تغيير في الدفعات، ولا صف بيتشال.
         // B5/U-033: الدفعة القديمة المربوطة بملاحظة حرفية (بلا receiptId)
         // كانت لا تتحرك مع تاريخ/مندوب الاستلام ولا تُحسب مربوطة هنا.
-        const isLegacyLinked = (p: any) => !p.receiptId
+        const isLegacyLinked = (p: any) => !p.receiptId && !p.stockReceiptId
           && p.representativeId === (old as any).representativeId
           && normalizeNote(p.notes) === normalizeNote(legacyPaymentNote(old.id));
         if (patchHasPaid && Math.abs(newPaid - oldPaid) > 0.00001) {
-          const linked = list.filter(p => p.receiptId === old.id || isLegacyLinked(p));
+          const linked = list.filter(p => p.receiptId === old.id || p.stockReceiptId === old.id || isLegacyLinked(p));
           if (newPaid <= 0) {
-            list = list.filter(p => !(p.receiptId === old.id || isLegacyLinked(p)));
+            list = list.filter(p => !(p.receiptId === old.id || p.stockReceiptId === old.id || isLegacyLinked(p)));
           } else if (linked.length === 0) {
             list.push({
               id: generateId(), receiptId: old.id, representativeId: s.representativeId,
@@ -4691,7 +4815,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           } else {
             const first = linked[0];
             list = list
-              .filter(p => !(p.receiptId === old.id || isLegacyLinked(p)) || p.id === first.id)
+              .filter(p => !(p.receiptId === old.id || p.stockReceiptId === old.id || isLegacyLinked(p)) || p.id === first.id)
               .map(p => (p.id === first.id ? { ...p, receiptId: old.id, amount: newPaid, date: s.date } : p));
           }
           (newReceipt as any).paidAmount = newPaid;
@@ -4701,7 +4825,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const nextRepId = String((s as any).representativeId ?? (old as any).representativeId ?? '');
         const nextRepName = String((s as any).representativeName ?? (old as any).representativeName ?? '');
         const nextDate = String(s.date || (old as any).date || '');
-        list = list.map((p: any) => ((p.receiptId === old.id || isLegacyLinked(p))
+        list = list.map((p: any) => ((p.receiptId === old.id || p.stockReceiptId === old.id || isLegacyLinked(p))
           ? { ...p, receiptId: old.id, representativeId: nextRepId, representativeName: nextRepName, date: nextDate }
           : p));
         return list;
@@ -5277,7 +5401,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!exists) return false;
     // B-10: تعديل مبلغ دفعة مربوطة باستلام يعدّل paidAmount و overpaidGap بنفس الفرق
     const prevPay: any = (dataRef.current.payments || []).find(x => x.id === id);
-    const explicitLink = (p as any).receiptId || prevPay?.receiptId || null;
+    const explicitLink = (p as any).receiptId || (p as any).stockReceiptId || prevPay?.receiptId || prevPay?.stockReceiptId || null;
     // U-071: مفيش ربط بمطابقة مبلغ صامتة — resolvePaymentReceipt بيسأل صراحة
     const nextRepId = String((p as any).representativeId || prevPay?.representativeId || '');
     const receiptLink = explicitLink
@@ -5292,7 +5416,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     // مزامنة paidAmount: نفس الاستلام بالفرق، أو نقل صريح بين استلامين
     let stockReceipts = dataRef.current.stockReceipts || [];
-    const prevLink = prevPay?.receiptId || null;
+    const prevLink = prevPay?.receiptId || prevPay?.stockReceiptId || null;
     const prevCash = (!prevPay?.kind || prevPay.kind === 'cash') ? (Number(prevPay?.amount) || 0) : 0;
     const nextCash = (!(p as any).kind || (p as any).kind === 'cash') ? updAmount : 0;
     if (receiptLink && prevLink && receiptLink !== prevLink) {
@@ -5798,7 +5922,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // أي مفتاح في `keep` مش موجود في الـstate (نادراً) لسه بيتحط
     for (const [k, v] of Object.entries(keep)) if (!(k in empty)) empty[k] = v;
     // أقسام معروفة لازم تفضل مصفوفات حتى لو الـstate ماكانش فيهاش قيمة
-    for (const key of ['customers','representatives','products','invoices','collections','returns','stockReceipts','openingStockDocs','inventoryLayers','representativeReturns','payments','stockMovements','auditLogs','expenses']) {
+    for (const key of ['customers','representatives','products','invoices','collections','returns','stockReceipts','openingStockDocs','inventoryLayers','representativeReturns','payments','stockMovements','auditLogs','expenses','customerSettlements']) {
       if (!Array.isArray(empty[key])) empty[key] = [];
     }
     // U-007: الحالة الفارغة كانت بتحمل ختم الحالة القديمة (integrityHash/
@@ -6158,6 +6282,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       recordIntegritySignal,
       addInvoice, updateInvoice: guarded('updateInvoice', updateInvoice, { stateScoped: true }), deleteInvoice: guarded('deleteInvoice', deleteInvoice),
       addCollection: guarded('addCollection', addCollection), deleteCollection: guarded('deleteCollection', deleteCollection),
+      addCustomerSettlement: guarded('addCustomerSettlement', addCustomerSettlement), updateCustomerSettlement: guarded('updateCustomerSettlement', updateCustomerSettlement, { stateScoped: true }), deleteCustomerSettlement: guarded('deleteCustomerSettlement', deleteCustomerSettlement),
       addExpense: guarded('addExpense', addExpense), updateExpense: guarded('updateExpense', updateExpense), deleteExpense: guarded('deleteExpense', deleteExpense),
       addReturn, updateReturn: guarded('updateReturn', updateReturn, { stateScoped: true }), deleteReturn: guarded('deleteReturn', deleteReturn), cancelReturn: guarded('cancelReturn', cancelReturn), resolveCancelledReturnCash: guarded('resolveCancelledReturnCash', resolveCancelledReturnCash),
       addStockReceipt: guarded('addStockReceipt', addStockReceipt), deleteStockReceipt: guarded('deleteStockReceipt', deleteStockReceipt), updateStockReceipt: guarded('updateStockReceipt', updateStockReceipt, { stateScoped: true }), addPayment: guarded('addPayment', addPayment), deletePayment: guarded('deletePayment', deletePayment), updatePayment: guarded('updatePayment', updatePayment, { stateScoped: true }),

@@ -40,7 +40,7 @@ export const IMPORT_SECTION_LABELS_AR: Record<string, string> = {
   stockReceipts: 'الاستلامات', payments: 'المدفوعات',
   stockMovements: 'حركات المخزون', inventoryLayers: 'طبقات المخزون',
   openingStockDocs: 'مستندات أول المدة', representativeReturns: 'مرتجعات المندوبين',
-  auditLogs: 'سجل التعديلات', expenses: 'المصروفات',
+  auditLogs: 'سجل التعديلات', expenses: 'المصروفات', customerSettlements: 'تسويات العملاء',
   settings: 'الإعدادات', license: 'الترخيص', deviceState: 'حالة الجهاز'
 };
 export const sectionLabelAr = (key: string): string => IMPORT_SECTION_LABELS_AR[key] || 'قسم بيانات';
@@ -207,6 +207,100 @@ function rowName(row: any, index: number, label: string): string {
  * طلب للمنسق/storage: توحيد التنفيذين في مكان واحد ونداء remap قبل
  * validate هناك، وساعتها النسخة دي تبقى بلا أثر.
  */
+
+/**
+ * 1.7.50 (sim-500): أسماء خارجية/قديمة لنفس البيانات كانت بتضيع أو تتكرر:
+ * - قسم أول المدة `openingInventoryDocs` بدل الداخلي `openingStockDocs`
+ *   كان بيعدّي كقسم مجهول فتختفي مستنداته بصمت عند الاستيراد.
+ * - دفعة مندوب مربوطة بـ`stockReceiptId` بدل `receiptId`: التحقق كان
+ *   بيقبل الاسمين، لكن ترحيل paidAmount القديم كان بيقرا receiptId بس
+ *   فيولّد دفعة legacy مكررة بنفس المبلغ (sim-500: 478604.27 مرتين).
+ * القاعدة الجذرية: التوحيد مرة واحدة عند حدود الاستيراد/التحميل،
+ * والتعارض بين الاسمين رفض مسمّى — لا تخمين ولا عدّ مزدوج.
+ */
+export function importAliasProblems(input: any): ImportProblem[] {
+  const problems: ImportProblem[] = [];
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return problems;
+  for (const key of ['openingInventoryDocs', 'openingInventoryAdjustments']) {
+    if (input[key] !== undefined && !Array.isArray(input[key])) {
+      problems.push({ path: key, message: `قسم مستندات أول المدة في الملف مش قائمة — شكل القسم تالف، مرفوض` });
+    }
+  }
+  const checkLink = (rows: any, section: string, label: string) => {
+    if (!Array.isArray(rows)) return;
+    rows.forEach((row: any, i: number) => {
+      const a = row?.receiptId == null ? '' : String(row.receiptId);
+      const b = row?.stockReceiptId == null ? '' : String(row.stockReceiptId);
+      if (a && b && a !== b) {
+        problems.push({ path: `${section}[${i}].stockReceiptId`,
+          message: `${label} مربوط باستلامين مختلفين في نفس الصف («${a}» و«${b}») — مرفوض لحد ما يتصلّح الربط` });
+      }
+    });
+  };
+  checkLink(input.payments, 'payments', 'دفعة');
+  checkLink(input.representativeReturns, 'representativeReturns', 'مرتجع مندوب');
+  checkLink(input.inventoryLayers, 'inventoryLayers', 'طبقة مخزون');
+  // تسوية أول مدة منفصلة بلا مستند معروف: لا تُخمَّن ولا تُبتلع بصمت
+  const docs = [
+    ...(Array.isArray(input.openingStockDocs) ? input.openingStockDocs : []),
+    ...(Array.isArray(input.openingInventoryDocs) ? input.openingInventoryDocs : [])
+  ];
+  const docIds = new Set(docs.map((d: any) => String(d?.id ?? '')));
+  if (Array.isArray(input.openingInventoryAdjustments)) {
+    input.openingInventoryAdjustments.forEach((adj: any, i: number) => {
+      const ref = adj?.docId ?? adj?.openingDocId ?? adj?.openingStockDocId ?? adj?.openingInventoryDocId;
+      if (!ref || !docIds.has(String(ref))) {
+        problems.push({ path: `openingInventoryAdjustments[${i}]`,
+          message: `تسوية أول مدة مش مربوطة بمستند أول مدة موجود في الملف — مرفوضة بدل ما تضيع أو تتخمّن` });
+      }
+    });
+  }
+  return problems;
+}
+
+export function normalizeImportAliases(input: any): any {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
+  const d: any = { ...input };
+  const canonLink = (rows: any) => Array.isArray(rows) ? rows.map((row: any) => {
+    if (!row || typeof row !== 'object') return row;
+    const ref = row.receiptId ?? row.stockReceiptId;
+    if (ref == null || ref === '') return row;
+    const { stockReceiptId: _alias, ...rest } = row;
+    return { ...rest, receiptId: ref };
+  }) : rows;
+  d.payments = canonLink(d.payments);
+  d.representativeReturns = canonLink(d.representativeReturns);
+  d.inventoryLayers = canonLink(d.inventoryLayers);
+  // قسم أول المدة بالاسم الخارجي: يندمج في الداخلي، والمكرر حرفيًا مرة واحدة
+  const aliasDocs = Array.isArray(d.openingInventoryDocs) ? d.openingInventoryDocs : null;
+  if (aliasDocs) {
+    const base = Array.isArray(d.openingStockDocs) ? d.openingStockDocs : [];
+    const seen = new Set(base.map((x: any) => JSON.stringify(x)));
+    d.openingStockDocs = [...base, ...aliasDocs.filter((x: any) => !seen.has(JSON.stringify(x)))];
+    delete d.openingInventoryDocs;
+  }
+  // تسويات منفصلة مربوطة بمستند: تدخل adjustments بتاعته (نفس الشكل الداخلي)
+  if (Array.isArray(d.openingInventoryAdjustments)) {
+    const adjs = d.openingInventoryAdjustments;
+    if (adjs.length && Array.isArray(d.openingStockDocs)) {
+      d.openingStockDocs = d.openingStockDocs.map((doc: any) => {
+        const mine = adjs.filter((a: any) =>
+          String(a?.docId ?? a?.openingDocId ?? a?.openingStockDocId ?? a?.openingInventoryDocId ?? '') === String(doc?.id ?? ''));
+        if (!mine.length) return doc;
+        const existing = Array.isArray(doc.adjustments) ? doc.adjustments : [];
+        const seen = new Set(existing.map((x: any) => JSON.stringify(x)));
+        const add = mine
+          .map((a: any) => { const { docId, openingDocId, openingStockDocId, openingInventoryDocId, ...rest } = a; return rest; })
+          .filter((x: any) => !seen.has(JSON.stringify(x)));
+        return { ...doc, adjustments: [...existing, ...add] };
+      });
+    }
+    // الفاضية/المربوطة اتستهلكت؛ غير المربوطة يرفضها importAliasProblems قبل الحفظ
+    if (!adjs.length || Array.isArray(d.openingStockDocs)) delete d.openingInventoryAdjustments;
+  }
+  return d;
+}
+
 function remappedForValidation(d: any): any {
   const norm = (v: any) => String(v || '').trim().replace(/\s+/g, ' ');
   const pick = (list: any[], id: any, name: any): any => {
@@ -231,6 +325,7 @@ function remappedForValidation(d: any): any {
     invoices: fix(d.invoices, customers, 'customerId', 'customerName'),
     returns: fix(d.returns, customers, 'customerId', 'customerName'),
     collections: fix(d.collections, customers, 'customerId', 'customerName'),
+    customerSettlements: fix(d.customerSettlements, customers, 'customerId', 'customerName'),
     stockReceipts: fix(d.stockReceipts, reps, 'representativeId', 'representativeName'),
     representativeReturns: fix(d.representativeReturns, reps, 'representativeId', 'representativeName'),
     payments: fix(d.payments, reps, 'representativeId', 'representativeName')
@@ -256,9 +351,11 @@ export function validateImportData(input: any): ImportProblem[] {
   if (input.customers !== undefined && !Array.isArray(input.customers)) {
     return [{ path: 'customers', message: 'قائمة العملاء في الملف مش قائمة' }];
   }
+  problems.push(...importAliasProblems(input));
+  input = normalizeImportAliases(input);
   const anySection = ['customers', 'products', 'invoices', 'representatives', 'collections',
     'returns', 'stockReceipts', 'payments', 'expenses', 'representativeReturns',
-    'openingStockDocs', 'inventoryLayers', 'stockMovements', 'auditLogs']
+    'openingStockDocs', 'inventoryLayers', 'stockMovements', 'auditLogs', 'customerSettlements']
     .some(k => Array.isArray(input[k]));
   if (!anySection) {
     return [{ path: '(الملف)', message: 'الملف لا يحتوي أي قسم بيانات' }];
@@ -270,7 +367,7 @@ export function validateImportData(input: any): ImportProblem[] {
   const SECTION_KEYS = ['customers', 'products', 'invoices', 'representatives',
     'collections', 'returns', 'stockReceipts', 'payments', 'stockMovements',
     'inventoryLayers', 'openingStockDocs', 'representativeReturns',
-    'auditLogs', 'expenses'];
+    'auditLogs', 'expenses', 'customerSettlements'];
   const d: any = { ...remapped };
   for (const key of SECTION_KEYS) {
     if (d[key] !== undefined && !Array.isArray(d[key])) {
@@ -300,6 +397,7 @@ export function validateImportData(input: any): ImportProblem[] {
   {
     const ID_LISTS: Array<[string, string]> = [
       ['customers', 'عميل'], ['products', 'صنف'], ['invoices', 'فاتورة'], ['collections', 'تحصيل'],
+      ['customerSettlements', 'تسوية عميل'],
       ['returns', 'مرتجع'], ['stockReceipts', 'استلام'], ['payments', 'دفعة'], ['representatives', 'مندوب'],
       ['inventoryLayers', 'طبقة مخزون']
     ];
@@ -371,6 +469,15 @@ export function validateImportData(input: any): ImportProblem[] {
       }
       if (c?.customerId && !customerIds.has(String(c.customerId))) {
         problems.push({ path: `collections[${i}]`, message: `${rowName(c, i, 'تحصيل')}: العميل «${c.customerId}» مش موجود` });
+      }
+    });
+    ((d.customerSettlements || []) as any[]).forEach((s, i) => {
+      const amt = Number(s?.amount);
+      if (!Number.isFinite(amt) || amt <= 0) {
+        problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: مبلغ التسوية لازم يكون أكبر من صفر (${s?.amount})` });
+      }
+      if (!s?.customerId || !customerIds.has(String(s.customerId))) {
+        problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: العميل «${s?.customerId ?? ''}» مش موجود` });
       }
     });
     ((d.returns || []) as any[]).forEach((r, i) => {
@@ -500,6 +607,12 @@ export function validateImportData(input: any): ImportProblem[] {
     needDate(problems, c, path, rowName(c, i, 'تحصيل'));
     needRequiredMoney(problems, c, path, 'amount', `${rowName(c, i, 'تحصيل')}: المبلغ`);
     needNonNegative(problems, c, path, 'amount', `${rowName(c, i, 'تحصيل')}: المبلغ`);
+  });
+
+  (d.customerSettlements || []).forEach((s: any, i: number) => {
+    const path = `customerSettlements[${i}]`;
+    needDate(problems, s, path, rowName(s, i, 'تسوية عميل'));
+    needRequiredMoney(problems, s, path, 'amount', `${rowName(s, i, 'تسوية عميل')}: المبلغ`);
   });
 
   (d.payments || []).forEach((p: any, i: number) => {
@@ -643,7 +756,7 @@ export function validateImportData(input: any): ImportProblem[] {
   // والقاعدة الاتنين، وبيتخزن كصف فاضي وسط البيانات — نفس الكذبة بحجم أصغر.
   for (const section of ['customers', 'products', 'invoices', 'returns', 'collections',
     'payments', 'stockReceipts', 'representativeReturns', 'stockMovements', 'inventoryLayers', 'auditLogs',
-    'openingStockDocs', 'expenses']) {
+    'openingStockDocs', 'expenses', 'customerSettlements']) {
     (d[section] || []).forEach((row: any, i: number) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) {
         problems.push({ path: `${section}[${i}]`, message: `${sectionLabelAr(section)}: سطر رقم ${i + 1} فاضي (مش كائن بيانات)` });
@@ -822,6 +935,7 @@ const MONEY_FIELDS: Record<string, string[]> = {
   invoices: ['subtotal', 'discount', 'total', 'paid', 'overpaidGap'],
   returns: ['total', 'totalCost', 'refundAmount', 'cashRefundOutstanding', 'cashRefundReturnedAmount'],
   collections: ['amount'],
+  customerSettlements: ['amount'],
   payments: ['amount'],
   expenses: ['amount'],
   stockReceipts: ['totalValue', 'paidAmount', 'costUnknownQty', 'overpaidGap'],
@@ -847,6 +961,7 @@ const ITEM_MONEY: Record<string, string[]> = {
  */
 export function normalizeImportAmounts(d: any): any {
   if (!d || typeof d !== 'object') return d;
+  d = normalizeImportAliases(d);
   for (const [section, fields] of Object.entries(MONEY_FIELDS)) {
     const rows = d[section];
     if (!Array.isArray(rows)) continue;
