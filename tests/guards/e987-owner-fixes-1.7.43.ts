@@ -90,10 +90,12 @@ assert.notStrictEqual(replay.code, 'not-newer', 'أقدم من الأرضية ي
 const newer = await au.verifyUpdateManifest(await signedManifest('1.7.48', 1070480), pubHex, ctx);
 assert.strictEqual(newer.ok, true, 'بيان أحدث سليم بيعدّي');
 
-// الإصدار الحالي 1.7.53 في كل أماكنه (اتحدّث مع إصدار 1.7.53)
+// الإصدار الحالي مشتق من package.json ومتطابق في كل أماكنه — لا رقم
+// مثبّت هنا، حتى لا يسقط الحارس مع كل رفع إصدار (جذر فشل CI 1.7.54).
+const currentVersion = JSON.parse(read('package.json')).version;
+assert.match(currentVersion, /^\d+\.\d+\.\d+$/, 'رقم إصدار صالح');
 for (const f of ['package.json', 'README.md', 'build/android/version.gradle']) {
-  assert.ok(read(f).includes('1.7.53'), `${f}: الإصدار 1.7.53`);
-  assert.ok(!read(f).includes('1.7.48'), `${f}: مفيش 1.7.48 متبقي`);
+  assert.ok(read(f).includes(currentVersion), `${f}: الإصدار الحالي ${currentVersion}`);
 }
 
 console.log('PASS e987-owner-fixes-1.7.43');

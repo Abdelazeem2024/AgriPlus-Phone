@@ -16,10 +16,14 @@ let checks = 0;
 const ok = (v: unknown, msg: string) => { checks++; assert.ok(v, msg); };
 const eq = (a: unknown, b: unknown, msg: string) => { checks++; assert.strictEqual(a, b, msg); };
 
-// الإصدار
-eq(JSON.parse(read('package.json')).version, '1.7.53', 'package 1.7.53');
-ok(read('README.md').includes('1.7.53'), 'README 1.7.53');
-ok(read('build/android/version.gradle').includes('versionName "1.7.53"'), 'gradle fallback 1.7.53');
+// الإصدار: مشتق من package.json ومتطابق في كل الأسطح، بلا رقم مثبّت
+// يسقط مع كل رفع إصدار (جذر فشل CI 1.7.54).
+const pkgVersion = JSON.parse(read('package.json')).version as string;
+ok(/^\d+\.\d+\.\d+$/.test(pkgVersion), 'package version صالح');
+ok(read('README.md').includes(pkgVersion), 'README نفس الإصدار');
+ok(read('build/android/version.gradle').includes(`versionName "${pkgVersion}"`), 'gradle fallback نفس الإصدار');
+const [vMaj, vMin, vPat] = pkgVersion.split('.').map(Number);
+const pkgVersionCode = vMaj * 1000000 + vMin * 10000 + vPat * 10;
 
 // التباين والهالة
 const css = read('src/index.css');
@@ -89,7 +93,7 @@ setupDom({
         { id: 'p3', name: 'صنف كافٍ', currentStock: 9, minStock: 5, unit: 'عبوة' }
       ]
     })),
-    'agri-update-last-manifest': JSON.stringify({ versionCode: 1070540, version: '1.7.54' })
+    'agri-update-last-manifest': JSON.stringify({ versionCode: pkgVersionCode + 10, version: `${vMaj}.${vMin}.${vPat + 1}` })
   },
   electron: { dbLoad: async () => ({ success: false }), dbSave: async () => ({ success: true }), getMachineId: async () => 'M1' }
 });

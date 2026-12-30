@@ -304,7 +304,10 @@ const retItem = (qty: number, price: number, extra: any = {}) => ({ productId: '
   const repPage = readFileSync(new URL('../../src/pages/RepresentativeReturns.tsx', import.meta.url), 'utf8');
   ok(repPage.includes('manualUnitValue') && repPage.includes('اكتب قيمة الوحدة يدويًا'), 'خانة قيمة يدوية لمرتجع المندوب');
   const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  ok(pkg.version === '1.7.53' && pkg.build?.android?.versionCode === 1070530 && pkg.build?.android?.versionName === '1.7.53', 'إصدار 1.7.53 وversionCode 1070530');
+  const [maj, min, pat] = String(pkg.version).split('.').map(Number);
+  ok(/^\d+\.\d+\.\d+$/.test(pkg.version) && pkg.build?.android?.versionName === pkg.version
+    && pkg.build?.android?.versionCode === maj * 1000000 + min * 10000 + pat * 10,
+    'الإصدار وversionName وversionCode متطابقون بالصيغة');
 }
 
 console.log(`PASS E1004: مرتجع غير مرتبط بقاعدة المالك 1.7.46 — ${checks} فحصاً`);
