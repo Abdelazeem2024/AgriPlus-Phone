@@ -31,6 +31,8 @@ export interface InvoicePaymentEntry {
   hasLegacyPaidRow: boolean;
   allDocumentedMirror: boolean;
   returnedActive: number;
+  /** تسويات عميل مربوطة بالفاتورة (قرار المالك: الربط اختياري) */
+  settledActive: number;
 }
 export interface InvoicePaymentIndex {
   byInvoice: Map<string, InvoicePaymentEntry>;
@@ -47,13 +49,14 @@ const isDocumentedMirrorRow = (c: any): boolean =>
 
 export function buildInvoicePaymentIndex(
   collections: Collection[] | undefined,
-  returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[]
+  returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[],
+  settlements?: { invoiceId?: string; amount?: number }[]
 ): InvoicePaymentIndex {
   const byInvoice = new Map<string, InvoicePaymentEntry>();
   const entry = (id: string): InvoicePaymentEntry => {
     let e = byInvoice.get(id);
     if (!e) {
-      e = { linkedSum: 0, linkedCount: 0, hasLegacyPaidRow: false, allDocumentedMirror: true, returnedActive: 0 };
+      e = { linkedSum: 0, linkedCount: 0, hasLegacyPaidRow: false, allDocumentedMirror: true, returnedActive: 0, settledActive: 0 };
       byInvoice.set(id, e);
     }
     return e;
@@ -69,6 +72,10 @@ export function buildInvoicePaymentIndex(
   for (const r of returns || []) {
     if (!r || r.cancelledAt || !r.invoiceId) continue;
     entry(String(r.invoiceId)).returnedActive += Number(r.total) || 0;
+  }
+  for (const s of settlements || []) {
+    if (!s || !s.invoiceId) continue;
+    entry(String(s.invoiceId)).settledActive += Number(s.amount) || 0;
   }
   const legacyPaid = (invoice: Invoice | null | undefined): number => {
     if (!invoice) return 0;
@@ -90,10 +97,12 @@ export function buildInvoicePaymentIndex(
   return {
     byInvoice, legacyPaid, paidTotal, returned,
     remaining: (invoice) => invoice
-      ? Math.max(0, (Number(invoice.total) || 0) - paidTotal(invoice) - returned(invoice)) : 0,
+      ? Math.max(0, (Number(invoice.total) || 0) - paidTotal(invoice) - returned(invoice)
+        - (byInvoice.get(String(invoice.id))?.settledActive || 0)) : 0,
     overpaid: (invoice) => {
       if (!invoice) return 0;
-      const over = paidTotal(invoice) + returned(invoice) - (Number(invoice.total) || 0);
+      const over = paidTotal(invoice) + returned(invoice)
+        + (byInvoice.get(String(invoice.id))?.settledActive || 0) - (Number(invoice.total) || 0);
       return Math.round((over > 0 ? over : 0) * 100) / 100;
     }
   };
@@ -154,7 +163,7 @@ export function migrateLegacyPaidField<T extends { invoices?: any[]; collections
       migrated += 1;
       const e = payIndex.byInvoice.get(String(inv.id));
       if (e) { e.linkedSum += gap; e.linkedCount += 1; e.hasLegacyPaidRow = true; e.allDocumentedMirror = false; }
-      else payIndex.byInvoice.set(String(inv.id), { linkedSum: gap, linkedCount: 1, hasLegacyPaidRow: true, allDocumentedMirror: false, returnedActive: 0 });
+      else payIndex.byInvoice.set(String(inv.id), { linkedSum: gap, linkedCount: 1, hasLegacyPaidRow: true, allDocumentedMirror: false, returnedActive: 0, settledActive: 0 });
     }
     cleared += 1;
     const paid = linkedSum + Math.max(0, gap);
@@ -181,17 +190,19 @@ export function migrateLegacyPaidField<T extends { invoices?: any[]; collections
 export function invoiceOverpaid(
   invoice: Invoice | null | undefined,
   collections: Collection[] | undefined,
-  returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[]
+  returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[],
+  settlements?: { invoiceId?: string; amount?: number }[]
 ): number {
-  return buildInvoicePaymentIndex(collections, returns).overpaid(invoice);
+  return buildInvoicePaymentIndex(collections, returns, settlements).overpaid(invoice);
 }
 
 export function invoiceRemaining(
   invoice: Invoice | null | undefined,
   collections: Collection[] | undefined,
-  returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[]
+  returns?: { invoiceId?: string; total?: number; cancelledAt?: string }[],
+  settlements?: { invoiceId?: string; amount?: number }[]
 ): number {
-  return buildInvoicePaymentIndex(collections, returns).remaining(invoice);
+  return buildInvoicePaymentIndex(collections, returns, settlements).remaining(invoice);
 }
 
 /** توافق Band B: نفس فهرس U-12 الواحد، بلا تعريف مكرر. */

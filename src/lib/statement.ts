@@ -152,7 +152,7 @@ export function buildCustomerStatement(
   const opening = customer.openingBalance || 0;
   const rows: StatementRow[] = [];
   // U-27: فهارس مرة واحدة — مدفوع/زيادة لكل فاتورة واسم فاتورة التحصيل
-  const payIndex = buildInvoicePaymentIndex(data.collections, data.returns);
+  const payIndex = buildInvoicePaymentIndex(data.collections, data.returns, data.customerSettlements);
   const invoiceById = new Map<string, any>((data.invoices || []).map((i: any) => [String(i.id), i]));
   const myInvoices = (data.invoices || []).filter((i: any) => belongsToCustomer(i, customer as any, data));
 
@@ -283,7 +283,7 @@ export function buildCustomerStatement(
   for (const st of (data.customerSettlements || []).filter((s: any) => belongsToCustomer(s, customer as any, data))) {
     rows.push({
       date: st.date,
-      desc: 'تسوية عميل' + (st.notes ? ` — ${st.notes}` : ''),
+      desc: 'تسوية عميل' + (st.invoiceId ? ` — فاتورة ${st.invoiceNumber || invoiceById.get(String(st.invoiceId))?.number || ''}` : '') + (st.notes ? ` — ${st.notes}` : ''),
       kind: 'settlement',
       debit: 0,
       credit: Number(st.amount) || 0,
@@ -368,6 +368,28 @@ export function customerLedger(customer: { id: string; name?: string; openingBal
 }
 
 /** رصيد العميل: نفس معادلة الكشف بالظبط — مصدر واحد */
+/** أرصدة كل العملاء بمرور واحد O(المستندات) — قائمة العملاء لا تبني كشفًا لكل صف (PDF-7) */
+export function customerBalances(data: any): Map<string, number> {
+  const out = new Map<string, number>();
+  const idx = customerIndex(data);
+  for (const c of data?.customers || []) if (c) out.set(String(c.id), Number(c.openingBalance) || 0);
+  const owner = (rec: any): string | null => {
+    if (rec?.customerId && idx.ids.has(String(rec.customerId))) return String(rec.customerId);
+    const n = normName(rec?.customerName);
+    return n && (idx.nameCounts.get(n) || 0) === 1 ? (idx.nameFirstId.get(n) || null) : null;
+  };
+  const add = (rec: any, delta: number) => { const id = owner(rec); if (id) out.set(id, (out.get(id) || 0) + delta); };
+  const payIndex = buildInvoicePaymentIndex(data?.collections, data?.returns);
+  for (const inv of data?.invoices || []) { add(inv, Number(inv.total) || 0); add(inv, -payIndex.legacyPaid(inv)); }
+  for (const col of data?.collections || []) add(col, -(Number(col.amount) || 0));
+  for (const ret of activeReturns<any>(data?.returns)) { add(ret, -(Number(ret.total) || 0)); add(ret, Number(ret.refundAmount) || 0); }
+  for (const st of data?.customerSettlements || []) add(st, -(Number(st.amount) || 0));
+  for (const ret of data?.returns || []) {
+    if (ret.cancelledAt && Number(ret.cashRefundOutstanding || 0) > 0) add(ret, Number(ret.cashRefundOutstanding));
+  }
+  return out;
+}
+
 export function customerBalance(customerId: string, data: any): number {
   const customer = (data.customers || []).find((c: any) => c.id === customerId);
   return buildCustomerStatement(customer, data, 'summary').balance;

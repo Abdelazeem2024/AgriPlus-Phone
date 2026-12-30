@@ -376,7 +376,7 @@ export default function Settings() {
       : '';
     const ok = appConfirm(describeImportPreview(
       preview.incoming!, preview.current!, preview.present,
-      preview.lockChanges, preview.ceilingMessage) + unsignedNote);
+      preview.lockChanges, preview.ceilingMessage, preview.warnings) + unsignedNote);
     if (!ok) return;
     const result = await importFromData(preview.data, {
       acknowledgeMissing: true, acknowledgeLocks: true

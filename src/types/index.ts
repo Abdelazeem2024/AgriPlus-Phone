@@ -24,6 +24,10 @@ export interface Representative {
   company: string; // اسم الشركة
   region: string;
   notes: string;
+  /** BigSim: رصيد افتتاحي من ملف مشترك (موجب = مستحق للمندوب على المحل،
+   * سالب = مستحق للمحل عليه) — كان بيستورد ويتسقط من الرصيد بصمت */
+  openingBalance?: number;
+  openingBalanceDate?: string;
   createdAt: string;
   updatedAt: string;
   /** E106: الحساب متوقّف — مايظهرش في مستندات جديدة، وتاريخه يفضل */
@@ -156,6 +160,10 @@ export interface CustomerSettlement {
   requestId?: string;
   /** التسوية زادت عن الرصيد وقت تسجيلها واتأكدت صراحة بالرقمين */
   overBalanceConfirmed?: boolean;
+  /** قرار المالك 2026-12-30: ربط التسوية بفاتورة اختياري — بلا ربط تخصم
+   *  رصيد العميل فقط، وبربط تخصم متبقي الفاتورة كمان (مش تحصيل نقدي). */
+  invoiceId?: string;
+  invoiceNumber?: string;
 }
 
 export interface Return {

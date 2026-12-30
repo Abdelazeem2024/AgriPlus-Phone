@@ -134,7 +134,12 @@ export function trialAnchorStartMs(): number | null {
 export async function readTrialAnchor(): Promise<TrialAnchor | null> {
   const candidates: TrialAnchor[] = [];
   const cached = parseAnchor(trialAnchorIo.getItem(TRIAL_ANCHOR_CACHE_KEY));
-  if (cached) candidates.push(cached);
+  let cachedSealedOk = false;
+  if (cached?.sig) {
+    cachedSealedOk = await verifyDeviceSeal('trial-anchor-cache',
+      { firstSeenAt: cached.firstSeenAt, lastSeenAt: cached.lastSeenAt }, cached.sig).catch(() => false);
+    if (cachedSealedOk) candidates.push(cached);
+  }
   const sealedSources: { raw: string | null; domain: string }[] = [];
   try { sealedSources.push({ raw: await trialAnchorIo.readFile(), domain: 'trial-anchor' }); } catch { /* مفيش ملف */ }
   try { sealedSources.push({ raw: await trialAnchorIo.readMirrorFile(), domain: 'trial-anchor-mirror' }); } catch { /* مفيش مرآة */ }
@@ -152,6 +157,9 @@ export async function readTrialAnchor(): Promise<TrialAnchor | null> {
     }
     candidates.push(parsed);
   }
+  // كاش قديم بلا ختم: يُقبل بس لو مفيش أي مرآة مختومة (ترحيل)، وتعديله
+  // يدويًا مع وجود مرايا ما يمدّدش التجربة (PH-19).
+  if (!candidates.length && cached && !cached.sig) candidates.push(cached);
   if (!candidates.length) return null;
   return {
     firstSeenAt: Math.min(...candidates.map(c => c.firstSeenAt)),
@@ -161,7 +169,8 @@ export async function readTrialAnchor(): Promise<TrialAnchor | null> {
 
 async function writeTrialAnchor(anchor: TrialAnchor): Promise<void> {
   const plain = { firstSeenAt: anchor.firstSeenAt, lastSeenAt: anchor.lastSeenAt };
-  trialAnchorIo.setItem(TRIAL_ANCHOR_CACHE_KEY, JSON.stringify(plain));
+  const cacheSig = await sealDeviceState('trial-anchor-cache', plain).catch(() => null);
+  trialAnchorIo.setItem(TRIAL_ANCHOR_CACHE_KEY, JSON.stringify(cacheSig ? { ...plain, sig: cacheSig } : plain));
   // U-017: كل مرآة مختومة بمفتاح الجهاز وبمجالها — تعديل أي ملف بمدير
   // ملفات بيكسر ختمه وبيتسقط، وباقي المرايا بتحمل الأشد. حذف الكل حد
   // نموذج بلا خادم وبيتقال صراحة.
@@ -196,6 +205,9 @@ export function monotonicNowMs(now: number = Date.now()): number {
       if (Number.isFinite(last) && last > 0) floor = Math.max(floor, last);
     }
   } catch { /* علامة تالفة */ }
+  // لا سقف عند القراءة: سقف «دلوقتي+يوم» كان يهزم الأرضية الموثوقة
+  // والمرساة لما الساعة تترجّع (E974/E980). سقف المستقبل عند الكتابة
+  // بس (ensure/merge)، فأقصى ما يكتبه تاريخ غلط يوم واحد فوق وقته.
   return floor;
 }
 
@@ -203,12 +215,21 @@ export function monotonicNowMs(now: number = Date.now()): number {
  * يحدّث الأنكور ويضمن إنه محفوظ. بيرجّع الأنكور الفعلي.
  * `firstSeenAt` بينزل بس، و`lastSeenAt` بيطلع بس.
  */
+const FUTURE_CAP_MS = 24 * 60 * 60 * 1000;
 export async function ensureTrialAnchor(recordedStartMs: number, now: number = Date.now()): Promise<TrialAnchor> {
   const existing = await readTrialAnchor();
   const recorded = Number.isFinite(recordedStartMs) && recordedStartMs > 0 ? recordedStartMs : now;
   const next: TrialAnchor = {
-    firstSeenAt: existing ? Math.min(existing.firstSeenAt, recorded) : recorded,
-    lastSeenAt: existing ? Math.max(existing.lastSeenAt, now) : now
+    firstSeenAt: Math.min(existing ? Math.min(existing.firstSeenAt, recorded) : recorded, now + FUTURE_CAP_MS),
+    // تاريخ مستقبلي غلط ما يقصّرش التجربة للأبد (PH-14): مرساة أبعد من
+    // يوم فوق دلوقتي وبلا أرضية موثوقة تسندها تُسحب ليوم واحد — لكن
+    // الأرضية الموثوقة والمرساة المشروعة عمرها ما تنزل (E974/E980).
+    lastSeenAt: (() => {
+      const prev = existing ? existing.lastSeenAt : 0;
+      const trusted = Number(trialAnchorIo.getItem(TRUSTED_TIME_FLOOR_KEY)) || 0;
+      const kept = prev > now + FUTURE_CAP_MS && trusted < prev ? now + FUTURE_CAP_MS : prev;
+      return Math.max(kept, now);
+    })()
   };
   await writeTrialAnchor(next);
   return next;
@@ -222,9 +243,10 @@ export async function mergeTrialAnchor(incoming: unknown): Promise<TrialAnchor |
   const inc = parseAnchor(typeof incoming === 'string' ? incoming : JSON.stringify(incoming ?? null));
   if (!inc) return readTrialAnchor();
   const existing = await readTrialAnchor();
+  const cap = Date.now() + FUTURE_CAP_MS;
   const next: TrialAnchor = existing
-    ? { firstSeenAt: Math.min(existing.firstSeenAt, inc.firstSeenAt), lastSeenAt: Math.max(existing.lastSeenAt, inc.lastSeenAt) }
-    : inc;
+    ? { firstSeenAt: Math.min(existing.firstSeenAt, inc.firstSeenAt, cap), lastSeenAt: Math.min(Math.max(existing.lastSeenAt, inc.lastSeenAt), cap) }
+    : { firstSeenAt: Math.min(inc.firstSeenAt, cap), lastSeenAt: Math.min(inc.lastSeenAt, cap) };
   await writeTrialAnchor(next);
   return next;
 }

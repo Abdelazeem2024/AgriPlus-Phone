@@ -41,13 +41,8 @@ function isLegacyInvoiceNote(note: string, number: string, templates: string[]):
   return templates.some(t => note === normalizeNote(t + number));
 }
 
-/** هل رقم الفاتورة موجود كنص مستقل داخل الملاحظة؟ */
-function noteHasNumber(note: string, number: string): boolean {
-  const n = normalizeNote(number);
-  if (!n) return false;
-  const escaped = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`, 'u').test(note);
-}
+/** حد الكلمة: حرف أو رقم (نفس شرط ظهور المعرّف كنص مستقل) */
+const WORD_CHAR = /[\p{L}\p{N}]/u;
 
 /** نص السداد القديم المرتبط باستلام مندوب */
 export function legacyPaymentNote(receiptId: string): string {
@@ -57,14 +52,39 @@ export function legacyPaymentNote(receiptId: string): string {
 function linkByNumber<T extends { invoiceId?: string; notes?: string }>(
   rows: T[], invoices: Array<{ id: string; number: string }>, templates: string[]
 ): { linked: number; ambiguous: number } {
-  let linked = 0, ambiguous = 0;
+  // BigSim 20k (2026-12-30): المسح القديم كان لكل صف بلا معرّف يفلتر كل
+  // الفواتير ويطبّع قالب+رقم لكل واحدة (1664×20009 ⇒ تطبيع البيانات
+  // 112 ثانية على الهاتف). الفهرس برقم الفاتورة المطبّع مرة واحدة:
+  // note === normalize(template+number) ⟺ note تبدأ بالقالب المطبّع
+  // وباقيها هو الرقم المطبّع بالحرف — نفس الربط والغموض بلا تخمين.
+  const prefixes = templates.map(t => normalizeNote(t) + ' ');
+  // المرشحون أولًا (2026-12-30): الصف لا يمكن أن يرتبط إلا لو ملاحظته
+  // تبدأ بقالب قديم. لو لا مرشح (الحالة الشائعة: الكل مرتبط أو ملاحظات
+  // حرة) لا نبني فهرس 20 ألف فاتورة أصلًا في كل فتح — نفس النتيجة صفرًا.
+  const candidates: Array<{ row: T; note: string }> = [];
   for (const row of rows) {
     if (row.invoiceId) continue;
     const note = normalizeNote(row.notes);
-    if (!note) continue;
-    const hits = invoices.filter(inv => isLegacyInvoiceNote(note, inv.number, templates));
-    if (hits.length === 1) { row.invoiceId = hits[0].id; linked++; }
-    else if (hits.length > 1) ambiguous++;
+    if (!note || !prefixes.some(p => note.startsWith(p))) continue;
+    candidates.push({ row, note });
+  }
+  if (!candidates.length) return { linked: 0, ambiguous: 0 };
+  const byNumber = new Map<string, Array<{ id: string; number: string }>>();
+  for (const inv of invoices) {
+    const n = normalizeNote(inv?.number);
+    if (!n) continue;
+    const list = byNumber.get(n);
+    if (list) list.push(inv); else byNumber.set(n, [inv]);
+  }
+  let linked = 0, ambiguous = 0;
+  for (const { row, note } of candidates) {
+    const hits = new Set<{ id: string; number: string }>();
+    for (const prefix of prefixes) {
+      if (!note.startsWith(prefix)) continue;
+      for (const inv of byNumber.get(note.slice(prefix.length)) || []) hits.add(inv);
+    }
+    if (hits.size === 1) { row.invoiceId = [...hits][0].id; linked++; }
+    else if (hits.size > 1) ambiguous++;
   }
   return { linked, ambiguous };
 }
@@ -80,15 +100,78 @@ export function linkLegacyRows(data: any): LegacyLinkReport {
   const ret = linkByNumber(Array.isArray(data?.returns) ? data.returns : [], invoices, RETURN_TEMPLATES);
 
   let paymentsLinked = 0, paymentsAmbiguous = 0;
+  // آخر لفّة تربيعية (2026-12-30): كانت كل دفعة بلا معرّف تفلتر كل
+  // الاستلامات (دفعات×استلامات في كل فتح). الآن: خريطة بنص السداد
+  // القديم المطبّع للمطابقة الحرفية، وبحث نصي واحد (Aho-Corasick)
+  // بمعرّفات الاستلام داخل الملاحظة مع نفس شرط الحدود حرفيًا —
+  // نفس الربط والغموض، والزمن خطي في حجم البيانات لا حاصل ضربها.
+  const payCandidates: Array<{ p: any; note: string }> = [];
   for (const p of (Array.isArray(data?.payments) ? data.payments : [])) {
     if (p.receiptId) continue;
     const note = normalizeNote(p.notes);
-    if (!note) continue;
-    const hits = receipts.filter((r: any) =>
-      normalizeNote(legacyPaymentNote(r.id)) === note ||
-      (r.id && noteHasNumber(note, String(r.id))));
-    if (hits.length === 1) { p.receiptId = hits[0].id; paymentsLinked++; }
-    else if (hits.length > 1) paymentsAmbiguous++;
+    if (note) payCandidates.push({ p, note });
+  }
+  if (payCandidates.length && receipts.length) {
+    const byLegacyNote = new Map<string, number[]>();
+    const patterns: Array<{ idNorm: string; idx: number }> = [];
+    receipts.forEach((r: any, idx: number) => {
+      const legacyNote = normalizeNote(legacyPaymentNote(r?.id));
+      const list = byLegacyNote.get(legacyNote);
+      if (list) list.push(idx); else byLegacyNote.set(legacyNote, [idx]);
+      const idNorm = r?.id ? normalizeNote(String(r.id)) : '';
+      if (idNorm) patterns.push({ idNorm, idx });
+    });
+    // Aho-Corasick على معرّفات الاستلام المطبّعة
+    interface ACNode { next: Map<string, number>; fail: number; out: number[] }
+    const nodes: ACNode[] = [{ next: new Map(), fail: 0, out: [] }];
+    for (const { idNorm, idx } of patterns) {
+      let v = 0;
+      for (let i = 0; i < idNorm.length; i++) {
+        const ch = idNorm[i];
+        let nxt = nodes[v].next.get(ch);
+        if (nxt === undefined) {
+          nxt = nodes.length;
+          nodes[v].next.set(ch, nxt);
+          nodes.push({ next: new Map(), fail: 0, out: [] });
+        }
+        v = nxt;
+      }
+      nodes[v].out.push(idx);
+    }
+    const queue: number[] = [];
+    for (const v of nodes[0].next.values()) queue.push(v);
+    for (let q = 0; q < queue.length; q++) {
+      const v = queue[q];
+      for (const [ch, u] of nodes[v].next) {
+        let f = nodes[v].fail;
+        while (f && !nodes[f].next.has(ch)) f = nodes[f].fail;
+        nodes[u].fail = nodes[f].next.get(ch) ?? 0;
+        if (nodes[nodes[u].fail].out.length) nodes[u].out.push(...nodes[nodes[u].fail].out);
+        queue.push(u);
+      }
+    }
+    const idLen = new Map<number, number>();
+    for (const { idNorm, idx } of patterns) idLen.set(idx, idNorm.length);
+    for (const { p, note } of payCandidates) {
+      const hits = new Set<number>(byLegacyNote.get(note) || []);
+      let v = 0;
+      for (let i = 0; i < note.length; i++) {
+        const ch = note[i];
+        while (v && !nodes[v].next.has(ch)) v = nodes[v].fail;
+        v = nodes[v].next.get(ch) ?? 0;
+        for (const idx of nodes[v].out) {
+          if (hits.has(idx)) continue;
+          // نفس شرط حدود الكلمة حرفيًا: ما قبل المعرّف وما بعده ليسا حرفًا أو رقمًا
+          const start = i - (idLen.get(idx) || 0) + 1;
+          const before = start === 0 ? '' : [...note.slice(0, start)].pop() || '';
+          const afterAt = i + 1;
+          const after = afterAt >= note.length ? '' : [...note.slice(afterAt)][0] || '';
+          if ((!before || !WORD_CHAR.test(before)) && (!after || !WORD_CHAR.test(after))) hits.add(idx);
+        }
+      }
+      if (hits.size === 1) { p.receiptId = receipts[[...hits][0]].id; paymentsLinked++; }
+      else if (hits.size > 1) paymentsAmbiguous++;
+    }
   }
 
   return {

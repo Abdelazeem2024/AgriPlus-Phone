@@ -284,7 +284,11 @@ export default function CustomerReturns() {
     }
 
     if (!Number.isFinite(refundAmount) || refundAmount < 0 || refundAmount > total) {
-      appAlert(`المبلغ المسترد (${refundAmount}) لازم يكون بين صفر وإجمالي المرتجع (${total}).`);
+      const inv: any = invoiceId ? data.invoices.find(i => i.id === invoiceId) : null;
+      const discountNote = inv && Number(inv.discount) > 0
+        ? ` الفاتورة عليها خصم ${inv.discount}، فالمرتجع بيتحسب بسعر الوحدة بعد الخصم: إجماليه الصح ${total}، والفرق ${Math.round((refundAmount - total) * 100) / 100}. اكتب ${total} أو أقل.`
+        : '';
+      appAlert(`المبلغ المسترد (${refundAmount}) لازم يكون بين صفر وإجمالي المرتجع (${total}).${discountNote}`);
       return;
     }
 

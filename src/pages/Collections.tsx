@@ -32,8 +32,8 @@ export default function Collections() {
     .sort((a, b) => b.date.localeCompare(a.date));
   // U-12/U-28: فهرس متبقي واحد لخيارات الفواتير لا مسح لكل فاتورة
   const payIndex = useMemo(
-    () => buildInvoicePaymentIndex(data.collections, data.returns as any),
-    [data.collections, data.returns]);
+    () => buildInvoicePaymentIndex(data.collections, data.returns as any, data.customerSettlements as any),
+    [data.collections, data.returns, data.customerSettlements]);
 
   const submit = (e: React.FormEvent) => {
     // E194: خانة فلوس فيها نص مش رقم ⇒ الحفظ يترفض بدل ما يكمّل بالقيمة القديمة بصمت

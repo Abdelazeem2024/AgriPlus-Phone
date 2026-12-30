@@ -456,6 +456,8 @@ export function understandAndExecute(rawText: string, data: AppData): AIResult {
           : balance < 0 ? `المستحق للمحل على المندوب ${repFound.name}: ${money(Math.abs(balance))} (دفع أكتر مما استلم).`
           : `لا يوجد مستحق للمحل ولا للمندوب ${repFound.name} — مسدَّد بالكامل.`,
         stats: [
+          ...(Math.abs(Number((repBal as any).openingBalance) || 0) > 0.005
+            ? [{ label: 'رصيد افتتاحي', value: money(Number((repBal as any).openingBalance)) }] : []),
           // F-09: أول مدة تحت المندوب بند ظاهر لوحده — من غيره الأرقام ما تجمعش (درس AGP-084)
           ...(Math.abs(Number((repBal as any).openingValue) || 0) > 0.005 || Number((repBal as any).openingUnknownQty) > 0
             ? [{ label: 'بضاعة أول المدة تحت المندوب (دين على المحل)', value: Number((repBal as any).openingUnknownQty) > 0 ? `${money(Number((repBal as any).openingValue) || 0)} (المعروف) — ناقص ${formatQuantity(Number((repBal as any).openingUnknownQty))} وحدة بتكلفة غير معروفة` : money(Number((repBal as any).openingValue) || 0) }]

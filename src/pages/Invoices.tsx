@@ -25,8 +25,8 @@ export default function Invoices() {
     .filter(x => matchesPreparedSearch(search, x.searchFields))
     .map(x => x.inv), [prepared, search]);
   const payIndex = useMemo(
-    () => buildInvoicePaymentIndex(data.collections, data.returns as any),
-    [data.collections, data.returns]);
+    () => buildInvoicePaymentIndex(data.collections, data.returns as any, data.customerSettlements as any),
+    [data.collections, data.returns, data.customerSettlements]);
 
   useEffect(() => { setVisibleCount(50); }, [search]);
   const focusId = useFocusRecord(filtered.map(i => i.id), setVisibleCount);

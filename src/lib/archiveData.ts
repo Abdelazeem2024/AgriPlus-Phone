@@ -31,7 +31,7 @@ export function planArchive(data: any, cutoff: string): ArchivePlan {
   const collections: any[] = data.collections || [];
   const returns: any[] = data.returns || [];
   const linkedLater = new Set<string>();
-  for (const row of [...collections, ...returns]) {
+  for (const row of [...collections, ...returns, ...((data.customerSettlements || []) as any[])]) {
     if (row?.invoiceId && dateOf(row) >= cutoff) linkedLater.add(String(row.invoiceId));
   }
   const archivedInvoiceIds = new Set<string>();
@@ -55,8 +55,9 @@ export function planArchive(data: any, cutoff: string): ArchivePlan {
   };
   strip('invoices', inv => !archivedInvoiceIds.has(String(inv.id)));
   strip('collections', keepLinked);
-  // 1.7.51: تسوية قديمة تتشال مع الفترة وأثرها يترحّل للافتتاحي بفرق الرصيد
-  strip('customerSettlements', row => !dateOf(row) || dateOf(row) >= cutoff);
+  // تسوية قديمة تتشال مع الفترة وأثرها يترحّل للافتتاحي بفرق الرصيد،
+  // والمربوطة بفاتورة باقية تفضل معاها (keepLinked) لا يتيمة الربط.
+  strip('customerSettlements', keepLinked);
   strip('returns', keepLinked);
   strip('expenses', row => !dateOf(row) || dateOf(row) >= cutoff);
   strip('auditLogs', row => !dateOf(row) || dateOf(row) >= cutoff);

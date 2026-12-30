@@ -135,6 +135,10 @@ public class DeviceKeystorePlugin extends Plugin {
     public void sign(PluginCall call) {
         String payload = call.getString("payload");
         if (payload == null) { call.reject("payload مطلوب"); return; }
+        // التوقيع لأختام حالة الجهاز بس — مش خدمة توقيع عامة للواجهة (PH-22)
+        if (!payload.startsWith("agri-seal:v1:") || payload.length() > 8192) {
+            call.reject("payload مش ختم حالة جهاز صالح"); return;
+        }
         try {
             if ("none".equals(ensureKey())) { call.reject("Keystore مش متاح على الجهاز ده"); return; }
             KeyStore ks = keyStore();

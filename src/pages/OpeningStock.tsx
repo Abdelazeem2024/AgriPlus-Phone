@@ -344,6 +344,12 @@ export default function OpeningStock() {
     const badRow = rows.find(r => !Number.isFinite(r.newQty) || (r._costRaw && r._costKind !== 'known'));
     if (badRow) { appAlert('فيه كمية أو تكلفة جرد ملتبسة/غير صالحة — اكتبها بوضوح (التكلفة اختيارية: فاضية = غير معروفة).'); return; }
     if (!rows.length) { appAlert('اختار صنفاً واحداً على الأقل واكتب الرصيد الفعلي'); return; }
+    const unknownIncrease = rows.filter(r => {
+      const p: any = data.products.find(x => x.id === r.productId);
+      return p && r.newQty > (Number(p.currentStock) || 0) && r.unitCost == null;
+    });
+    if (unknownIncrease.length && !appConfirm(
+      `زيادة جرد بلا تكلفة في ${unknownIncrease.length} صنف هتتسجل طبقة «غير معروفة» والربح هيبقى غير معروف بقدرها لحد ما تصححها. اكتب التكلفة أو كمّل بالتأكيد.`)) return;
     const res = addOpeningStocktake(openDoc.id, rows.map(({ productId, newQty, unitCost }) => ({ productId, newQty, unitCost })), { notes: 'تسوية جرد من الشاشة', requestId: pressTokenRef.current });
     if (!res.ok) { appAlert(res.errors.join('\n')); return; }
     setShowStocktake(false);

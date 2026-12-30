@@ -815,7 +815,10 @@ export function openingCsvTemplate(): string {
 }
 
 function csvCell(value: unknown): string {
-  const s = String(value == null ? '' : value);
+  let s = String(value == null ? '' : value);
+  // حماية معادلات Excel: خلية نصية تبدأ بـ = + - @ أو tab تُسبق بـ apostrophe؛
+  // الرقم السالب الحقيقي (نوعه number) لا يُلمس.
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

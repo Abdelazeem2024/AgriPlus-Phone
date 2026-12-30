@@ -79,11 +79,23 @@ export const importTooLargeMessage = (bytes: number): string =>
   `الملف كبير جداً (${Math.round(bytes / 1024 / 1024)} ميجا) — الحد الأقصى ${MAX_IMPORT_FILE_BYTES / 1024 / 1024} ميجا. ده غالباً مش ملف نسخة من البرنامج.`;
 
 /** قيمة رقمية أو null — النص الرقمي مقبول (بيتحوّل قبل الحفظ)، والفاصلة الألفية بتتشال */
-function numOrNull(v: unknown): number | null {
-  if (v == null || v === '') return null;
-  const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, ''));
+const DECIMAL_TEXT = /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?([eE][+-]?\d+)?$/;
+export function parseImportNumber(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  if (!DECIMAL_TEXT.test(t)) return null;
+  const n = Number(t.replace(/,/g, ''));
   return Number.isFinite(n) ? n : null;
 }
+function numOrNull(v: unknown): number | null {
+  if (v == null || v === '') return null;
+  return parseImportNumber(v);
+}
+/** عرض قيمة مرفوضة بلا كلمات إنجليزية خام (Infinity/NaN) */
+export const importValueLabel = (v: unknown): string =>
+  (typeof v === 'number' && !Number.isFinite(v)) || String(v) === 'Infinity' || String(v) === '-Infinity'
+    ? 'رقم كبير جدًا' : String(v);
 
 /** تسامح قرش واحد في مطابقة إجمالي مستند بمجموع بنوده (تقريب البنود) */
 const TOTAL_TOLERANCE = 0.01;
@@ -100,8 +112,7 @@ function checkTotalMatches(
   }
 }
 /** رقم مكتوب كنص مقبول للقراءة فقط لو كان رقم فعلاً — بيتحوّل لرقم قبل الحفظ */
-export const isNumericLike = (v: unknown): boolean =>
-  isNum(v) || (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)));
+export const isNumericLike = (v: unknown): boolean => parseImportNumber(v) != null;
 
 /**
  * D-16 (المراجع): المبلغ السالب كان بيعدّي ويتخزن (فاتورة −٣٠٠ «تم الاستيراد بنجاح»).
@@ -109,8 +120,8 @@ export const isNumericLike = (v: unknown): boolean =>
 function needNonNegative(problems: ImportProblem[], row: any, path: string, field: string, label: string) {
   const v = row?.[field];
   if (v == null) return;
-  const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, ''));
-  if (Number.isFinite(n) && n < 0) problems.push({ path: `${path}.${field}`, message: `${label} سالب (${n}) — مرفوض` });
+  const n = parseImportNumber(v);
+  if (n != null && n < 0) problems.push({ path: `${path}.${field}`, message: `${label} سالب (${n}) — مرفوض` });
 }
 
 function needNumber(problems: ImportProblem[], row: any, path: string, field: string, label: string) {
@@ -126,7 +137,7 @@ function needNumber(problems: ImportProblem[], row: any, path: string, field: st
     return;
   }
   if (v === undefined) return;
-  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} «${String(v)}» مش ${MONEY}` });
+  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} «${importValueLabel(v)}» مش ${MONEY}` });
 }
 
 /** B1/M-032: حقل فلوس مطلوب — غيابه أو null رفض صريح باسمه */
@@ -136,7 +147,7 @@ function needRequiredMoney(problems: ImportProblem[], row: any, path: string, fi
     problems.push({ path: `${path}.${field}`, message: `${label}: مفيش قيمة — حقل فلوس مطلوب فاضي بيتصفّر بصمت، مرفوض` });
     return;
   }
-  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} «${String(v)}» مش ${MONEY}` });
+  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} «${importValueLabel(v)}» مش ${MONEY}` });
 }
 
 /**
@@ -153,7 +164,7 @@ function needRequiredNonNegative(
     return;
   }
   const n = numOrNull(v);
-  if (n == null) { problems.push({ path: `${path}.${field}`, message: `${label} «${String(v)}» مش ${MONEY}` }); return; }
+  if (n == null) { problems.push({ path: `${path}.${field}`, message: `${label} «${importValueLabel(v)}» مش ${MONEY}` }); return; }
   if (n < 0) problems.push({ path: `${path}.${field}`, message: `${label} سالب (${n}) — مرفوض` });
 }
 
@@ -298,6 +309,32 @@ export function normalizeImportAliases(input: any): any {
     // الفاضية/المربوطة اتستهلكت؛ غير المربوطة يرفضها importAliasProblems قبل الحفظ
     if (!adjs.length || Array.isArray(d.openingStockDocs)) delete d.openingInventoryAdjustments;
   }
+  // ترميم ربط تسوية بفاتورة عميل تاني أو بتاريخ قبلها (ملفات خارجية
+  // ربطت عشوائيًا): الربط يسقط والتسوية تفضل بمبلغها وعميلها — خصم
+  // الرصيد كما هو، وبلا أثر متناقض على متبقي فاتورة غير صاحبها.
+  // رفض الملف كله كان يضيّع 20 ألف فاتورة سليمة عشان ربط غلط.
+  if (Array.isArray(d.customerSettlements) && Array.isArray(d.invoices)) {
+    const invById = new Map<string, any>(d.invoices.map((inv: any) => [String(inv?.id), inv]));
+    let repaired = 0;
+    d.customerSettlements = d.customerSettlements.map((s: any) => {
+      if (!s?.invoiceId) return s;
+      const inv = invById.get(String(s.invoiceId));
+      if (!inv) return s; // يتيم: التحقق يرفضه بالاسم
+      const cross = String(inv.customerId) !== String(s.customerId);
+      const early = s?.date && inv?.date && String(s.date).slice(0, 10) < String(inv.date).slice(0, 10);
+      if (cross || early) {
+        repaired++;
+        const { invoiceId: _i, invoiceNumber: _n, ...rest } = s;
+        return rest;
+      }
+      if (s.invoiceNumber != null && String(s.invoiceNumber) !== String(inv.number ?? '')) {
+        repaired++;
+        return { ...s, invoiceNumber: String(inv.number ?? '') };
+      }
+      return s;
+    });
+    if (repaired) d.__settlementLinksRepaired = repaired;
+  }
   return d;
 }
 
@@ -352,6 +389,20 @@ export function validateImportData(input: any): ImportProblem[] {
     return [{ path: 'customers', message: 'قائمة العملاء في الملف مش قائمة' }];
   }
   problems.push(...importAliasProblems(input));
+  // مفاتيح تسميم النماذج الأولية مرفوضة بالاسم أينما ظهرت (PH-18)
+  {
+    const stack: any[] = [input]; const seen = new Set<any>(); let guard = 0;
+    while (stack.length && guard++ < 200000) {
+      const v = stack.pop();
+      if (!v || typeof v !== 'object' || seen.has(v)) continue;
+      seen.add(v);
+      for (const k of Object.keys(v)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') {
+          problems.push({ path: k, message: `الملف فيه مفتاح خاص «${k}» — مرفوض لحماية البيانات` });
+        } else stack.push(v[k]);
+      }
+    }
+  }
   input = normalizeImportAliases(input);
   const anySection = ['customers', 'products', 'invoices', 'representatives', 'collections',
     'returns', 'stockReceipts', 'payments', 'expenses', 'representativeReturns',
@@ -471,13 +522,35 @@ export function validateImportData(input: any): ImportProblem[] {
         problems.push({ path: `collections[${i}]`, message: `${rowName(c, i, 'تحصيل')}: العميل «${c.customerId}» مش موجود` });
       }
     });
+    const invoiceById = new Map(((d.invoices || []) as any[]).map((inv: any) => [String(inv?.id), inv]));
     ((d.customerSettlements || []) as any[]).forEach((s, i) => {
-      const amt = Number(s?.amount);
-      if (!Number.isFinite(amt) || amt <= 0) {
+      // نفس بوابة المتجر وباقي فلوس الاستيراد: فاصلة آلاف مقبولة،
+      // خانتان عشريتان بس، وسقف المليار — لا كسور قرش تدخل الرصيد.
+      const amt = parseImportNumber(s?.amount);
+      if (amt == null || amt <= 0) {
         problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: مبلغ التسوية لازم يكون أكبر من صفر (${s?.amount})` });
+      } else if (Math.abs(amt * 100 - Math.round(amt * 100)) > 0.0001) {
+        problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: مبلغ التسوية بخانتين عشريتين بس (${s?.amount})` });
+      } else if (amt > 1_000_000_000) {
+        problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: مبلغ التسوية فوق الحد المسموح (${s?.amount})` });
       }
       if (!s?.customerId || !customerIds.has(String(s.customerId))) {
         problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: العميل «${s?.customerId ?? ''}» مش موجود` });
+      }
+      if (s?.invoiceId && !invoiceIds.has(String(s.invoiceId))) {
+        problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: مربوطة بفاتورة مش موجودة «${s.invoiceId}»` });
+      } else if (s?.invoiceId) {
+        const inv = invoiceById.get(String(s.invoiceId));
+        // ربط بفاتورة عميل تاني: أثر مزدوج متناقض (رصيد واحد ومتبقي آخر)
+        if (inv && String(inv.customerId) !== String(s.customerId)) {
+          problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: مربوطة بفاتورة عميل تاني — الربط لازم يكون لفاتورة نفس العميل` });
+        }
+        if (inv && s?.invoiceNumber != null && String(s.invoiceNumber) !== String(inv.number ?? '')) {
+          problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: رقم الفاتورة المربوطة (${s.invoiceNumber}) مش مطابق لرقمها الحقيقي (${inv.number})` });
+        }
+        if (inv && s?.date && inv?.date && String(s.date).slice(0, 10) < String(inv.date).slice(0, 10)) {
+          problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, 'تسوية عميل')}: تاريخ التسوية قبل تاريخ فاتورتها المربوطة` });
+        }
       }
     });
     ((d.returns || []) as any[]).forEach((r, i) => {
@@ -769,7 +842,9 @@ export function validateImportData(input: any): ImportProblem[] {
     const label = rowName(doc, i, 'بضاعة أول المدة');
     if (doc?.lines !== undefined && !Array.isArray(doc.lines)) {
       problems.push({ path: `${path}.lines`, message: `${label}: سطور أول المدة في الملف مش قائمة — شكل السطور تالف، مرفوض` });
-    } else if (!Array.isArray(doc?.lines) || doc.lines.length === 0) {
+    } else if ((!Array.isArray(doc?.lines) || doc.lines.length === 0) && doc?.status !== 'draft') {
+      // مسودة أول مدة فارغة لا تمنع استيراد النسخة الشاملة (عيب حرج PDF-1)؛
+      // المعتمد بلا سطور يفضل مرفوضًا لأنه حرّك مخزونًا بلا أصل.
       problems.push({ path: `${path}.lines`, message: `${label} بلا سطور — مفيش صنف واحد فيها` });
     }
     if (doc?.adjustments !== undefined && !Array.isArray(doc.adjustments)) {
@@ -795,7 +870,10 @@ export function validateImportData(input: any): ImportProblem[] {
       }
     };
     (Array.isArray(doc?.lines) ? doc.lines : []).forEach((it: any, j: number) => {
-      checkOpeningLine(it, `${path}.lines[${j}]`, `${label}، سطر ${j + 1}`);
+      const blankDraftLine = doc?.status === 'draft' && it && typeof it === 'object'
+        && !String(it.productId || '').trim() && !String(it.productName || '').trim()
+        && !(Number(it.quantity) > 0) && !(Number(it.unitCost) > 0);
+      if (!blankDraftLine) checkOpeningLine(it, `${path}.lines[${j}]`, `${label}، سطر ${j + 1}`);
     });
     // سطور التسويات بعد الاعتماد نفس القاعدة — كانت بره أي فحص
     (Array.isArray(doc?.adjustments) ? doc.adjustments : []).forEach((adj: any, a: number) => {
@@ -832,6 +910,9 @@ export function validateImportData(input: any): ImportProblem[] {
       problems.push({ path: `customers[${i}].name`, message: `عميل رقم ${i + 1}: بلا اسم` });
     }
     needNumber(problems, c, `customers[${i}]`, 'openingBalance', `${rowName(c, i, 'عميل')}: الرصيد الافتتاحي`);
+    if (c.openingBalanceDate != null && c.openingBalanceDate !== '' && !normalizeDateStr(c.openingBalanceDate)) {
+      problems.push({ path: `customers[${i}].openingBalanceDate`, message: `${rowName(c, i, 'عميل')}: تاريخ الرصيد الافتتاحي «${String(c.openingBalanceDate)}» مش تاريخ حقيقي` });
+    }
     // U-010: عميل مربوط بمندوب مش موجود كان بيعدّي — العميل بيختفي من
     // قوائم مندوبه وبيفضل مربوطاً بوهم. (مفيش اسم مندوب على العميل،
     // فالمطابقة بالاسم مش ممكنة هنا.)
@@ -865,6 +946,13 @@ export function validateImportData(input: any): ImportProblem[] {
     // E986: مندوب بلا اسم كان بيعدّي الاستيراد (العميل بس كان مفحوصًا)
     if (!String(r.name ?? '').trim()) {
       problems.push({ path: `representatives[${i}].name`, message: `مندوب رقم ${i + 1}: بلا اسم` });
+    }
+    // BigSim: رصيد افتتاحي غير رقمي كان بيعدي ويتسقط من الرصيد بصمت
+    if (r.openingBalance !== undefined) {
+      needNumber(problems, r, `representatives[${i}]`, 'openingBalance', `${rowName(r, i, 'مندوب')}: الرصيد الافتتاحي`);
+    }
+    if (r.openingBalanceDate != null && r.openingBalanceDate !== '' && !normalizeDateStr(r.openingBalanceDate)) {
+      problems.push({ path: `representatives[${i}].openingBalanceDate`, message: `${rowName(r, i, 'مندوب')}: تاريخ الرصيد الافتتاحي «${String(r.openingBalanceDate)}» مش تاريخ حقيقي` });
     }
   });
 
@@ -941,6 +1029,7 @@ const MONEY_FIELDS: Record<string, string[]> = {
   stockReceipts: ['totalValue', 'paidAmount', 'costUnknownQty', 'overpaidGap'],
   representativeReturns: ['totalValue', 'totalCost'],
   customers: ['openingBalance'],
+  representatives: ['openingBalance'],
   products: ['purchasePrice', 'salePrice', 'currentStock', 'minStock'],
   inventoryLayers: ['quantity', 'unitCost'],
   openingStockDocs: ['approvedValue'],
@@ -968,9 +1057,8 @@ export function normalizeImportAmounts(d: any): any {
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue;
       for (const f of fields) {
-        if (typeof row[f] === 'string' && row[f].trim() !== '' && Number.isFinite(Number(row[f]))) {
-          row[f] = Number(row[f]);
-        }
+        const parsedRow = parseImportNumber(row[f]);
+        if (typeof row[f] === 'string' && parsedRow != null) row[f] = parsedRow;
       }
       const itemFields = ITEM_MONEY[section];
       const itemRows = section === 'openingStockDocs' ? row.lines : row.items;
@@ -978,9 +1066,8 @@ export function normalizeImportAmounts(d: any): any {
         for (const it of itemRows) {
           if (!it || typeof it !== 'object') continue;
           for (const f of itemFields) {
-            if (typeof it[f] === 'string' && it[f].trim() !== '' && Number.isFinite(Number(it[f]))) {
-              it[f] = Number(it[f]);
-            }
+            const parsedItem = parseImportNumber(it[f]);
+            if (typeof it[f] === 'string' && parsedItem != null) it[f] = parsedItem;
           }
         }
       }

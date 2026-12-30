@@ -7,7 +7,7 @@ import { appAlert, appConfirm } from '../lib/dialogs';
 import SearchSelect from '../components/SearchSelect';
 import NumberInput, { invalidMoneyText } from '../components/NumberInput';
 import { previewLayerCost } from '../lib/layerCost';
-import { repReturnUnvaluedUnknownQty, legacyAssumedUnknownQty } from '../lib/repBalance';
+import { repReturnUnvaluedUnknownQty, legacyAssumedUnknownQty, repSourceReceiptIds } from '../lib/repBalance';
 import { activeProducts, activeRepresentatives } from '../lib/activeLists';
 import { moneyOverLimit, qtyOverLimit, moneyLimitMessage, MAX_QUANTITY } from '../lib/limits';
 
@@ -88,7 +88,8 @@ export default function RepresentativeReturns() {
         return layers;
       })]
     : data.inventoryLayers;
-  const preview = previewLayerCost(previewLayers as any, items, date);
+  const previewRep: any = data.representatives.find(r => r.id === repId) || { id: repId };
+  const preview = previewLayerCost(previewLayers as any, items, date, { preferReceiptIds: repSourceReceiptIds(data, previewRep) });
   // 1.7.46: قيمة الوحدات بلا طبقة يدوية إجبارية قبل الحفظ — تدخل الإجمالي
   // ورصيد المندوب، والتكلفة تفضل مجهولة موسومة بلا اختراع.
   const manualTotal = items.reduce((sum, i, idx) =>

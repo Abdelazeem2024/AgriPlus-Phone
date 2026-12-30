@@ -57,6 +57,19 @@ export default function RepresentativeStatement() {
       return true;
     };
 
+    // BigSim: الرصيد الافتتاحي الصريح سطر في الكشف من نفس مصدر الرصيد
+    const repOpeningBalance = Math.round((Number((rep as any).openingBalance) || 0) * 100) / 100;
+    if (repOpeningBalance !== 0) {
+      allRows.push({
+        date: String((rep as any).openingBalanceDate || rep.createdAt || '').slice(0, 10),
+        type: 'رصيد افتتاحي',
+        ref: '',
+        debit: repOpeningBalance > 0 ? repOpeningBalance : 0,
+        credit: repOpeningBalance < 0 ? Math.abs(repOpeningBalance) : 0,
+        notes: repOpeningBalance > 0 ? 'رصيد افتتاحي مستحق للمندوب على المحل' : 'رصيد افتتاحي مستحق للمحل على المندوب'
+      });
+    }
+
     for (const rec of (data.stockReceipts || []).filter(s => belongsToRep(s, rep, data))) {
       let val = 0;
       // R20 (كسر ١ — سطح السطر والـPDF): التكلفة غير المحددة بتتخزن **0 مش null**،
@@ -176,7 +189,7 @@ export default function RepresentativeStatement() {
 
     // B5/U-074/U-090: نفس اليوم المدين قبل الدائن (الترتيب الأبجدي للنوع
     // كان بيقدّم الدائن)، والبيان آخرًا.
-    const typeRank: Record<string, number> = { 'بضاعة أول المدة': 0, 'استلام بضاعة': 0, 'مرتجع بضاعة': 1, 'دفعة': 2, 'مكافأة مندوب': 2, 'خصم مندوب': 2, 'دفعة زيادة': 3 }; // U-36
+    const typeRank: Record<string, number> = { 'رصيد افتتاحي': 0, 'بضاعة أول المدة': 0, 'استلام بضاعة': 0, 'مرتجع بضاعة': 1, 'دفعة': 2, 'مكافأة مندوب': 2, 'خصم مندوب': 2, 'دفعة زيادة': 3 }; // U-36
     allRows.sort((a, b) => a.date.localeCompare(b.date)
       || (typeRank[a.type] ?? 9) - (typeRank[b.type] ?? 9)
       || a.ref.localeCompare(b.ref));

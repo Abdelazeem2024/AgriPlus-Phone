@@ -65,7 +65,10 @@ export default function EditInvoice() {
   const returnedOnInvoice = (data.returns || [])
     .filter((r: any) => r && !r.cancelledAt && r.invoiceId === invoice.id)
     .reduce((sum: number, r: any) => sum + (Number(r.total) || 0), 0);
-  const remainingBefore = Math.max(0, (Number(invoice.total) || 0) - returnedOnInvoice - paidSoFar);
+  const settledOnInvoice = (data.customerSettlements || [])
+    .filter((s: any) => s && s.invoiceId === invoice.id)
+    .reduce((sum: number, s: any) => sum + (Number(s.amount) || 0), 0);
+  const remainingBefore = Math.max(0, (Number(invoice.total) || 0) - returnedOnInvoice - settledOnInvoice - paidSoFar);
   const subtotal = items.reduce((s, i) => s + i.total, 0);
   const total = Math.max(0, subtotal - discount);
   // U-019/U-020: سقف «مسدد الآن» على المرتجعات بعد إعادة تسعيرها على
@@ -74,10 +77,11 @@ export default function EditInvoice() {
   const returnedAfterEdit = Math.round((data.returns || [])
     .filter((r: any) => r && !r.cancelledAt && r.invoiceId === invoice.id)
     .reduce((sum: number, r: any) => sum + priceReturnItems(r.items, draftInvoice, data.products).total, 0) * 100) / 100;
-  const roomAfterEdit = Math.max(0, Math.round((total - returnedAfterEdit - paidSoFar) * 100) / 100);
+  const roomAfterEdit = Math.max(0, Math.round((total - returnedAfterEdit - settledOnInvoice - paidSoFar) * 100) / 100);
   const overpaidAfterEdit = invoiceOverpaid(draftInvoice, data.collections,
     (data.returns || []).map((r: any) => r && !r.cancelledAt && r.invoiceId === invoice.id
-      ? { ...r, total: priceReturnItems(r.items, draftInvoice, data.products).total } : r));
+      ? { ...r, total: priceReturnItems(r.items, draftInvoice, data.products).total } : r),
+    data.customerSettlements as any);
   // رصيد دائن = العميل دفع أكتر من اللي عليه (الرصيد بالسالب). يظهر لما فيه
   // زيادة فعلية بس، مش صفر دايماً.
   const customerBal = customer ? customerBalance(customer.id, data) : 0;
@@ -297,7 +301,7 @@ export default function EditInvoice() {
             )}
             {(() => {
               // M-022: محسوبة من المصدر الواحد مش الحقل المخزن
-              const gap = invoiceOverpaid(invoice as any, data.collections, data.returns as any);
+              const gap = invoiceOverpaid(invoice as any, data.collections, data.returns as any, data.customerSettlements as any);
               return gap > 0.005 ? (
                 <div className="text-sm text-amber-600 dark:text-amber-400">دفعة زيادة مسجلة: {formatCurrency(gap)}</div>
               ) : null;

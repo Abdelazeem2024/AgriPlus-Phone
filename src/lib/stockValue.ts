@@ -151,7 +151,7 @@ export function valuationSummary(
     const v = valueProductLayers((layers || []).filter(l => l.productId === p.id), Number(p.currentStock) || 0, today);
     out.value += v.value;
     out.knownQty += v.knownQty;
-    out.unknownQty += v.unknownQty;
+    out.unknownQty += v.unknownQty + v.noLayerQty; // رصيد بلا طبقة = مجهول القيمة، يظهر بعدده لا صفرًا
     out.unknownLayers += v.unknownLayers;
     out.futureQty = (out.futureQty || 0) + (v.futureQty || 0);
     out.futureLayers = (out.futureLayers || 0) + (v.futureLayers || 0);

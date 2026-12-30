@@ -63,24 +63,48 @@ export function computeProfit(
   // لا اعتماد على أن كل شاشة تتذكر activeReturns.
   const invoices = (invoicesIn || []).filter((i: any) => i && !(i as any).cancelledAt);
   const returns = (returnsIn || []).filter((r: any) => r && !r.cancelledAt);
-  const sales = (invoices || []).reduce((s, i) => s + i.total, 0);
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const sales = round2((invoices || []).reduce((s, i) => s + i.total, 0));
   const invoiceCosts = (invoices || []).map(inv => summarizeCost(inv.items, products));
-  const cost = invoiceCosts.reduce((s, c) => s + c.cost, 0);
-  const returnsTotal = (returns || []).reduce((s, r) => s + r.total, 0);
+  const cost = round2(invoiceCosts.reduce((s, c) => s + c.cost, 0));
+  const returnsTotal = round2((returns || []).reduce((s, r) => s + r.total, 0));
   const returnCosts = (returns || []).map(r => summarizeCost(r.items, products));
-  const returnsCost = returnCosts.reduce((s, c) => s + c.cost, 0);
+  const returnsCost = round2(returnCosts.reduce((s, c) => s + c.cost, 0));
   // B2 مصفوفة: مرتجع مربوط بيلغي مجهول بيعه بقدره — بيع مختلط اترجع كله
   // صافي ربحه صفر يقينًا، وكان المجهول بيتعدّ مرتين (بيع + مرتجع) فيفضل
   // «غير معروف» للأبد. غير المرتبط مجهوله يفضل مجهولًا (مفيش بيع يقابله هنا).
   const invoiceIds = new Set((invoices || []).map(i => i.id));
+  // سقف الإلغاء لكل فاتورة+صنف: مرتجع مجهول أكبر من مجهول بيعه لا يلغي
+  // مجهول صنف/فاتورة تانية ولا يحوّل الربح «معروفًا» (PDF-8).
+  const invUnknownByKey = new Map<string, number>();
+  (invoices || []).forEach(inv => {
+    for (const item of inv.items || []) {
+      const d = itemCostDetail(item, products);
+      if (d.unknownQty > 0) {
+        const k = `${inv.id}|${item.productId}`;
+        invUnknownByKey.set(k, (invUnknownByKey.get(k) || 0) + d.unknownQty);
+      }
+    }
+  });
   let linkedReturnUnknownQty = 0;
   let linkedReturnUnknownItems = 0;
   let unlinkedReturnUnknownQty = 0;
   let unlinkedReturnUnknownItems = 0;
   (returns || []).forEach((r, idx) => {
     if (r.invoiceId && invoiceIds.has(r.invoiceId)) {
-      linkedReturnUnknownQty += returnCosts[idx].unknownQty;
-      linkedReturnUnknownItems += returnCosts[idx].unknownItems;
+      let excess = 0;
+      for (const item of r.items || []) {
+        const d = itemCostDetail(item, products);
+        if (!(d.unknownQty > 0)) continue;
+        const k = `${r.invoiceId}|${item.productId}`;
+        const avail = invUnknownByKey.get(k) || 0;
+        const cancel = Math.min(avail, d.unknownQty);
+        invUnknownByKey.set(k, avail - cancel);
+        linkedReturnUnknownQty += cancel;
+        excess += d.unknownQty - cancel;
+      }
+      if (excess > 0.00001) { unlinkedReturnUnknownQty += excess; unlinkedReturnUnknownItems += 1; }
+      else if (returnCosts[idx].unknownQty > 0) linkedReturnUnknownItems += returnCosts[idx].unknownItems;
     } else {
       unlinkedReturnUnknownQty += returnCosts[idx].unknownQty;
       unlinkedReturnUnknownItems += returnCosts[idx].unknownItems;
@@ -126,15 +150,15 @@ export function computeProfit(
     cost,
     returnsTotal,
     returnsCost,
-    netProfit: sales - cost - returnsTotal + returnsCost,
+    netProfit: Math.round((sales - cost - returnsTotal + returnsCost) * 100) / 100,
     unknownItems,
     unknownQty,
     unknownInvoiceNumbers,
     known: unknownQty <= 0.00001,
     // تفصيل يخلي صفوف الشاشة تجمع مع الكارت: ربح المبيعات قبل المرتجعات،
     // وأثر المرتجعات، ثم الصافي
-    salesProfit: sales - cost,
-    returnsNet: returnsCost - returnsTotal,
+    salesProfit: Math.round((sales - cost) * 100) / 100,
+    returnsNet: Math.round((returnsCost - returnsTotal) * 100) / 100,
     knownSales, knownReturns, knownProfit, hasKnownPart, expensesTotal: 0,
     knownQty: invoiceCosts.reduce((sum,c)=>sum+c.knownQty,0),
     returnsKnownQty: returnCosts.reduce((sum,c)=>sum+c.knownQty,0)

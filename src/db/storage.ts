@@ -4,7 +4,7 @@ import type {
   CompanySettings, LicenseInfo, AuditLog, InventoryLayer, OpeningStockDoc, Expense
 } from '../types';
 import { decideSave, SAVE_REFUSED_MESSAGE } from '../lib/saveBaseline';
-import { generateId, normalizeDateStr } from '../lib/utils';
+import { generateId, normalizeDateStr, localDateString } from '../lib/utils';
 import { migrateLegacyPaidField, invoicePaidTotal, invoiceRemaining, legacyPaidOnInvoice, invoiceOverpaid, buildInvoicePaymentIndex, invoiceRemainingFromIndex, invoiceOverpaidFromIndex, legacyPaidFromIndex } from '../lib/invoicePayments';
 import { migrateLegacyReceiptPayments } from '../lib/receiptPayments';
 import { isCapacitorNative, loadFromCapacitor, saveToCapacitor, markCapacitorBaselineUnknown, isKeystoreDecryptError, KEYSTORE_DECRYPT_FAILED_MESSAGE, newWriteToken, getSessionBaseline as getCapacitorBaseline, getSessionBaselineToken as getCapacitorBaselineToken } from './capacitorDb';
@@ -23,6 +23,7 @@ import { scrubInternalBackupJson, isEncryptedEnvelope, decryptTextAtRest, protec
 import { mergeLockAttempts } from '../lib/appLock';
 import { readProfitAttemptState, mergeProfitAttemptState } from '../lib/profitGate';
 import { sanitizeLogoSource } from '../lib/imageSources';
+import { rebuildMissingStock } from '../lib/importStockRebuild';
 import { licenseExpiryMs } from '../lib/licenseExpiry';
 
 /** AGP-091 (P-039 / U-042): رقم إصدار مخطط بيانات الهاتف.
@@ -81,7 +82,7 @@ function mirrorMetaJson(data: any): string {
   const counts: Record<string, number> = {};
   for (const k of ['customers', 'representatives', 'products', 'invoices', 'collections',
     'returns', 'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
-    'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements']) {
+    'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements', 'customerSettlements']) {
     counts[k] = Array.isArray(data?.[k]) ? data[k].length : 0;
   }
   const settings: any = { ...(data?.settings || {}) };
@@ -1243,7 +1244,11 @@ export function normalizeData(
   // لنفس العميل (الشاشة غير الخام). الترحيل هنا في المسار المشترك لكل التحميلات.
   // R21c: تزامن المتبقي عند التحميل كمان، عشان ملف قديم ما يفضلش شايل رقم قديم
   // لحد أول حفظة (كان الأثر صفر لأن مفيش شاشة بتقراه، لكن مصدر واحد أنضف).
-  const out = sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyReceiptPayments(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged))))));
+  // E1011: ملف بلا currentStock/طبقات (مشترك كمبيوتر+هاتف) كان يسيب
+  // المخزون undefined وأول بيع بعده مجهول التكلفة — إعادة بناء الرف
+  // والطبقات من المستندات هنا في مسار التطبيع المشترك (استيراد+تحميل)،
+  // بلا لمس تكلفة أي بيع قديم مختومة.
+  const out = rebuildMissingStock(sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyReceiptPayments(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged)))))));
   // U-042: التاريخ المستحيل بيبقى زي ما هو (مفيش تخمين) بس لازم يوصل
   // للمستخدم على كل مسار تحميل — تقرير المرآة بيتعرض من loadData، وتقرير
   // القاعدة كان بيضيع لأن لافتة التواريخ بتتاخد قبل loadDataAsync. هنا
@@ -1793,7 +1798,7 @@ function syncInvoiceRemaining(data: AppData): AppData {
   if (!Array.isArray(invoices)) return data;
   // Band B/U-08: فهرس واحد بمرور واحد بدل فلترة التحصيلات/المرتجعات
   // لكل فاتورة (تربيعي). نفس الصيغ من invoicePayments بالحرف.
-  const index = buildInvoicePaymentIndex((data as any).collections, (data as any).returns);
+  const index = buildInvoicePaymentIndex((data as any).collections, (data as any).returns, (data as any).customerSettlements);
   for (const inv of invoices) {
     if (!inv || !inv.id) continue;
     inv.remaining = Math.round(invoiceRemainingFromIndex(inv as any, index) * 100) / 100;
@@ -3331,8 +3336,38 @@ export function describeLockChanges(incoming: any, current: any): string[] {
 export interface ImportPreview {
   success: boolean; message: string; incoming?: ImportCounts; current?: ImportCounts;
   problems?: ImportProblem[]; present?: string[]; hasLicenseCode?: boolean;
-  hasDeviceState?: boolean; lockChanges?: string[]; ceilingMessage?: string;
+  hasDeviceState?: boolean; lockChanges?: string[]; ceilingMessage?: string; warnings?: string[];
   unsigned?: boolean; kind?: string; needsPassword?: boolean;
+}
+
+/** تحذيرات استيراد قبل الحفظ: مخزون ناقص/متناقض/سالب وتواريخ مستقبلية (PH-02/07/16، PDF-2/3/9) */
+export function importDataWarnings(incoming: any): string[] {
+  const warnings: string[] = [];
+  const products = Array.isArray(incoming?.products) ? incoming.products : [];
+  const layers = Array.isArray(incoming?.inventoryLayers) ? incoming.inventoryLayers : [];
+  const layerQty = new Map<string, number>();
+  for (const l of layers) layerQty.set(String(l.productId), (layerQty.get(String(l.productId)) || 0) + (Number(l.quantity) || 0));
+  const noStock = products.filter((p: any) => p.currentStock == null);
+  const negative = products.filter((p: any) => Number(p.currentStock) < -0.00001);
+  const noLayers = products.filter((p: any) => Number(p.currentStock) > 0.00001
+    && (layerQty.get(String(p.id)) || 0) < Number(p.currentStock) - 0.00001);
+  const surplus = products.filter((p: any) => p.currentStock != null
+    && (layerQty.get(String(p.id)) || 0) > Math.max(0, Number(p.currentStock)) + 0.00001);
+  const names = (rows: any[]) => rows.slice(0, 12).map((p: any) => p.name || p.id).join('، ')
+    + (rows.length > 12 ? ` وكمان ${rows.length - 12}` : '');
+  if (noStock.length) warnings.push(`${noStock.length} صنف بلا رصيد مسجل (${names(noStock)}) — هيتعاد بناء رصيده وطبقاته من المستندات، واللي ما يتبنيش قيمته هتظهر «غير معروفة» مش صفر.`);
+  if (noLayers.length) warnings.push(`${noLayers.length} صنف رصيده أكبر من طبقاته (${names(noLayers)}) — قيمة المخزون ناقصة بقدر الفرق لحد ما تتظبط الطبقات/الجرد.`);
+  if (surplus.length) warnings.push(`${surplus.length} صنف طبقاته أكبر من رصيده (${names(surplus)}) — الزيادة مش هتدخل قيمة المخزون ومحتاجة جرد.`);
+  if (negative.length) warnings.push(`${negative.length} صنف رصيده سالب (${names(negative)}) — هيتوسم «محتاج جرد».`);
+  const today = localDateString(); // تاريخ محلي لا UTC (E130)
+  let future = 0;
+  for (const section of ['invoices', 'collections', 'returns', 'expenses', 'customerSettlements', 'stockReceipts', 'representativeReturns', 'payments']) {
+    for (const row of incoming?.[section] || []) if (String(row?.date || '') > today) future++;
+  }
+  if (future) warnings.push(`${future} مستند بتاريخ بعد النهارده — هيتستورد بتاريخه وهيأثر على الرصيد والتقارير من دلوقتي.`);
+  const repairedLinks = Number((incoming as any)?.__settlementLinksRepaired) || 0;
+  if (repairedLinks) warnings.push(`${repairedLinks} تسوية كان ربطها بفاتورة غلط (عميل تاني أو تاريخ قبل الفاتورة أو رقم غير مطابق) — الربط اتشال/اتصحح والتسوية بمبلغها وعميلها كما هي.`);
+  return warnings;
 }
 
 /** معاينة على بيانات محلّلة مرة واحدة — بلا إعادة تحليل */
@@ -3369,6 +3404,7 @@ export function previewImportData(incoming: any): ImportPreview {
     hasLicenseCode: Boolean(String(incoming.license?.licenseCode || '').trim()),
     hasDeviceState: Boolean(incoming.deviceState && typeof incoming.deviceState === 'object'),
     lockChanges: describeLockChanges(incoming, currentData),
+    warnings: importDataWarnings(incoming),
     ceilingMessage: ceiling.level === 'ok' ? '' : ceiling.message,
     unsigned: integrity === 'unsigned'
   };
@@ -3440,7 +3476,7 @@ export function previewImportFromJSON(json: string): ImportPreview {
 /** نص التأكيد قبل الاستيراد: كل قسم بالعربي، وكل قفل باسمه */
 export function describeImportPreview(
   incoming: ImportCounts, current: ImportCounts, present?: string[],
-  lockChanges?: string[], ceilingMessage?: string
+  lockChanges?: string[], ceilingMessage?: string, warnings?: string[]
 ): string {
   const label = IMPORT_SECTION_LABELS as Record<keyof ImportCounts, string>;
   const keys = Object.keys(label) as Array<keyof ImportCounts>;
@@ -3460,6 +3496,7 @@ export function describeImportPreview(
       ? '\n\n🔐 الأقفال اللي هتتغيّر بالاستيراد:\n' + lockChanges.map(l => '• ' + l).join('\n')
       : '') +
     (ceilingMessage ? '\n\n⚠️ ' + ceilingMessage : '') +
+    (warnings && warnings.length ? '\n\n⚠️ تنبيهات على بيانات الملف:\n' + warnings.map(w => '• ' + w).join('\n') : '') +
     '\n\nهنأخذ نسخة أمان مشفرة قبل الاستيراد. هل تريد المتابعة؟';
 }
 
@@ -3723,6 +3760,19 @@ export async function importFromData(incomingRaw: any, options?: ImportOptions):
       }
       if (!('profitPassword' in incomingSettings)) mergedSettings.profitPassword = '';
     }
+    // ملف بلا كلمة أرباح/اسم محل ما يمسحش اللي على الجهاز (PDF-5): الغائب
+    // أو الفاضي في الملف مش قرار مسح، والموجود في الملف بيتبدّل حرفيًا.
+    if (!String(mergedSettings.profitPassword || '') && String((current.settings as any)?.profitPassword || '')) {
+      mergedSettings.profitPassword = (current.settings as any).profitPassword;
+      // الزوج معًا: تجزئة استرجاع الملف لكلمة الملف، فمع كلمة الجهاز
+      // المحفوظة تبقى تجزئة الجهاز أو تُحذف — لا زوج غير متطابق.
+      if ((current.settings as any)?.profitRecoveryHash) {
+        mergedSettings.profitRecoveryHash = (current.settings as any).profitRecoveryHash;
+      } else delete mergedSettings.profitRecoveryHash;
+    }
+    if (!String(mergedSettings.name || '').trim() && String((current.settings as any)?.name || '').trim()) {
+      mergedSettings.name = (current.settings as any).name;
+    }
     // Band B/U-42: عدّاد أرقام الفواتير ما بينزلش بالاستيراد، وصيغ
     // قديمة في الفواتير/التدقيق بتدخل الأرضية عشان رقم جديد ما يتصدرش
     // بجانب قديم بنفس التسلسل.
@@ -3981,10 +4031,15 @@ function writeClockMark(m: ClockMark) {
 /** يسجّل الوقت الحالي وأقصى استهلاك ويرجّع العلامة المحدَّثة. */
 export function noteClockObservation(trialStartMs: number, now: number = Date.now()): ClockMark {
   const prev = readClockMark();
-  // أقصى ترجيع (مش مجموع): لو الساعة فضلت ورا، النداء التالي ما يضاعفش العقوبة
-  const rolledBack = prev.lastSeenAt > 0 && now + CLOCK_TOLERANCE_MS < prev.lastSeenAt;
-  const rollbackMs = rolledBack ? Math.max(prev.rollbackMs, prev.lastSeenAt - now) : prev.rollbackMs;
-  const effectiveNow = Math.max(now, prev.lastSeenAt);
+  // ساعة مستقبلية غلط (+60 يوم) ثم تصحيحها كانت تقفل التجربة فورًا:
+  // علامة أبعد من يوم فوق دلوقتي وبلا أرضية موثوقة تسندها تُسحب ليوم
+  // واحد (نفس سقف الأنكور PH-14)، فالترجيع المحسوب ≤ يوم لا 60.
+  const trustedFloor = Number((globalThis as any).localStorage?.getItem('agri-trusted-time-floor')) || 0;
+  const prevSeen = prev.lastSeenAt > now + DAY_MS && trustedFloor < prev.lastSeenAt
+    ? now + DAY_MS : prev.lastSeenAt;
+  const rolledBack = prevSeen > 0 && now + CLOCK_TOLERANCE_MS < prevSeen;
+  const rollbackMs = rolledBack ? Math.max(Math.min(prev.rollbackMs, DAY_MS), prevSeen - now) : Math.min(prev.rollbackMs, DAY_MS);
+  const effectiveNow = Math.max(now, prevSeen);
   const daysFromClock = Math.floor((effectiveNow - trialStartMs) / DAY_MS);
   const consumedDays = Math.max(prev.consumedDays, daysFromClock, Math.floor(rollbackMs / DAY_MS));
   const next: ClockMark = { lastSeenAt: effectiveNow, consumedDays, rollbackMs };

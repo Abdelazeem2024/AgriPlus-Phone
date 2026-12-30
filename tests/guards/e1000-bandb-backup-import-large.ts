@@ -211,7 +211,7 @@ for (const mode of ['plain', 'encrypted', 'plain-json'] as const) {
   const after = storage.loadData();
   assert.strictEqual(after.license.licenseCode, 'CODE-CURRENT', 'تفعيل الجهاز الحالي فضل');
   assert.strictEqual(after.license.pendingLicenseCode, 'CODE-OTHER', 'كود الملف معلّق');
-  assert.strictEqual(after.settings.profitPassword, '', 'إعدادات الملف الشامل حرفياً');
+  assert.strictEqual(after.settings.profitPassword, profitHash, 'كلمة أرباح فارغة في الملف ما تمسحش الحالية (PDF-5)');
   // رجوع لحالة الاختبار
   assert.strictEqual(storage.saveData(seedData(), { allowEmpty: true, allowStaleWrite: true }), true);
   seedSideState();

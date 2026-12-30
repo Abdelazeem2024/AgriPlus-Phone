@@ -21,7 +21,7 @@ export interface ConsumeResult { cost: number; unknownQty: number; knownQty: num
 /** خصم كمية من الطبقات بالأقدم أولاً. المستقبلية (بعد asOfDate) خارج الاستهلاك. */
 export function consumeLayers(
   layers: InventoryLayer[], productId: string, quantity: number,
-  opts: { preferUnknown?: boolean; asOfDate?: string } = {}
+  opts: { preferUnknown?: boolean; asOfDate?: string; preferReceiptIds?: Set<string> } = {}
 ): ConsumeResult {
   let remaining = quantity;
   let cost = 0;
@@ -29,6 +29,12 @@ export function consumeLayers(
   let productLayers = sortLayersFifo(layers.filter(l => l.productId === productId && l.quantity > 0
     && !(/^\d{4}-\d{2}-\d{2}/.test(String(l.date || '')) && String(l.date) > asOf)));
   // تسوية لتحت فقط: المجهولة أولًا حتى لا تتحول المعروفة لصفر. البيع/التعديل FIFO صارم.
+  // مرتجع المندوب: طبقات استلام المندوب نفسه أولًا (FIFO داخلها) — تسعيره
+  // بـFIFO مخزن المحل كان يعمل دينًا وهميًا (PDF-4: خصم 120 بدل 130).
+  if (opts.preferReceiptIds && opts.preferReceiptIds.size) {
+    const src = (l: any) => opts.preferReceiptIds!.has(String(l.originReceiptId || l.receiptId || ''));
+    productLayers = [...productLayers.filter(src), ...productLayers.filter(l => !src(l))];
+  }
   if (opts.preferUnknown) {
     productLayers = [
       ...productLayers.filter(l => !isKnownUnitCost(l.unitCost, (l as any).costZeroKnown, (l as any).costUnknown)),
@@ -93,7 +99,8 @@ export function summarizeSlices(slices: CostSlice[] | undefined): { knownQty: nu
 export function previewLayerCost(
   layers: InventoryLayer[] | undefined,
   items: { productId: string; quantity: number }[],
-  asOfDate?: string
+  asOfDate?: string,
+  opts: { preferReceiptIds?: Set<string> } = {}
 ): { total: number; unitPrice: Map<string, number>; unknownQty: number; itemTotals: number[]; itemUnknownQty: number[] } {
   const clone = (layers || []).map(l => ({ ...l }));
   const unitPrice = new Map<string, number>();
@@ -103,7 +110,7 @@ export function previewLayerCost(
   let unknownQty = 0;
   for (const it of items) {
     const qty = Number(it.quantity) || 0;
-    const c = consumeLayers(clone, it.productId, qty, { asOfDate });
+    const c = consumeLayers(clone, it.productId, qty, { asOfDate, preferReceiptIds: opts.preferReceiptIds });
     total += c.cost;
     unknownQty += c.unknownQty;
     // B2: قيمة كل بند كما ستُحفظ بالظبط — الشاشة كانت تعرض سعر وحدة مقرّبًا

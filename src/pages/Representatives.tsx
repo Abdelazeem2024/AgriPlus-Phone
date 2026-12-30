@@ -6,13 +6,15 @@ import { useApp } from '../store/AppContext';
 import { repBalance, repBalanceCell, unlinkableRepRecords } from '../lib/repBalance';
 import type { Representative } from '../types';
 import { appAlert, appConfirm } from '../lib/dialogs';
+import NumberInput from '../components/NumberInput';
+import { localDateString } from '../lib/utils';
 
 export default function Representatives() {
   const { data, addRepresentative, updateRepresentative, deleteRepresentative } = useApp();
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Representative | null>(null);
-  const [form, setForm] = useState({ name: '', phone: '', company: '' });
+  const [form, setForm] = useState({ name: '', phone: '', company: '', openingBalance: 0, openingBalanceDate: localDateString() });
 
   const filtered = data.representatives.filter(r =>
     matchesSearch(search, r.name, r.phone, r.company)
@@ -23,13 +25,13 @@ export default function Representatives() {
 
   const openAdd = () => {
     setEditing(null);
-    setForm({ name: '', phone: '', company: '' });
+    setForm({ name: '', phone: '', company: '', openingBalance: 0, openingBalanceDate: localDateString() });
     setShowForm(true);
   };
 
   const openEdit = (r: Representative) => {
     setEditing(r);
-    setForm({ name: r.name, phone: r.phone, company: r.company || '' });
+    setForm({ name: r.name, phone: r.phone, company: r.company || '', openingBalance: r.openingBalance || 0, openingBalanceDate: r.openingBalanceDate || String(r.createdAt || '').slice(0, 10) || localDateString() });
     setShowForm(true);
   };
 
@@ -149,6 +151,10 @@ export default function Representatives() {
               placeholder="رقم الهاتف" className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
             <input value={form.company} onChange={e => setForm({ ...form, company: e.target.value })}
               placeholder="اسم الشركة" className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
+            <div className="flex gap-2">
+              <NumberInput step={0.01} value={form.openingBalance} onChange={(v: number) => setForm({ ...form, openingBalance: v })} placeholder="رصيد افتتاحي (إن وجد)" className="flex-1 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none focus:ring-2 focus:ring-secondary" />
+              <input type="date" value={form.openingBalanceDate} onChange={e => setForm({ ...form, openingBalanceDate: e.target.value })} className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 bg-transparent outline-none" />
+            </div>
             <div className="flex gap-3">
               <button type="submit" className="flex-1 bg-secondary text-white py-2.5 rounded-xl font-medium">حفظ</button>
               <button type="button" onClick={() => setShowForm(false)} className="flex-1 bg-slate-100 dark:bg-slate-700 py-2.5 rounded-xl">إلغاء</button>

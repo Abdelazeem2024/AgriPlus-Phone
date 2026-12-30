@@ -224,7 +224,7 @@ export function repOpeningRows(data: any, rep: { id: string; name?: string }): R
 }
 
 export interface ReceiptTotalMismatch { receiptId: string; date: string; lineTotal: number; totalValue: number; diff: number }
-export function repBalance(data: AppData, repId: string): { receivedValue: number; openingValue: number; openingUnknownQty: number; openingUnknownDocs: number; returnedValue: number; paid: number; cashPaid: number; bonusTotal: number; discountTotal: number; overpaid: number; balance: number; unknownCostQty: number; unknownCostDocs: number; returnsUnknownQty: number; returnsUnknownDocs: number; balanceKnown: boolean; receiptMismatches: ReceiptTotalMismatch[]; receiptMismatchTotal: number } {
+export function repBalance(data: AppData, repId: string): { receivedValue: number; openingValue: number; openingBalance: number; openingUnknownQty: number; openingUnknownDocs: number; returnedValue: number; paid: number; cashPaid: number; bonusTotal: number; discountTotal: number; overpaid: number; balance: number; unknownCostQty: number; unknownCostDocs: number; returnsUnknownQty: number; returnsUnknownDocs: number; balanceKnown: boolean; receiptMismatches: ReceiptTotalMismatch[]; receiptMismatchTotal: number } {
   const rep = (data.representatives || []).find((r: any) => r.id === repId);
   const receipts = (data.stockReceipts || []).filter((s: any) => belongsToRep(s, rep || { id: repId }, data));
   const returns = (data.representativeReturns || []).filter((r: any) => belongsToRep(r, rep || { id: repId }, data));
@@ -307,6 +307,10 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
   // المعتمدة نفسها، فتعديل المسودة/إلغاؤها/حذفها والدفعة الإضافية
   // وتصحيح التكلفة المجهولة والتصدير/الاستيراد كلها بتتحرك معاه تلقائيًا،
   // والدفعات للمندوب (كاش/مكافأة/خصم) تقلّله زي ما تقلّل دين الاستلام.
+  // BigSim (2026-12-30): رصيد المندوب الافتتاحي الصريح في الملف المشترك
+  // (rep-02 ‏+1500 وrep-04 ‏-400) كان بيستورد ويتسقط من كل رصيد/كشف/
+  // مساعد بصمت. موجب = مستحق للمندوب على المحل زي باقي الرصيد.
+  const openingBalance = Math.round((Number((rep as any)?.openingBalance) || 0) * 100) / 100;
   const openingRows = repOpeningRows(data, rep || { id: repId });
   const openingValue = Math.round(openingRows.reduce((s, r) => s + r.value, 0) * 100) / 100;
   const openingUnknownQty = Math.round(openingRows.reduce((s, r) => s + r.unknownQty, 0) * 100) / 100;
@@ -314,6 +318,7 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
   return {
     receivedValue,
     openingValue,
+    openingBalance,
     openingUnknownQty,
     openingUnknownDocs,
     returnedValue,
@@ -331,7 +336,7 @@ export function repBalance(data: AppData, repId: string): { receivedValue: numbe
     // مجهول أول المدة زي مجهول الاستلام: الرصيد «مش محسوب» مش رقم واثق ناقص
     // U-29: وفرق بنود/إجمالي الاستلام كمان يمنع الحكم الواثق
     balanceKnown: unknownCostQty === 0 && returnsUnknownQty === 0 && openingUnknownQty === 0 && receiptMismatches.length === 0,
-    balance: Math.round((openingValue + receivedValue - returnedValue - paid) * 100) / 100
+    balance: Math.round((openingBalance + openingValue + receivedValue - returnedValue - paid) * 100) / 100
   };
 }
 
@@ -525,4 +530,12 @@ export function unlinkableRepRecords(data: any): UnlinkableRepRecord[] {
     }
   }
   return out;
+}
+
+/** معرّفات مصادر بضاعة مندوب (استلاماته + مستندات أول مدة تحته) لتسعير مرتجعه */
+export function repSourceReceiptIds(data: any, rep: { id: string; name?: string }): Set<string> {
+  const ids = new Set<string>();
+  for (const rec of data?.stockReceipts || []) if (belongsToRep(rec, rep, data)) ids.add(String(rec.id));
+  for (const row of repOpeningRows(data, rep)) if (row.docId) ids.add(String(row.docId));
+  return ids;
 }

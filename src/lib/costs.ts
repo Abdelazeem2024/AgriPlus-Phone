@@ -112,5 +112,8 @@ export function summarizeCost(items: InvoiceItem[], products: Product[]): CostSu
     cost += d.cost; knownQty += d.knownQty; unknownQty += d.unknownQty;
     if (d.unknownQty > 0.00001) unknownItems += 1;
   }
-  return { cost: Math.round(cost * 100) / 100, unknownItems, unknownQty, knownQty };
+  // BigSim: التقريب لكل مستند كان بيتراكم (تكلفة مرتجعات +0.35 ومبيعات
+  // +1.59 على 20 ألف فاتورة). التكلفة الدقيقة هنا، والتقريب مرة واحدة
+  // عند الإجمالي/العرض — صف الفاتورة بيتنسق عند العرض أصلًا.
+  return { cost, unknownItems, unknownQty, knownQty };
 }

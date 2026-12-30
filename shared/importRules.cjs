@@ -26,9 +26,11 @@ __export(importValidation_exports, {
   importAliasProblems: () => importAliasProblems,
   importFileTooLarge: () => importFileTooLarge,
   importTooLargeMessage: () => importTooLargeMessage,
+  importValueLabel: () => importValueLabel,
   isNumericLike: () => isNumericLike,
   normalizeImportAliases: () => normalizeImportAliases,
   normalizeImportAmounts: () => normalizeImportAmounts,
+  parseImportNumber: () => parseImportNumber,
   sectionLabelAr: () => sectionLabelAr,
   validateImportData: () => validateImportData
 });
@@ -52,7 +54,6 @@ function normalizeDateStr(value) {
 
 // src/db/importValidation.ts
 var MONEY = "\u0631\u0642\u0645";
-var isNum = (v) => typeof v === "number" && Number.isFinite(v);
 var MAX_IMPORT_FILE_BYTES = 256 * 1024 * 1024;
 var IMPORT_SECTION_LABELS_AR = {
   customers: "\u0627\u0644\u0639\u0645\u0644\u0627\u0621",
@@ -119,11 +120,20 @@ function approxSerializedBytes(input, cap) {
 }
 var importFileTooLarge = (bytes) => Number.isFinite(bytes) && bytes > MAX_IMPORT_FILE_BYTES;
 var importTooLargeMessage = (bytes) => `\u0627\u0644\u0645\u0644\u0641 \u0643\u0628\u064A\u0631 \u062C\u062F\u0627\u064B (${Math.round(bytes / 1024 / 1024)} \u0645\u064A\u062C\u0627) \u2014 \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 ${MAX_IMPORT_FILE_BYTES / 1024 / 1024} \u0645\u064A\u062C\u0627. \u062F\u0647 \u063A\u0627\u0644\u0628\u0627\u064B \u0645\u0634 \u0645\u0644\u0641 \u0646\u0633\u062E\u0629 \u0645\u0646 \u0627\u0644\u0628\u0631\u0646\u0627\u0645\u062C.`;
-function numOrNull(v) {
-  if (v == null || v === "") return null;
-  const n = typeof v === "number" ? v : Number(String(v).replace(/,/g, ""));
+var DECIMAL_TEXT = /^[+-]?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?([eE][+-]?\d+)?$/;
+function parseImportNumber(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  if (!DECIMAL_TEXT.test(t)) return null;
+  const n = Number(t.replace(/,/g, ""));
   return Number.isFinite(n) ? n : null;
 }
+function numOrNull(v) {
+  if (v == null || v === "") return null;
+  return parseImportNumber(v);
+}
+var importValueLabel = (v) => typeof v === "number" && !Number.isFinite(v) || String(v) === "Infinity" || String(v) === "-Infinity" ? "\u0631\u0642\u0645 \u0643\u0628\u064A\u0631 \u062C\u062F\u064B\u0627" : String(v);
 var TOTAL_TOLERANCE = 0.01;
 function checkTotalMatches(problems, path, label, declared, computed) {
   if (declared == null || computed == null) return;
@@ -134,12 +144,12 @@ function checkTotalMatches(problems, path, label, declared, computed) {
     });
   }
 }
-var isNumericLike = (v) => isNum(v) || typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v));
+var isNumericLike = (v) => parseImportNumber(v) != null;
 function needNonNegative(problems, row, path, field, label) {
   const v = row?.[field];
   if (v == null) return;
-  const n = typeof v === "number" ? v : Number(String(v).replace(/,/g, ""));
-  if (Number.isFinite(n) && n < 0) problems.push({ path: `${path}.${field}`, message: `${label} \u0633\u0627\u0644\u0628 (${n}) \u2014 \u0645\u0631\u0641\u0648\u0636` });
+  const n = parseImportNumber(v);
+  if (n != null && n < 0) problems.push({ path: `${path}.${field}`, message: `${label} \u0633\u0627\u0644\u0628 (${n}) \u2014 \u0645\u0631\u0641\u0648\u0636` });
 }
 function needNumber(problems, row, path, field, label) {
   const v = row?.[field];
@@ -148,7 +158,7 @@ function needNumber(problems, row, path, field, label) {
     return;
   }
   if (v === void 0) return;
-  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} \xAB${String(v)}\xBB \u0645\u0634 ${MONEY}` });
+  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} \xAB${importValueLabel(v)}\xBB \u0645\u0634 ${MONEY}` });
 }
 function needRequiredMoney(problems, row, path, field, label) {
   const v = row?.[field];
@@ -156,7 +166,7 @@ function needRequiredMoney(problems, row, path, field, label) {
     problems.push({ path: `${path}.${field}`, message: `${label}: \u0645\u0641\u064A\u0634 \u0642\u064A\u0645\u0629 \u2014 \u062D\u0642\u0644 \u0641\u0644\u0648\u0633 \u0645\u0637\u0644\u0648\u0628 \u0641\u0627\u0636\u064A \u0628\u064A\u062A\u0635\u0641\u0651\u0631 \u0628\u0635\u0645\u062A\u060C \u0645\u0631\u0641\u0648\u0636` });
     return;
   }
-  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} \xAB${String(v)}\xBB \u0645\u0634 ${MONEY}` });
+  if (!isNumericLike(v)) problems.push({ path: `${path}.${field}`, message: `${label} \xAB${importValueLabel(v)}\xBB \u0645\u0634 ${MONEY}` });
 }
 function needRequiredNonNegative(problems, row, path, field, label, opts = {}) {
   const v = row?.[field];
@@ -166,7 +176,7 @@ function needRequiredNonNegative(problems, row, path, field, label, opts = {}) {
   }
   const n = numOrNull(v);
   if (n == null) {
-    problems.push({ path: `${path}.${field}`, message: `${label} \xAB${String(v)}\xBB \u0645\u0634 ${MONEY}` });
+    problems.push({ path: `${path}.${field}`, message: `${label} \xAB${importValueLabel(v)}\xBB \u0645\u0634 ${MONEY}` });
     return;
   }
   if (n < 0) problems.push({ path: `${path}.${field}`, message: `${label} \u0633\u0627\u0644\u0628 (${n}) \u2014 \u0645\u0631\u0641\u0648\u0636` });
@@ -276,6 +286,28 @@ function normalizeImportAliases(input) {
     }
     if (!adjs.length || Array.isArray(d.openingStockDocs)) delete d.openingInventoryAdjustments;
   }
+  if (Array.isArray(d.customerSettlements) && Array.isArray(d.invoices)) {
+    const invById = new Map(d.invoices.map((inv) => [String(inv?.id), inv]));
+    let repaired = 0;
+    d.customerSettlements = d.customerSettlements.map((s) => {
+      if (!s?.invoiceId) return s;
+      const inv = invById.get(String(s.invoiceId));
+      if (!inv) return s;
+      const cross = String(inv.customerId) !== String(s.customerId);
+      const early = s?.date && inv?.date && String(s.date).slice(0, 10) < String(inv.date).slice(0, 10);
+      if (cross || early) {
+        repaired++;
+        const { invoiceId: _i, invoiceNumber: _n, ...rest } = s;
+        return rest;
+      }
+      if (s.invoiceNumber != null && String(s.invoiceNumber) !== String(inv.number ?? "")) {
+        repaired++;
+        return { ...s, invoiceNumber: String(inv.number ?? "") };
+      }
+      return s;
+    });
+    if (repaired) d.__settlementLinksRepaired = repaired;
+  }
   return d;
 }
 function remappedForValidation(d) {
@@ -318,6 +350,21 @@ function validateImportData(input) {
     return [{ path: "customers", message: "\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0639\u0645\u0644\u0627\u0621 \u0641\u064A \u0627\u0644\u0645\u0644\u0641 \u0645\u0634 \u0642\u0627\u0626\u0645\u0629" }];
   }
   problems.push(...importAliasProblems(input));
+  {
+    const stack = [input];
+    const seen = /* @__PURE__ */ new Set();
+    let guard = 0;
+    while (stack.length && guard++ < 2e5) {
+      const v = stack.pop();
+      if (!v || typeof v !== "object" || seen.has(v)) continue;
+      seen.add(v);
+      for (const k of Object.keys(v)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") {
+          problems.push({ path: k, message: `\u0627\u0644\u0645\u0644\u0641 \u0641\u064A\u0647 \u0645\u0641\u062A\u0627\u062D \u062E\u0627\u0635 \xAB${k}\xBB \u2014 \u0645\u0631\u0641\u0648\u0636 \u0644\u062D\u0645\u0627\u064A\u0629 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A` });
+        } else stack.push(v[k]);
+      }
+    }
+  }
   input = normalizeImportAliases(input);
   const anySection = [
     "customers",
@@ -452,13 +499,32 @@ function validateImportData(input) {
         problems.push({ path: `collections[${i}]`, message: `${rowName(c, i, "\u062A\u062D\u0635\u064A\u0644")}: \u0627\u0644\u0639\u0645\u064A\u0644 \xAB${c.customerId}\xBB \u0645\u0634 \u0645\u0648\u062C\u0648\u062F` });
       }
     });
+    const invoiceById = new Map((d.invoices || []).map((inv) => [String(inv?.id), inv]));
     (d.customerSettlements || []).forEach((s, i) => {
-      const amt = Number(s?.amount);
-      if (!Number.isFinite(amt) || amt <= 0) {
+      const amt = parseImportNumber(s?.amount);
+      if (amt == null || amt <= 0) {
         problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, "\u062A\u0633\u0648\u064A\u0629 \u0639\u0645\u064A\u0644")}: \u0645\u0628\u0644\u063A \u0627\u0644\u062A\u0633\u0648\u064A\u0629 \u0644\u0627\u0632\u0645 \u064A\u0643\u0648\u0646 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0635\u0641\u0631 (${s?.amount})` });
+      } else if (Math.abs(amt * 100 - Math.round(amt * 100)) > 1e-4) {
+        problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, "\u062A\u0633\u0648\u064A\u0629 \u0639\u0645\u064A\u0644")}: \u0645\u0628\u0644\u063A \u0627\u0644\u062A\u0633\u0648\u064A\u0629 \u0628\u062E\u0627\u0646\u062A\u064A\u0646 \u0639\u0634\u0631\u064A\u062A\u064A\u0646 \u0628\u0633 (${s?.amount})` });
+      } else if (amt > 1e9) {
+        problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, "\u062A\u0633\u0648\u064A\u0629 \u0639\u0645\u064A\u0644")}: \u0645\u0628\u0644\u063A \u0627\u0644\u062A\u0633\u0648\u064A\u0629 \u0641\u0648\u0642 \u0627\u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0645\u0648\u062D (${s?.amount})` });
       }
       if (!s?.customerId || !customerIds.has(String(s.customerId))) {
         problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, "\u062A\u0633\u0648\u064A\u0629 \u0639\u0645\u064A\u0644")}: \u0627\u0644\u0639\u0645\u064A\u0644 \xAB${s?.customerId ?? ""}\xBB \u0645\u0634 \u0645\u0648\u062C\u0648\u062F` });
+      }
+      if (s?.invoiceId && !invoiceIds.has(String(s.invoiceId))) {
+        problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, "\u062A\u0633\u0648\u064A\u0629 \u0639\u0645\u064A\u0644")}: \u0645\u0631\u0628\u0648\u0637\u0629 \u0628\u0641\u0627\u062A\u0648\u0631\u0629 \u0645\u0634 \u0645\u0648\u062C\u0648\u062F\u0629 \xAB${s.invoiceId}\xBB` });
+      } else if (s?.invoiceId) {
+        const inv = invoiceById.get(String(s.invoiceId));
+        if (inv && String(inv.customerId) !== String(s.customerId)) {
+          problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, "\u062A\u0633\u0648\u064A\u0629 \u0639\u0645\u064A\u0644")}: \u0645\u0631\u0628\u0648\u0637\u0629 \u0628\u0641\u0627\u062A\u0648\u0631\u0629 \u0639\u0645\u064A\u0644 \u062A\u0627\u0646\u064A \u2014 \u0627\u0644\u0631\u0628\u0637 \u0644\u0627\u0632\u0645 \u064A\u0643\u0648\u0646 \u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u0646\u0641\u0633 \u0627\u0644\u0639\u0645\u064A\u0644` });
+        }
+        if (inv && s?.invoiceNumber != null && String(s.invoiceNumber) !== String(inv.number ?? "")) {
+          problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, "\u062A\u0633\u0648\u064A\u0629 \u0639\u0645\u064A\u0644")}: \u0631\u0642\u0645 \u0627\u0644\u0641\u0627\u062A\u0648\u0631\u0629 \u0627\u0644\u0645\u0631\u0628\u0648\u0637\u0629 (${s.invoiceNumber}) \u0645\u0634 \u0645\u0637\u0627\u0628\u0642 \u0644\u0631\u0642\u0645\u0647\u0627 \u0627\u0644\u062D\u0642\u064A\u0642\u064A (${inv.number})` });
+        }
+        if (inv && s?.date && inv?.date && String(s.date).slice(0, 10) < String(inv.date).slice(0, 10)) {
+          problems.push({ path: `customerSettlements[${i}]`, message: `${rowName(s, i, "\u062A\u0633\u0648\u064A\u0629 \u0639\u0645\u064A\u0644")}: \u062A\u0627\u0631\u064A\u062E \u0627\u0644\u062A\u0633\u0648\u064A\u0629 \u0642\u0628\u0644 \u062A\u0627\u0631\u064A\u062E \u0641\u0627\u062A\u0648\u0631\u062A\u0647\u0627 \u0627\u0644\u0645\u0631\u0628\u0648\u0637\u0629` });
+        }
       }
     });
     (d.returns || []).forEach((r, i) => {
@@ -711,7 +777,7 @@ function validateImportData(input) {
     const label = rowName(doc, i, "\u0628\u0636\u0627\u0639\u0629 \u0623\u0648\u0644 \u0627\u0644\u0645\u062F\u0629");
     if (doc?.lines !== void 0 && !Array.isArray(doc.lines)) {
       problems.push({ path: `${path}.lines`, message: `${label}: \u0633\u0637\u0648\u0631 \u0623\u0648\u0644 \u0627\u0644\u0645\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u0644\u0641 \u0645\u0634 \u0642\u0627\u0626\u0645\u0629 \u2014 \u0634\u0643\u0644 \u0627\u0644\u0633\u0637\u0648\u0631 \u062A\u0627\u0644\u0641\u060C \u0645\u0631\u0641\u0648\u0636` });
-    } else if (!Array.isArray(doc?.lines) || doc.lines.length === 0) {
+    } else if ((!Array.isArray(doc?.lines) || doc.lines.length === 0) && doc?.status !== "draft") {
       problems.push({ path: `${path}.lines`, message: `${label} \u0628\u0644\u0627 \u0633\u0637\u0648\u0631 \u2014 \u0645\u0641\u064A\u0634 \u0635\u0646\u0641 \u0648\u0627\u062D\u062F \u0641\u064A\u0647\u0627` });
     }
     if (doc?.adjustments !== void 0 && !Array.isArray(doc.adjustments)) {
@@ -734,7 +800,8 @@ function validateImportData(input) {
       }
     };
     (Array.isArray(doc?.lines) ? doc.lines : []).forEach((it, j) => {
-      checkOpeningLine(it, `${path}.lines[${j}]`, `${label}\u060C \u0633\u0637\u0631 ${j + 1}`);
+      const blankDraftLine = doc?.status === "draft" && it && typeof it === "object" && !String(it.productId || "").trim() && !String(it.productName || "").trim() && !(Number(it.quantity) > 0) && !(Number(it.unitCost) > 0);
+      if (!blankDraftLine) checkOpeningLine(it, `${path}.lines[${j}]`, `${label}\u060C \u0633\u0637\u0631 ${j + 1}`);
     });
     (Array.isArray(doc?.adjustments) ? doc.adjustments : []).forEach((adj, a) => {
       const ap = `${path}.adjustments[${a}]`;
@@ -769,6 +836,9 @@ function validateImportData(input) {
       problems.push({ path: `customers[${i}].name`, message: `\u0639\u0645\u064A\u0644 \u0631\u0642\u0645 ${i + 1}: \u0628\u0644\u0627 \u0627\u0633\u0645` });
     }
     needNumber(problems, c, `customers[${i}]`, "openingBalance", `${rowName(c, i, "\u0639\u0645\u064A\u0644")}: \u0627\u0644\u0631\u0635\u064A\u062F \u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D\u064A`);
+    if (c.openingBalanceDate != null && c.openingBalanceDate !== "" && !normalizeDateStr(c.openingBalanceDate)) {
+      problems.push({ path: `customers[${i}].openingBalanceDate`, message: `${rowName(c, i, "\u0639\u0645\u064A\u0644")}: \u062A\u0627\u0631\u064A\u062E \u0627\u0644\u0631\u0635\u064A\u062F \u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D\u064A \xAB${String(c.openingBalanceDate)}\xBB \u0645\u0634 \u062A\u0627\u0631\u064A\u062E \u062D\u0642\u064A\u0642\u064A` });
+    }
     if (repOrphan(c.representativeId)) {
       problems.push({ path: `customers[${i}].representativeId`, message: `${rowName(c, i, "\u0639\u0645\u064A\u0644")}: \u0627\u0644\u0645\u0646\u062F\u0648\u0628 \xAB${c.representativeId}\xBB \u0645\u0634 \u0645\u0648\u062C\u0648\u062F \u0641\u064A \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0645\u0646\u062F\u0648\u0628\u064A\u0646` });
     }
@@ -789,6 +859,12 @@ function validateImportData(input) {
     if (!r || typeof r !== "object") return;
     if (!String(r.name ?? "").trim()) {
       problems.push({ path: `representatives[${i}].name`, message: `\u0645\u0646\u062F\u0648\u0628 \u0631\u0642\u0645 ${i + 1}: \u0628\u0644\u0627 \u0627\u0633\u0645` });
+    }
+    if (r.openingBalance !== void 0) {
+      needNumber(problems, r, `representatives[${i}]`, "openingBalance", `${rowName(r, i, "\u0645\u0646\u062F\u0648\u0628")}: \u0627\u0644\u0631\u0635\u064A\u062F \u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D\u064A`);
+    }
+    if (r.openingBalanceDate != null && r.openingBalanceDate !== "" && !normalizeDateStr(r.openingBalanceDate)) {
+      problems.push({ path: `representatives[${i}].openingBalanceDate`, message: `${rowName(r, i, "\u0645\u0646\u062F\u0648\u0628")}: \u062A\u0627\u0631\u064A\u062E \u0627\u0644\u0631\u0635\u064A\u062F \u0627\u0644\u0627\u0641\u062A\u062A\u0627\u062D\u064A \xAB${String(r.openingBalanceDate)}\xBB \u0645\u0634 \u062A\u0627\u0631\u064A\u062E \u062D\u0642\u064A\u0642\u064A` });
     }
   });
   (d.products || []).forEach((p, i) => {
@@ -840,6 +916,7 @@ var MONEY_FIELDS = {
   stockReceipts: ["totalValue", "paidAmount", "costUnknownQty", "overpaidGap"],
   representativeReturns: ["totalValue", "totalCost"],
   customers: ["openingBalance"],
+  representatives: ["openingBalance"],
   products: ["purchasePrice", "salePrice", "currentStock", "minStock"],
   inventoryLayers: ["quantity", "unitCost"],
   openingStockDocs: ["approvedValue"],
@@ -861,9 +938,8 @@ function normalizeImportAmounts(d) {
     for (const row of rows) {
       if (!row || typeof row !== "object") continue;
       for (const f of fields) {
-        if (typeof row[f] === "string" && row[f].trim() !== "" && Number.isFinite(Number(row[f]))) {
-          row[f] = Number(row[f]);
-        }
+        const parsedRow = parseImportNumber(row[f]);
+        if (typeof row[f] === "string" && parsedRow != null) row[f] = parsedRow;
       }
       const itemFields = ITEM_MONEY[section];
       const itemRows = section === "openingStockDocs" ? row.lines : row.items;
@@ -871,9 +947,8 @@ function normalizeImportAmounts(d) {
         for (const it of itemRows) {
           if (!it || typeof it !== "object") continue;
           for (const f of itemFields) {
-            if (typeof it[f] === "string" && it[f].trim() !== "" && Number.isFinite(Number(it[f]))) {
-              it[f] = Number(it[f]);
-            }
+            const parsedItem = parseImportNumber(it[f]);
+            if (typeof it[f] === "string" && parsedItem != null) it[f] = parsedItem;
           }
         }
       }
@@ -889,9 +964,11 @@ function normalizeImportAmounts(d) {
   importAliasProblems,
   importFileTooLarge,
   importTooLargeMessage,
+  importValueLabel,
   isNumericLike,
   normalizeImportAliases,
   normalizeImportAmounts,
+  parseImportNumber,
   sectionLabelAr,
   validateImportData
 });

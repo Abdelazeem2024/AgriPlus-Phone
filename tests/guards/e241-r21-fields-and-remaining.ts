@@ -38,7 +38,7 @@ const exp = stripSecretsForExport({
 assert.strictEqual(Number((exp.invoices[0] as any).remaining), 100,
   'المتبقي = 500 − تحصيل 300 − مرتجع 100 = 100 (مش 400 من الحقل الممسوح)');
 const storage = read('src/db/storage.ts');
-assert.ok(/buildInvoicePaymentIndex\(\(data as any\)\.collections, \(data as any\)\.returns\)/.test(storage) && /invoiceRemainingFromIndex\(inv as any, index\)/.test(storage), 'Band B: التزامن بياخد المدفوع من التحصيلات عبر فهرس واحد (خطي مش تربيعي)');
+assert.ok(/buildInvoicePaymentIndex\(\(data as any\)\.collections, \(data as any\)\.returns, \(data as any\)\.customerSettlements\)/.test(storage) && /invoiceRemainingFromIndex\(inv as any, index\)/.test(storage), 'Band B: التزامن بياخد المدفوع من التحصيلات عبر فهرس واحد (خطي مش تربيعي)');
 assert.ok(!/const paid = Number\(inv\.paid\) \|\| 0;/.test(storage), 'ومبقاش بياخده من الحقل');
 // R31: الترحيل بقى جوّه `normalizeLegacyDates` (تطبيع تواريخ السلاش) — نفس النية:
 // المزامنة بتحصل عند التحميل، والصف القديم مايفضلش شايل رقم قديم.

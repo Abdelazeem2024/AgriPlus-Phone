@@ -319,6 +319,14 @@ public class UpdateInstallerPlugin extends Plugin {
         int apkVersion = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
             ? (int) info.getLongVersionCode()
             : info.versionCode;
+        try {
+            int installed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? (int) pm.getPackageInfo(getContext().getPackageName(), 0).getLongVersionCode()
+                : pm.getPackageInfo(getContext().getPackageName(), 0).versionCode;
+            if (apkVersion <= installed) {
+                return "إصدار التحديث (" + apkVersion + ") مش أحدث من المثبت (" + installed + ") — الرجوع لإصدار أقدم مرفوض";
+            }
+        } catch (Exception ignored) { }
         if (apkVersion != expectedVersionCode) {
             return "رقم إصدار الملف (" + apkVersion + ") مش زي البيان الموقّع (" + expectedVersionCode + ")";
         }

@@ -55,8 +55,10 @@ export default function RescueImport({ message, onRetryLoad }: {
     const lockLines = preview.lockChanges?.length
       ? '\n\nالأقفال اللي هتتبدّل:\n' + preview.lockChanges.map(l => '• ' + l).join('\n')
       : '';
+    const warnLines = preview.warnings?.length
+      ? '\n\nتنبيهات على بيانات الملف:\n' + preview.warnings.map(w => '• ' + w).join('\n') : '';
     const ok = appConfirm(
-      'الملف اللي اخترته فيه:\n' + lines.join('\n') + lockLines
+      'الملف اللي اخترته فيه:\n' + lines.join('\n') + lockLines + warnLines
       + '\n\nالاستيراد هيبدّل بيانات الجهاز باللي في الملف. تكمل؟'
     );
     if (!ok) return;

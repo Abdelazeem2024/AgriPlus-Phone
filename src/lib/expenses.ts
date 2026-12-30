@@ -6,6 +6,7 @@
  */
 import type { Expense } from '../types';
 import type { ProfitSummary } from './profit';
+import { moneyOverLimit, moneyLimitMessage } from './limits';
 
 export const EXPENSE_CATEGORIES = [
   'إيجار', 'مرتبات', 'كهرباء ومياه', 'نقل وشحن', 'صيانة', 'دعاية', 'أخرى'
@@ -24,6 +25,7 @@ export function validateExpense(input: {
   if (!Number.isFinite(amount) || amount <= 0) {
     return { ok: false, error: 'مبلغ المصروف لازم يكون أكبر من صفر.' };
   }
+  if (moneyOverLimit(amount)) return { ok: false, error: moneyLimitMessage('مبلغ المصروف', amount) };
   if (Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-9) {
     return { ok: false, error: 'مبلغ المصروف بخانتين عشريتين بس.' };
   }
