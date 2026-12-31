@@ -50,3 +50,35 @@ export async function saveFileOnDevice(
     return { success: false, message: e?.message || 'تعذّر حفظ الملف' };
   }
 }
+
+/** PDF-12: حفظ ملف كبير على أجزاء — Blob بالأجزاء على الويب، وكتابة
+ * متتابعة (write+append) على الهاتف، بلا نص كامل واحد. */
+export async function saveFilePartsOnDevice(
+  filename: string,
+  parts: string[],
+  opts?: { mime?: string; title?: string; dialogTitle?: string }
+): Promise<{ success: boolean; canceled?: boolean; message?: string }> {
+  const safeFilename = sanitizeExportFilename(filename);
+  if (isCapacitorNative()) {
+    const res = await writeAndShareExportFile({
+      filename: safeFilename,
+      dataParts: parts,
+      encoding: Encoding.UTF8,
+      title: opts?.title || safeFilename,
+      dialogTitle: opts?.dialogTitle
+    });
+    return { success: res.success, canceled: res.canceled, message: res.message };
+  }
+  try {
+    const blob = new Blob(parts, { type: opts?.mime || 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = safeFilename;
+    a.click();
+    URL.revokeObjectURL(url);
+    return { success: true };
+  } catch (e: any) {
+    return { success: false, message: e?.message || 'تعذّر حفظ الملف' };
+  }
+}

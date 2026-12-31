@@ -23,6 +23,7 @@
  *  كتابة صريحة بديلة أبداً عند فشل التشفير (U-24).
  */
 import { hashPassword, isHashedPassword, isDefaultPassword } from './password';
+import { Sha256 } from './sha256';
 
 export const BACKUP_FORMAT = 'agri-plus-backup';
 export const BACKUP_FORMAT_VERSION = 2;
@@ -155,14 +156,31 @@ export interface EncodeBackupOptions {
 }
 
 /**
- * يبني ملف النسخة من الحمولة الكاملة (JSON نص). بيرمي BackupEnvelopeError
- * مسمى عند غياب كلمة البرنامج أو فشل التشفير — مفيش رجوع صريح أبداً.
+ * PDF-12: يبني ملف النسخة من أجزاء الحمولة ويرجّع أجزاء الملف — بلا
+ * نص JSON كامل وبلا نص base64 كامل وبلا نص غلاف كامل في أي لحظة:
+ * البصمة تزايدية على الأجزاء، الضغط متدفق من Blob الأجزاء، وbase64
+ * على شرائح بايتات بمقاس الشريحة بالظبط. اللي بيتبقى في الذاكرة:
+ * بايتات الحمولة مرة واحدة (لازمة للضغط/التشفير) والمضغوط الأصغر.
+ * التشفير AES-GCM نفسه بيحتاج الحمولة المضغوطة كاملة في نداء واحد —
+ * دي بقية معمارية مسماة، مش مخفية. الناتج المجموع مطابق حرفيًا
+ * لصيغة الغلاف القديمة (نفس الهيدر والشرائح وبصماتها).
  */
-export async function encodeBackupEnvelope(innerJson: string, opts: EncodeBackupOptions): Promise<string> {
-  const plain = enc.encode(innerJson);
-  if (plain.length > MAX_BACKUP_PLAIN_BYTES) {
-    throw new BackupEnvelopeError('plain-too-large',
-      'بيانات المحل أكبر من سقف النسخة الواحدة الآمن — اعمل أرشفة للسنوات القديمة الأول من الإعدادات.');
+export async function encodeBackupEnvelopeParts(
+  innerParts: Iterable<string>, opts: EncodeBackupOptions
+): Promise<string[]> {
+  const byteChunks: Uint8Array[] = [];
+  const payloadHash = new Sha256();
+  let plainBytes = 0;
+  for (const part of innerParts) {
+    if (!part) continue;
+    const bytes = enc.encode(part);
+    byteChunks.push(bytes);
+    payloadHash.update(bytes);
+    plainBytes += bytes.length;
+    if (plainBytes > MAX_BACKUP_PLAIN_BYTES) {
+      throw new BackupEnvelopeError('plain-too-large',
+        'بيانات المحل أكبر من سقف النسخة الواحدة الآمن — اعمل أرشفة للسنوات القديمة الأول من الإعدادات.');
+    }
   }
   const header: BackupEnvelopeHeader = {
     format: BACKUP_FORMAT,
@@ -170,16 +188,38 @@ export async function encodeBackupEnvelope(innerJson: string, opts: EncodeBackup
     kind: opts.kind,
     createdAt: (opts.now || new Date()).toISOString(),
     compression: 'none',
-    plainBytes: plain.length,
-    payloadSha256: await sha256Hex(plain),
+    plainBytes,
+    payloadSha256: payloadHash.digestHex(),
     chunkCount: 0
   };
-  let payload = plain;
-  const gz = await gzip(plain);
-  if (gz && gz.length < plain.length) {
-    payload = gz;
-    header.compression = 'gzip';
+  const concat = (chunks: Uint8Array[], total: number): Uint8Array => {
+    if (chunks.length === 1) return chunks[0];
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.length; }
+    return out;
+  };
+  let payload: Uint8Array | null = null;
+  const CS = (globalThis as any).CompressionStream;
+  if (typeof CS === 'function' && plainBytes > 0) {
+    try {
+      const stream = new Blob(byteChunks as BlobPart[]).stream().pipeThrough(new CS('gzip'));
+      const reader = (stream as ReadableStream<Uint8Array>).getReader();
+      const gzChunks: Uint8Array[] = [];
+      let gzBytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) { gzChunks.push(value); gzBytes += value.length; }
+      }
+      if (gzBytes < plainBytes) {
+        payload = concat(gzChunks, gzBytes);
+        header.compression = 'gzip';
+      }
+    } catch { payload = null; }
   }
+  if (!payload) payload = concat(byteChunks, plainBytes);
+  byteChunks.length = 0;
   if (opts.kind !== 'plain') {
     const profitHash = String(opts.profitHash || '');
     if (!profitHash) {
@@ -247,17 +287,37 @@ export async function encodeBackupEnvelope(innerJson: string, opts: EncodeBackup
         'التشفير فشل على الجهاز ده — النسخة ما اتكتبتش خالص (مفيش كتابة صريحة بديلة). جرّب تاني أو اعمل نسخة عادية في مكان آمن.');
     }
   }
-  const b64 = bytesToBase64(payload);
+  // base64 على شرائح بايتات: 196608 بايت = 262144 حرف بالظبط، فمفيش
+  // نص base64 كامل بيتولد عشان يتقطع بعدها.
+  const chunkBytes = (CHUNK_CHARS / 4) * 3;
   const chunks: string[] = [];
   const chunkSha256: string[] = [];
-  for (let i = 0; i < b64.length; i += CHUNK_CHARS) {
-    const chunk = b64.slice(i, i + CHUNK_CHARS);
+  for (let i = 0; i < payload.length; i += chunkBytes) {
+    const chunk = bytesToBase64(payload.subarray(i, Math.min(i + chunkBytes, payload.length)));
     chunks.push(chunk);
-    chunkSha256.push(await sha256Hex(enc.encode(chunk)));
+    chunkSha256.push(new Sha256().update(enc.encode(chunk)).digestHex());
   }
   header.chunkCount = chunks.length;
-  // ترتيب المفاتيح مقصود: format أول حقل عشان الشمّ بلا تحليل كامل
-  return JSON.stringify({ ...header, chunkSha256, chunks });
+  // ترتيب المفاتيح مقصود: format أول حقل عشان الشمّ بلا تحليل كامل.
+  // التجميع بالأجزاء مطابق حرفيًا لـJSON.stringify({header, chunkSha256, chunks}).
+  const headJson = JSON.stringify(header).slice(0, -1)
+    + `,"chunkSha256":${JSON.stringify(chunkSha256)},"chunks":[`;
+  const parts: string[] = [headJson];
+  chunks.forEach((chunk, i) => {
+    if (i) parts.push(',');
+    parts.push(JSON.stringify(chunk));
+  });
+  parts.push(']}');
+  return parts;
+}
+
+/**
+ * يبني ملف النسخة من الحمولة الكاملة (JSON نص). بيرمي BackupEnvelopeError
+ * مسمى عند غياب كلمة البرنامج أو فشل التشفير — مفيش رجوع صريح أبداً.
+ * واجهة توافق: المسارات الحقيقية بتستخدم الأجزاء (PDF-12).
+ */
+export async function encodeBackupEnvelope(innerJson: string, opts: EncodeBackupOptions): Promise<string> {
+  return (await encodeBackupEnvelopeParts([innerJson], opts)).join('');
 }
 
 /** شمّ سريع: هل النص غلاف نسخة جديد؟ (بلا تحليل الحمولة) */

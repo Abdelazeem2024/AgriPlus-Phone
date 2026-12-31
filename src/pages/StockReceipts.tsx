@@ -32,6 +32,10 @@ export default function StockReceipts() {
   const [giftZero, setGiftZero] = useState(false);
   const [showProductList, setShowProductList] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // E1033: مفتاح نموذج الإضافة — يتولّد عند فتح النموذج ولا يتجدد بعد النجاح،
+  // فالضغطة التانية المُنتظرة بنفس المفتاح ما تسجّلش سجلًا تانيًا.
+  const [formRequestId, setFormRequestId] = useState(() => crypto.randomUUID());
+
 
   const list = (data.stockReceipts || [])
     .filter(r => matchesSearch(search, r.representativeName, r.notes))
@@ -80,6 +84,7 @@ export default function StockReceipts() {
   };
 
   const reset = () => {
+    setFormRequestId(crypto.randomUUID());
     setEditingId(null);
     setRepId('');
     setDate(localDateString());
@@ -95,6 +100,7 @@ export default function StockReceipts() {
   // B4/U-076: تعديل الاستلام من الواجهة — نفس النموذج، والمتجر يزامن
   // الطبقات والفرق والدفعة والمندوب والتاريخ.
   const openEdit = (r: any) => {
+    setFormRequestId(crypto.randomUUID());
     setEditingId(r.id);
     setRepId(r.representativeId || '');
     setDate(r.date || localDateString());
@@ -131,7 +137,8 @@ export default function StockReceipts() {
       items,
       date,
       notes,
-      paidAmount
+      paidAmount,
+      requestId: formRequestId
     } as any;
     const saved = editingId ? updateStockReceipt(editingId, payload) : addStockReceipt(payload);
     if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا // المتجر رفض (تكلفة/تاريخ/مبلغ) ورسالته ظاهرة

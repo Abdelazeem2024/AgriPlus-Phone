@@ -1,29 +1,31 @@
 import type {
   Customer, Representative, Product, Invoice, Collection, Return,
   StockReceipt, Payment, StockMovement, RepresentativeReturn,
-  CompanySettings, LicenseInfo, AuditLog, InventoryLayer, OpeningStockDoc, Expense
+  CompanySettings, LicenseInfo, AuditLog, InventoryLayer, OpeningStockDoc, Expense, RequestLedgerEntry
 } from '../types';
 import { decideSave, SAVE_REFUSED_MESSAGE } from '../lib/saveBaseline';
 import { generateId, normalizeDateStr, localDateString } from '../lib/utils';
 import { migrateLegacyPaidField, invoicePaidTotal, invoiceRemaining, legacyPaidOnInvoice, invoiceOverpaid, buildInvoicePaymentIndex, invoiceRemainingFromIndex, invoiceOverpaidFromIndex, legacyPaidFromIndex } from '../lib/invoicePayments';
 import { migrateLegacyReceiptPayments } from '../lib/receiptPayments';
-import { isCapacitorNative, loadFromCapacitor, saveToCapacitor, markCapacitorBaselineUnknown, isKeystoreDecryptError, KEYSTORE_DECRYPT_FAILED_MESSAGE, newWriteToken, getSessionBaseline as getCapacitorBaseline, getSessionBaselineToken as getCapacitorBaselineToken } from './capacitorDb';
+import { isCapacitorNative, loadFromCapacitor, saveToCapacitor, saveToCapacitorData, markCapacitorBaselineUnknown, isKeystoreDecryptError, KEYSTORE_DECRYPT_FAILED_MESSAGE, newWriteToken, getSessionBaseline as getCapacitorBaseline, getSessionBaselineToken as getCapacitorBaselineToken } from './capacitorDb';
 import { getMobileDeviceId, rememberLicenseWitness } from '../lib/mobileDeviceId';
-import { withIntegrity, verifyIntegrity, canonicalJson, computeIntegrityHash } from '../lib/dataIntegrity';
+import { withIntegrity, withIntegrityLegacy, verifyIntegrity, canonicalJson, computeIntegrityHash, computeIntegrityHashV2, INTEGRITY_V2_PREFIX, freezeDeep, isDeepFrozen } from '../lib/dataIntegrity';
 import { linkLegacyRows, type LegacyLinkReport } from '../lib/legacyLink';
 import { verifyMobileLicenseCode, readTransferLedgerCounts, mergeTransferLedgerCounts, readDaysAnchors, mergeDaysAnchors } from '../lib/mobileLicense';
 import { mergeUsedTransferTokens, mergeTransferredOut, readUsedTransferTokenHashes, readTransferredOut } from '../lib/licenseTransfer';
 // AGP-189 (r59): أنكور بداية التجربة — مصدر تاني أقدم من trialStart في الملف
 import { trialAnchorStartMs, hydrateTrialAnchor, readTrialAnchor, mergeTrialAnchor, monotonicNowMs } from '../lib/trialAnchor';
 import { validateImportData, describeImportProblems, normalizeImportAmounts, normalizeImportAliases, sectionLabelAr, type ImportProblem } from './importValidation';
-import { encodeBackupEnvelope, decodeBackupEnvelope, isBackupEnvelope, backupEnvelopeNeedsPassword, BackupEnvelopeError, type BackupKind } from '../lib/backupEnvelope';
+import { encodeBackupEnvelope, encodeBackupEnvelopeParts, decodeBackupEnvelope, isBackupEnvelope, backupEnvelopeNeedsPassword, BackupEnvelopeError, type BackupKind } from '../lib/backupEnvelope';
 import { invoiceSeqFloorByDay } from '../lib/utils';
 import { verifyPassword, isDefaultPassword } from '../lib/password';
-import { scrubInternalBackupJson, isEncryptedEnvelope, decryptTextAtRest, protectInternalBackupJson, unprotectInternalBackupJson, scrubCorruptRawText } from '../lib/atRestCrypto';
+import { scrubInternalBackupJson, isEncryptedEnvelope, decryptTextAtRest, protectInternalBackupJson, protectInternalBackupParts, encryptTextPartsAtRest, unprotectInternalBackupJson, scrubCorruptRawText } from '../lib/atRestCrypto';
+import { writeChunkedLocal, readChunkedLocal, deleteChunkedLocal, chunkedLocalBytes, isChunkKey, boundParts } from '../lib/chunkedLocalBackup';
 import { mergeLockAttempts } from '../lib/appLock';
 import { readProfitAttemptState, mergeProfitAttemptState } from '../lib/profitGate';
 import { sanitizeLogoSource } from '../lib/imageSources';
-import { rebuildMissingStock } from '../lib/importStockRebuild';
+import { stringifyJsonParts } from '../lib/jsonParts';
+import { rebuildMissingStock, reconcileStockLayers } from '../lib/importStockRebuild';
 import { licenseExpiryMs } from '../lib/licenseExpiry';
 
 /** AGP-091 (P-039 / U-042): رقم إصدار مخطط بيانات الهاتف.
@@ -82,11 +84,12 @@ function mirrorMetaJson(data: any): string {
   const counts: Record<string, number> = {};
   for (const k of ['customers', 'representatives', 'products', 'invoices', 'collections',
     'returns', 'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
-    'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements', 'customerSettlements']) {
+    'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements']) {
     counts[k] = Array.isArray(data?.[k]) ? data[k].length : 0;
   }
   const settings: any = { ...(data?.settings || {}) };
   delete settings.profitPassword;
+  delete settings.lastMobileBackupPasswordHash;
   delete settings.appLockPinHash;
   delete settings.inviteCode;
   const meta: any = {
@@ -156,12 +159,298 @@ export interface DataCeilingState {
   estimatedBytes: number;
   message: string;
 }
-export function estimateDataBytes(data: any): number {
+/**
+ * E1029+E1030 (بند 11): تقدير الحجم بمكوّنات جمعية صادقة.
+ * الأرضية (ذاكرة كائن لكل سجل) والهيكل (مفاتيح/كائنات/مصفوفات من
+ * مرور عام على كل قسم وسطر) تقديران لنفس كلفة الكائنات — بناخد
+ * الأكبر منهما عشان ما نعدّش الكائن مرتين. أما حمولة النصوص
+ * (شعار/صورة/اسم/ملاحظات/إعدادات) فهي بايتات حقيقية فوق كلفة
+ * الكائن، وبتتجمع دائمًا: كان التقدير الأكبر بين الأرضية ومجموع
+ * النصوص، فشعار +500,000 فوق أرضية 136.4 مليون أعاد فرق صفر
+ * وعدّى في الوضع الآمن. دلوقتي أي حرف نصي جديد يزوّد التقدير
+ * بحرفه بالضبط، فوق أي أرضية وفي محل صغير أو كبير على السواء.
+ */
+interface DataByteComponents {
+  floor: number; structural: number; stringBytes: number; estimate: number;
+  /** E1031: فائض الفروع النظامية المتخطاة فوق سقفها — لا إعفاء بلا حد */
+  skippedExcess: number; skippedStringExcess: number;
+}
+/** E1031 (بند 11): بايتات UTF-8 الحقيقية لا عدد حروف JS — شعار عربي
+ * 5000 حرف كان يزوّد التقدير 5000 وبايتاته 10000، فالسقف يتأخر مع
+ * نص عربي كثيف. بلا تخصيص TextEncoder على نصوص ضخمة. */
+export function utf8ByteLength(v: string): number {
+  let bytes = 0;
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < v.length) {
+      const d = v.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { bytes += 4; i++; }
+      else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+// أقسام/حقول نظامية محدودة لا تُحسب نموًّا للمستخدم في قياس النمو
+// **داخل سقفها**: التدقيق والحركات والطبقات مشتقة من العملية نفسها
+// (حذف/تصحيح بيولّدها)، والترخيص وكلمات المرور وبيانات النسخ حقول
+// محدودة لازم تفضل شغالة في الوضع الآمن (تفعيل/تعيين كلمة/نسخ
+// يومي). E1031: الإعفاء كان بلا حد — inviteCode/تجزئة استرجاع/أي
+// *Id/costSlices بـ500 ألف حرف عبر المتجر اتحفظت في الوضع الآمن.
+// دلوقتي كل فرع متخطى له سقف بايتات، وأي نص مفرد فوق 16384 بايت
+// داخل فرع متخطى فائضه نمو مهما كان الفرع، فلا باب بلا بوابة.
+const GROWTH_SKIP_TOP = new Set(['auditLogs', 'stockMovements', 'inventoryLayers', 'requestLedger',
+  'license', 'trialStart', 'trialPeriodDays', 'savedAt', 'revision', 'writeToken',
+  'integrityHash', 'schemaVersion']);
+const GROWTH_SKIP_KEYS = new Set(['id', 'createdAt', 'updatedAt', 'timestamp',
+  'savedAt', 'integrityHash', 'writeToken', 'profitPassword', 'profitRecoveryHash',
+  'appLockPinHash', 'inviteCode', 'lastMobileBackupDate', 'lastMobileBackupPasswordHash',
+  'licenseCode', 'pendingLicenseCode', 'machineId', 'requestId',
+  // شرائح التكلفة هوية محاسبية مشتقة يعيد النظام بناءها في تصحيح
+  // سعر/تكلفة — نصوصها (مصدر/تاريخ) مش نمو مستخدم داخل سقفها.
+  'costSlices']);
+const SKIPPED_STRING_CAP = 16384;
+function skippedAllowance(key: string, top: boolean): number {
+  if (top && key === 'auditLogs') return 5000 * 1024; // سقف التدقيق × كيلوبايت للسطر
+  if (top && key === 'requestLedger') return 4 * 1024 * 1024; // سجل منع تكرار محدود في المتجر
+  if (top && (key === 'stockMovements' || key === 'inventoryLayers')) return 8 * 1024 * 1024;
+  if (top && key === 'license') return 16384;
+  if (key === 'costSlices') return 65536;
+  if (key === 'inviteCode' || key === 'profitRecoveryHash' || key === 'profitPassword'
+    || key === 'appLockPinHash' || key === 'lastMobileBackupPasswordHash'
+    || key === 'licenseCode' || key === 'pendingLicenseCode') return 1024;
+  if (key === 'id' || key === 'requestId' || key === 'machineId' || key.endsWith('Id')) return 512;
+  return 1024;
+}
+function dataByteComponentsIterative(data: any, forGrowth = false): DataByteComponents {
+  // أرضية لكل سجل (ذاكرة كائنات JS) — سجل فارغ الشكل لسه بياكل ذاكرة
   const n = (k: string) => (Array.isArray(data?.[k]) ? data[k].length : 0);
-  return n('invoices') * 800 + n('collections') * 220 + n('returns') * 500
-    + n('stockMovements') * 180 + n('inventoryLayers') * 160 + n('auditLogs') * 220
+  const invoiceLines = (Array.isArray(data?.invoices) ? data.invoices : [])
+    .reduce((a: number, inv: any) => a + (Array.isArray(inv?.items) ? inv.items.length : 0), 0);
+  const floor = n('invoices') * 800 + invoiceLines * 140 + n('customerSettlements') * 220
+    + n('openingStockDocs') * 600 + n('collections') * 220 + n('returns') * 500
+    + (forGrowth ? 0 : n('stockMovements') * 180 + n('inventoryLayers') * 160 + n('auditLogs') * 220)
     + n('customers') * 260 + n('products') * 300 + n('stockReceipts') * 600
     + n('representativeReturns') * 500 + n('payments') * 220 + n('expenses') * 180;
+  let structural = 0;
+  let stringBytes = 0;
+  interface SkippedBranch { bytes: number; stringExcess: number; allowance: number }
+  const branches: SkippedBranch[] = [];
+  let scalarSkippedExcess = 0;
+  // مكدسات متوازية بلا كائن لكل عقدة — التقدير بيمر على المحل كله
+  // في كل حفظة، وتخصيص كائن لكل سجل كان بيبطّأ الحفظ نفسه.
+  const vStack: any[] = [data];
+  const keyStack: string[] = [''];
+  const topStack: boolean[] = [true];
+  const branchStack: Array<SkippedBranch | null> = [null];
+  const seen = new Set<any>();
+  const keyBytesCache = new Map<string, number>();
+  while (vStack.length) {
+    const v = vStack.pop();
+    const key = keyStack.pop()!;
+    const top = topStack.pop()!;
+    let branch = branchStack.pop()!;
+    if (forGrowth && !branch && key
+      && ((top && GROWTH_SKIP_TOP.has(key)) || GROWTH_SKIP_KEYS.has(key) || key.endsWith('Id'))) {
+      if (typeof v === 'string') {
+        // حقل نظامي مفرد: سقفه هو حدّه، وفائضه نمو مسمّى فورًا
+        const excess = utf8ByteLength(v) - skippedAllowance(key, top);
+        if (excess > 0) scalarSkippedExcess += excess;
+        continue;
+      }
+      if (v == null || typeof v !== 'object') continue;
+      branch = { bytes: 0, stringExcess: 0, allowance: skippedAllowance(key, top) };
+      branches.push(branch);
+    }
+    if (typeof v === 'string') {
+      const bytes = utf8ByteLength(v) + 2;
+      if (branch) {
+        branch.bytes += bytes;
+        if (bytes - 2 > SKIPPED_STRING_CAP) branch.stringExcess += bytes - 2 - SKIPPED_STRING_CAP;
+      } else stringBytes += bytes;
+      continue;
+    }
+    if (v == null || typeof v === 'number' || typeof v === 'boolean') {
+      if (branch) branch.bytes += 8; else structural += 8;
+      continue;
+    }
+    if (typeof v !== 'object') continue;
+    if (seen.has(v)) continue;
+    seen.add(v);
+    if (Array.isArray(v)) {
+      if (branch) branch.bytes += 16 + v.length * 8; else structural += 16 + v.length * 8;
+      for (let i = 0; i < v.length; i++) {
+        vStack.push(v[i]); keyStack.push(key); topStack.push(false); branchStack.push(branch);
+      }
+    } else {
+      if (branch) branch.bytes += 32; else structural += 32;
+      const isTop = v === data;
+      for (const k in v) {
+        const val = v[k];
+        if (val === undefined || typeof val === 'function' || typeof val === 'symbol') continue;
+        let kb = keyBytesCache.get(k);
+        if (kb === undefined) { kb = utf8ByteLength(k) + 4; keyBytesCache.set(k, kb); }
+        if (branch) branch.bytes += kb; else structural += kb;
+        // مفاتيح القسم العلوي تتوسم top عشان أقسام النظام تتخطى كلها
+        vStack.push(val); keyStack.push(k); topStack.push(isTop); branchStack.push(branch);
+      }
+    }
+  }
+  let skippedExcess = scalarSkippedExcess;
+  let skippedStringExcess = scalarSkippedExcess;
+  for (const b of branches) {
+    skippedExcess += Math.max(Math.max(0, b.bytes - b.allowance), b.stringExcess);
+    skippedStringExcess += b.stringExcess;
+  }
+  return {
+    floor, structural, stringBytes, skippedExcess, skippedStringExcess,
+    estimate: Math.max(floor, structural) + stringBytes + skippedExcess
+  };
+}
+
+/**
+ * بند 6: مكوّنات الحجم تفاضلياً — مكوّن كل كائن/صف مجمّد يتحسب مرة
+ * ويتخزن بهويته وسياقه، والحفظة تجمع مكوّنات الأقسام بلا مسح المحل.
+ * غير المجمّد يتحسب طازجاً ولا يدخل الكاش. النتيجة مطابقة للمسح
+ * التكراري القديم في بيانات البرنامج (لا كائنات مشتركة بين الأقسام —
+ * الاستيراد JSON والمتجر بينسخ الصفوف)؛ كائن مشترك برمجياً بين قسمين
+ * يُحسب في كل قسم: تقدير أشدّ لا أخفّ، فالسقف لا يتأخر أبداً.
+ */
+interface ByteComp {
+  structural: number; stringBytes: number;
+  skippedExcess: number; skippedStringExcess: number;
+  branchBytes: number; branchStringExcess: number;
+}
+const zeroComp = (): ByteComp => ({
+  structural: 0, stringBytes: 0, skippedExcess: 0, skippedStringExcess: 0,
+  branchBytes: 0, branchStringExcess: 0
+});
+const byteCompCache = new WeakMap<object, Map<string, ByteComp>>();
+const keyBytesMemo = new Map<string, number>();
+function keyBytes(k: string): number {
+  let kb = keyBytesMemo.get(k);
+  if (kb === undefined) { kb = utf8ByteLength(k) + 4; keyBytesMemo.set(k, kb); }
+  return kb;
+}
+function addComp(into: ByteComp, from: ByteComp): void {
+  into.structural += from.structural;
+  into.stringBytes += from.stringBytes;
+  into.skippedExcess += from.skippedExcess;
+  into.skippedStringExcess += from.skippedStringExcess;
+  into.branchBytes += from.branchBytes;
+  into.branchStringExcess += from.branchStringExcess;
+}
+function byteCompValue(
+  v: any, key: string, top: boolean, forGrowth: boolean,
+  inBranch: boolean, seen: Set<any>, depth: number
+): ByteComp {
+  const out = zeroComp();
+  if (forGrowth && !inBranch && key
+    && ((top && GROWTH_SKIP_TOP.has(key)) || GROWTH_SKIP_KEYS.has(key) || key.endsWith('Id'))) {
+    if (typeof v === 'string') {
+      const excess = utf8ByteLength(v) - skippedAllowance(key, top);
+      if (excess > 0) { out.skippedExcess = excess; out.skippedStringExcess = excess; }
+      return out;
+    }
+    if (v == null || typeof v !== 'object') return out;
+    const inner = byteCompValue(v, key, top, forGrowth, true, seen, depth);
+    out.skippedExcess = Math.max(
+      Math.max(0, inner.branchBytes - skippedAllowance(key, top)),
+      inner.branchStringExcess);
+    out.skippedStringExcess = inner.branchStringExcess;
+    return out;
+  }
+  if (typeof v === 'string') {
+    const bytes = utf8ByteLength(v) + 2;
+    if (inBranch) {
+      out.branchBytes = bytes;
+      if (bytes - 2 > SKIPPED_STRING_CAP) out.branchStringExcess = bytes - 2 - SKIPPED_STRING_CAP;
+    } else out.stringBytes = bytes;
+    return out;
+  }
+  if (v == null || typeof v === 'number' || typeof v === 'boolean') {
+    if (inBranch) out.branchBytes = 8; else out.structural = 8;
+    return out;
+  }
+  if (typeof v !== 'object') return out;
+  if (seen.has(v)) return out;
+  const frozen = isDeepFrozen(v);
+  const ctx = `${forGrowth ? 1 : 0}|${top ? 1 : 0}|${inBranch ? 1 : 0}|${key}`;
+  if (frozen) {
+    const cached = byteCompCache.get(v)?.get(ctx);
+    if (cached) { seen.add(v); return { ...cached }; }
+  }
+  if (depth > 100) {
+    // تداخل عميق مصنوع: المسح التكراري القديم بلا كاش ولا مكدس نداءات
+    const whole = dataByteComponentsIterative(
+      forGrowth ? { [key || 'x']: v } : v, forGrowth);
+    // تقريب آمن للعمق الشاذ: مكوّنات الكل كما هي (أشدّ لا أخفّ)
+    out.structural = whole.structural;
+    out.stringBytes = whole.stringBytes;
+    out.skippedExcess = whole.skippedExcess;
+    out.skippedStringExcess = whole.skippedStringExcess;
+    if (inBranch) {
+      out.branchBytes = out.structural + out.stringBytes;
+      out.structural = 0; out.stringBytes = 0;
+    }
+    return out;
+  }
+  seen.add(v);
+  if (Array.isArray(v)) {
+    const overhead = 16 + v.length * 8;
+    if (inBranch) out.branchBytes += overhead; else out.structural += overhead;
+    for (const item of v) {
+      addComp(out, byteCompValue(item, key, false, forGrowth, inBranch, seen, depth + 1));
+    }
+  } else {
+    if (inBranch) out.branchBytes += 32; else out.structural += 32;
+    for (const k in v) {
+      const val = v[k];
+      if (val === undefined || typeof val === 'function' || typeof val === 'symbol') continue;
+      if (inBranch) out.branchBytes += keyBytes(k); else out.structural += keyBytes(k);
+      addComp(out, byteCompValue(val, k, false, forGrowth, inBranch, seen, depth + 1));
+    }
+  }
+  if (frozen) {
+    let byCtx = byteCompCache.get(v);
+    if (!byCtx) { byCtx = new Map(); byteCompCache.set(v, byCtx); }
+    byCtx.set(ctx, { ...out });
+  }
+  return out;
+}
+function dataByteComponents(data: any, forGrowth = false): DataByteComponents {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return dataByteComponentsIterative(data, forGrowth);
+  }
+  const n = (k: string) => (Array.isArray(data?.[k]) ? data[k].length : 0);
+  const invoiceLines = (Array.isArray(data?.invoices) ? data.invoices : [])
+    .reduce((a: number, inv: any) => a + (Array.isArray(inv?.items) ? inv.items.length : 0), 0);
+  const floor = n('invoices') * 800 + invoiceLines * 140 + n('customerSettlements') * 220
+    + n('openingStockDocs') * 600 + n('collections') * 220 + n('returns') * 500
+    + (forGrowth ? 0 : n('stockMovements') * 180 + n('inventoryLayers') * 160 + n('auditLogs') * 220)
+    + n('customers') * 260 + n('products') * 300 + n('stockReceipts') * 600
+    + n('representativeReturns') * 500 + n('payments') * 220 + n('expenses') * 180;
+  const total = zeroComp();
+  total.structural = 32;
+  for (const k in data) {
+    const val = data[k];
+    if (val === undefined || typeof val === 'function' || typeof val === 'symbol') continue;
+    total.structural += keyBytes(k);
+    // seen لكل قسم: كائن مشترك بين قسمين يُحسب في كل قسم (أشدّ)
+    addComp(total, byteCompValue(val, k, true, forGrowth, false, new Set<any>([data]), 0));
+  }
+  return {
+    floor,
+    structural: total.structural,
+    stringBytes: total.stringBytes,
+    skippedExcess: total.skippedExcess,
+    skippedStringExcess: total.skippedStringExcess,
+    estimate: Math.max(floor, total.structural) + total.stringBytes + total.skippedExcess
+  };
+}
+export function estimateDataBytes(data: any): number {
+  return dataByteComponents(data).estimate;
 }
 export function getDataCeilingState(data: any): DataCeilingState {
   const invoices = Array.isArray(data?.invoices) ? data.invoices.length : 0;
@@ -170,16 +459,90 @@ export function getDataCeilingState(data: any): DataCeilingState {
   if (invoices >= DATA_SAFE_INVOICES || estimatedBytes >= DATA_SAFE_EST_BYTES) {
     return {
       level: 'safe', invoices, estimatedBytes,
-      message: `وضع آمن: البيانات وصلت سقف الحجم الآمن (${invoices} فاتورة، ~${mb} ميجا). القراءة والتصدير والأرشفة شغالين، وفواتير جديدة واقفة لحد ما تأرشف سنوات قديمة من الإعدادات — عشان البيع ما يقفش فجأة والبيانات ما تتعرّضش للخطر.`
+      message: `وضع آمن: البيانات وصلت سقف الحجم الآمن (${invoices} فاتورة، ~${mb} ميجا). القراءة والتصدير والحذف والأرشفة والتصحيح بلا نمو شغالين، وأي تسجيل جديد أو نمو في البيانات واقف لحد ما تأرشف سنوات قديمة من «الإعدادات ← أرشفة السنوات القديمة» — عشان الشغل ما يقفش فجأة والبيانات ما تتعرّضش للخطر.`
     };
   }
   if (invoices >= DATA_WARN_INVOICES || estimatedBytes >= DATA_WARN_EST_BYTES) {
     return {
       level: 'warn', invoices, estimatedBytes,
-      message: `تنبيه حجم: البيانات قربت من سقف الحجم الآمن (${invoices} فاتورة، ~${mb} ميجا). اعمل نسخة احتياطية وأرشف السنوات القديمة من الإعدادات قبل ما توصل للسقف.`
+      message: `تنبيه حجم: البيانات قربت من سقف الحجم الآمن (${invoices} فاتورة، ~${mb} ميجا). اعمل نسخة احتياطية وأرشف السنوات القديمة من «الإعدادات ← أرشفة السنوات القديمة» قبل ما توصل للسقف ويقف التسجيل الجديد.`
     };
   }
   return { level: 'ok', invoices, estimatedBytes, message: '' };
+}
+
+/**
+ * E1029+E1030 (بند 11): نمو البيانات من أي باب — مش فاتورة جديدة بس.
+ * مصروف/تحصيل جديد وتعديل كمية فاتورة 1←50 كانوا بيعدّوا في الوضع
+ * الآمن، وبعده نمو النصوص بالتعديل (شعار +500k واسم/ملاحظات 5000
+ * وملاحظة مصروف +500) عدّى لأن فرق البايتات اختفى تحت أرضية
+ * السجلات. النمو دلوقتي جمعي بمكوّناته: سجل جديد في أي قسم (عدا
+ * المشتق)، أو كمية بنود أكبر، أو أي حرف نصي مستخدم جديد (شعار/
+ * صورة/اسم/ملاحظات/إعدادات — بلا حد مادي يبتلع الصغير المتكرر)،
+ * أو قفزة هيكلية/أرضية مادية. الحذف والأرشفة والتصدير والتصحيح
+ * بلا نمو نصي (سعر/مبلغ/تقصير اسم) والتدقيق والترخيص وكلمة
+ * الأرباح مش نمو ويفضلوا شغالين في الوضع الآمن.
+ */
+export interface DataGrowth {
+  grows: boolean; byteDelta: number; stringDelta: number;
+  structuralDelta: number; floorDelta: number;
+  countIncrease: number; quantityIncrease: number;
+  /** E1031: نمو فائض الفروع المتخطاة فوق سقفها، أيًّا كان الحقل */
+  skippedDelta: number; skippedStringDelta: number;
+}
+export function measureDataGrowth(previous: any, next: any): DataGrowth {
+  let countIncrease = 0;
+  let countDecrease = 0;
+  const keys = new Set([...Object.keys(previous || {}), ...Object.keys(next || {})]);
+  for (const k of keys) {
+    // أقسام مشتقة داخلية: تقسيم طبقة في تعديل فاتورة أو حركة مخزون
+    // في تصحيح مش نمو سجلات — نموها الحقيقي بيبان في الكمية/الحجم.
+    if (k === 'auditLogs' || k === 'inventoryLayers' || k === 'stockMovements') continue;
+    const a = Array.isArray(previous?.[k]) ? previous[k].length : 0;
+    const b = Array.isArray(next?.[k]) ? next[k].length : 0;
+    if (b > a) countIncrease += b - a;
+    if (a > b) countDecrease += a - b;
+  }
+  const qtyOf = (d: any): number => {
+    let q = 0;
+    const scanItems = (rows: any, field: string) => {
+      for (const r of rows || []) for (const it of r?.[field] || []) q += Number(it?.quantity) || 0;
+    };
+    scanItems(d?.invoices, 'items');
+    scanItems(d?.returns, 'items');
+    scanItems(d?.representativeReturns, 'items');
+    scanItems(d?.stockReceipts, 'items');
+    for (const doc of d?.openingStockDocs || []) {
+      for (const l of doc?.lines || []) q += Number(l?.quantity) || 0;
+      for (const adj of doc?.adjustments || []) for (const l of adj?.lines || []) q += Number(l?.quantity) || 0;
+    }
+    return q;
+  };
+  const quantityIncrease = qtyOf(next) - qtyOf(previous);
+  // زيادة رصيد مخزون بلا سجل جديد (جرد لفوق/اعتماد أول مدة/دفعة
+  // إضافية) نمو برضه — إلا لو العملية حذف سجل بيرجّع بضاعة للرف.
+  const stockOf = (d: any) => (d?.products || [])
+    .reduce((a: number, x: any) => a + (Number(x?.currentStock) || 0), 0);
+  const stockIncrease = stockOf(next) - stockOf(previous);
+  const prevBytes = dataByteComponents(previous, true);
+  const nextBytes = dataByteComponents(next, true);
+  const byteDelta = nextBytes.estimate - prevBytes.estimate;
+  const stringDelta = nextBytes.stringBytes - prevBytes.stringBytes;
+  const structuralDelta = nextBytes.structural - prevBytes.structural;
+  const floorDelta = nextBytes.floor - prevBytes.floor;
+  const skippedDelta = nextBytes.skippedExcess - prevBytes.skippedExcess;
+  const skippedStringDelta = nextBytes.skippedStringExcess - prevBytes.skippedStringExcess;
+  return {
+    grows: countIncrease > 0 || quantityIncrease > 0.00001 || stringDelta > 0
+      || structuralDelta > 4096 || floorDelta > 4096
+      // E1031: نص ضخم في حقل متخطى نمو بأي زيادة فوق سقفه، وقفزة
+      // هيكلية مادية في فرع متخطى (شرائح/حركات مصنوعة) نمو برضه —
+      // التصحيح المشروع (سطر تدقيق/طبقة/شريحة صغيرة) تحت الحدين.
+      || skippedStringDelta > 0 || skippedDelta > 4096
+      || (stockIncrease > 0.00001 && countDecrease === 0),
+    byteDelta, stringDelta, structuralDelta, floorDelta, countIncrease, quantityIncrease,
+    skippedDelta, skippedStringDelta
+  };
 }
 
 /**
@@ -223,6 +586,8 @@ export interface AppData {
   settings: CompanySettings;
   license: LicenseInfo;
   auditLogs: AuditLog[];
+  /** E1033-Residual: سجل منع تكرار محفوظ (شواهد إنشاء/تعديل/حذف) — يسافر في الشامل */
+  requestLedger?: RequestLedgerEntry[];
   trialStart: string;
   /** مدة التجربة بالأيام — بتتحدد مرة واحدة عند إنشاء البيانات (٣٠ للجديد، والغايب = ١٠ للقديم) */
   trialPeriodDays?: number;
@@ -263,6 +628,7 @@ export function getDefaultData(): AppData {
     settings: { ...defaultSettings },
     license: { ...defaultLicense },
     auditLogs: [],
+    requestLedger: [],
     trialStart: new Date().toISOString(),
     trialPeriodDays: 30
   };
@@ -495,7 +861,7 @@ function advanceForWrite(data: AppData, floorRevision = 0): AppData {
     writeToken: newWriteToken(),
     schemaVersion: preservedSchemaVersion(data)
   };
-  return sealForNewWrite(syncInvoiceRemaining(out)) as AppData;
+  return sealForNewWrite(reconcileStockLayers(syncInvoiceRemaining(out))) as AppData;
 }
 
 /** نسخة الفائز عند التحميل: مخطط معلَّم + ختم معاد، بلا تقديم وقت/إصدار */
@@ -521,10 +887,12 @@ async function finalizeAfterLicense(data: AppData): Promise<AppData> {
     if (startupSealed.has(out) || integrityUnverified) return out;
     const hash = (out as any)?.integrityHash;
     if (!hash || hash === 'unverified') return out;
-    const computed = computeIntegrityHash(out);
-    if (computed === hash) { startupSealed.add(out); return out; }
-    const sealed = { ...(out as any), integrityHash: computed };
-    startupSealed.add(sealed);
+    // التحقق بصيغة الختم نفسه (v2 شجري أو legacy) — إعادة حساب
+    // صيغة بعينها كانت تبدّل الختم كل فتح. اختلاف = تطبيع غيّر
+    // المحتوى، فيُختم v2 على الجديد.
+    if (verifyIntegrity(out) === 'ok') { startupSealed.add(out); return out; }
+    const sealed = withIntegrity(out as any) as AppData;
+    startupSealed.add(sealed as object);
     return sealed;
   }
   return finalizeWinner(out);
@@ -585,7 +953,7 @@ export function listCorruptRescueKeys(): string[] {
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && k.startsWith(CORRUPT_RESCUE_PREFIX)) keys.push(k);
+      if (k && k.startsWith(CORRUPT_RESCUE_PREFIX) && !isChunkKey(k)) keys.push(k);
     }
   } catch { /* ignore */ }
   return keys.sort().reverse();
@@ -637,11 +1005,12 @@ export function listRecoveryBackups(): RecoveryBackupInfo[] {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
       if (!k) continue;
+      if (isChunkKey(k)) continue;
       const kind = auxBackupKind(k);
       if (!kind) continue;
       out.push({
         key: k, kind, at: auxBackupAt(k, kind),
-        bytes: String(localStorage.getItem(k) || '').length
+        bytes: chunkedLocalBytes(localStorage, k)
       });
     }
   } catch { /* تخزين مقفول */ }
@@ -652,7 +1021,7 @@ export function listRecoveryBackups(): RecoveryBackupInfo[] {
 export function pruneAuxiliaryBackups(keepKey?: string): string[] {
   const removed: string[] = [];
   const drop = (key: string) => {
-    try { localStorage.removeItem(key); removed.push(key); } catch { /* ignore */ }
+    try { deleteChunkedLocal(localStorage, key); removed.push(key); } catch { /* ignore */ }
   };
   // سقف العدد لكل نوع
   for (const kind of Object.keys(AUX_BACKUP_CAPS) as RecoveryBackupKind[]) {
@@ -678,6 +1047,17 @@ export function pruneAuxiliaryBackups(keepKey?: string): string[] {
     if (b.key === keepKey || newestPerKind.has(b.key)) continue;
     total -= b.bytes;
     drop(b.key);
+  }
+  // E1037: الميزانية سقف صلب — لو لسه فوقها، أحدث recovery/corrupt
+  // بتتضحّى (pre-update وkeepKey محميين: دي نسخة الرجوع من التحديث)
+  if (total > AUX_BACKUP_BUDGET_BYTES) {
+    for (const b of oldestFirst) {
+      if (total <= AUX_BACKUP_BUDGET_BYTES) break;
+      if (b.key === keepKey || b.kind === 'pre-update') continue;
+      if (!listRecoveryBackups().some(x => x.key === b.key)) continue;
+      total -= b.bytes;
+      drop(b.key);
+    }
   }
   return removed;
 }
@@ -806,7 +1186,9 @@ export function loadData(): AppData {
       const originalHash = (parsed as any)?.integrityHash;
       try {
         if (originalHash && originalHash !== 'unverified' && !integrityUnverified) {
-          normalizedHash = computeIntegrityHash(memoryCache);
+          normalizedHash = String(originalHash).startsWith(INTEGRITY_V2_PREFIX)
+            ? computeIntegrityHashV2(memoryCache)
+            : computeIntegrityHash(memoryCache);
           contentChanged = contentChanged || normalizedHash !== originalHash;
         } else {
           contentChanged = contentChanged
@@ -899,7 +1281,7 @@ export async function flushMigrationToDisk(): Promise<boolean> {
     console.error('ترحيل المخطط لم يُحفظ على القرص', migErr);
   }
   try {
-    if (isCapacitorNative()) await saveToCapacitor(JSON.stringify(memoryCache));
+    if (isCapacitorNative()) await saveToCapacitorData(memoryCache);
   } catch (migErr) {
     ok = false;
     if (!lastLoadWarning) {
@@ -1122,7 +1504,7 @@ export function isQuarantinePendingAck(): boolean { return quarantinePendingAck;
 
 const DATA_SECTIONS = ['customers', 'representatives', 'products', 'invoices', 'collections',
   'returns', 'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
-  'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements'] as const;
+  'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements', 'requestLedger'] as const;
 
 function quarantineInvalidRows(d: any): any {
   if (!d || typeof d !== 'object' || Array.isArray(d)) return d;
@@ -1216,6 +1598,8 @@ export function normalizeData(
     stockReceipts: section('stockReceipts'),
     payments: section('payments'),
     auditLogs: section('auditLogs'),
+    requestLedger: section('requestLedger').filter((e: any) => e && typeof e.k === 'string' && e.k
+      && typeof e.f === 'string').map((e: any) => ({ k: String(e.k), f: String(e.f), at: String(e.at || '') })),
     openingStockDocs: section('openingStockDocs').map((doc: any) => ({
       ...doc,
       lines: doc?.lines || [],
@@ -1248,7 +1632,7 @@ export function normalizeData(
   // المخزون undefined وأول بيع بعده مجهول التكلفة — إعادة بناء الرف
   // والطبقات من المستندات هنا في مسار التطبيع المشترك (استيراد+تحميل)،
   // بلا لمس تكلفة أي بيع قديم مختومة.
-  const out = rebuildMissingStock(sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyReceiptPayments(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged)))))));
+  const out = reconcileStockLayers(rebuildMissingStock(sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyReceiptPayments(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged))))))));
   // U-042: التاريخ المستحيل بيبقى زي ما هو (مفيش تخمين) بس لازم يوصل
   // للمستخدم على كل مسار تحميل — تقرير المرآة بيتعرض من loadData، وتقرير
   // القاعدة كان بيضيع لأن لافتة التواريخ بتتاخد قبل loadDataAsync. هنا
@@ -1361,8 +1745,7 @@ export async function enforceLicenseIntegrity(
   const lic = data.license;
   if (!lic?.activated) return data;
   if (!lic.licenseCode) {
-    data.license = { activated: false, type: 'trial', machineId: lic.machineId || '' };
-    return data;
+    return { ...data, license: { activated: false, type: 'trial', machineId: lic.machineId || '' } } as AppData;
   }
   try {
     // بنتحقق بهوية الجهاز الحالية المثبَّتة، مش بالمعرّف المحفوظ جوه الملف —
@@ -1372,26 +1755,27 @@ export async function enforceLicenseIntegrity(
     if (!res.valid) {
       // نحتفظ بالكود المخزَّن (للتشخيص) لكن لا نثق به، ونحفظ سبب الرفض
       lastLicenseWarning = res.message;
-      data.license = { activated: false, type: 'trial', machineId: deviceId, licenseCode: lic.licenseCode };
-      return data;
+      return { ...data, license: { activated: false, type: 'trial', machineId: deviceId, licenseCode: lic.licenseCode } } as AppData;
     }
     lastLicenseWarning = null;
-    data.license = {
+    const nextLic = {
       ...lic,
       activated: true,
       type: res.type || lic.type,
       expiresAt: res.expiresAt,
       licenseCode: lic.licenseCode
     };
+    // لا تغيير فعلي = نفس الكائن بهويته (لا إعادة ختم ولا كسر كاش)
+    if (JSON.stringify(nextLic) === JSON.stringify(lic)) return data;
+    return { ...data, license: nextLic } as AppData;
   } catch {
     // PH-35: فشل قراءة/تحقق (ملف تالف، صلاحيات، قراءة فاشلة) مش ترخيص غير صالح.
     // قبل كده كان بيحوّل الحالة لتجربة ويمسح الكود المحفوظ، فيصحى محل دافع
     // نسخة تجريبية بسبب خطأ عابر — والحالة المتدهورة دي كانت بتتحفظ.
     // دلوقتي: الكود وآخر حالة موثوقة بيفضلوا، والمستخدم بيشوف رسالة إعادة محاولة.
     lastLicenseWarning = 'تعذّر التحقق من الترخيص دلوقتي (فشل قراءة). الترخيص المحفوظ ما اتغيّرش — أعد فتح البرنامج، ولو الرسالة فضلت ابعت الرسالة دي للدعم.';
-    data.license = { ...lic, licenseCode: lic.licenseCode };
+    return data;
   }
-  return data;
 }
 
 /**
@@ -1456,13 +1840,14 @@ export function sameContentIgnoringSecrets(a: AppData, b: AppData): boolean {
  * القاعدة الكاملة لما تتكتب فوقها — تجزئات القفل/الأرباح وكود الدعوة
  * بترجع من نسخة القاعدة، والترخيص بيعالجه preferredLicense.
  */
-function mergeSecretsFromDatabase(winner: AppData, dbData: AppData): void {
+function mergeSecretsFromDatabase(winner: AppData, dbData: AppData): AppData {
   const w: any = winner.settings || {};
   const d: any = dbData.settings || {};
+  let next: any = null;
   for (const k of ['appLockPinHash', 'profitPassword', 'profitRecoveryHash', 'inviteCode']) {
-    if (!w[k] && d[k]) w[k] = d[k];
+    if (!w[k] && d[k]) { if (!next) next = { ...w }; next[k] = d[k]; }
   }
-  winner.settings = w;
+  return next ? ({ ...winner, settings: next } as AppData) : winner;
 }
 
 export function loadDataAsync(): Promise<AppData> {
@@ -1487,7 +1872,7 @@ function seedWitnessFromLoaded(data: AppData): void {
 }
 
 async function loadDataAsyncInner(): Promise<AppData> {
-  const local = loadData();
+  let local = loadData();
   // AGP-191: هل الحمولة الجاية من قاعدة الهاتف كانت تالفة واتعملت لها نسخة إنقاذ؟
   let nativeRescued = false;
   // AGP-189: أنكور التجربة في Documents بيتحدّث ويتقرأ بعد التحميل وقبل أي حساب
@@ -1524,8 +1909,8 @@ async function loadDataAsyncInner(): Promise<AppData> {
         if (compareDataVersion(local, sqliteRaw) > 0) {
           await keepRecoveryCopy('sqlite', sqliteRaw);
           const lic = preferredLicense(sqliteRaw, local);
-          if (lic) local.license = lic;
-          mergeSecretsFromDatabase(local, sqliteRaw);
+          if (lic) local = { ...local, license: lic } as AppData;
+          local = mergeSecretsFromDatabase(local, sqliteRaw);
           seedWitnessFromLoaded(local);
           memoryCache = await finalizeAfterLicense(local);
           try { await (window as any).electronAPI.dbSave(withDeviceStateForDesktop(memoryCache), { baselineSavedAt: sessionBaselineSavedAt }); } catch { /* المرآة هي الأصل هنا */ }
@@ -1539,9 +1924,9 @@ async function loadDataAsyncInner(): Promise<AppData> {
           await keepRecoveryCopy('local', local);
         }
         const lic = preferredLicense(local, sqliteData);
-        if (lic) sqliteData.license = lic;
-        seedWitnessFromLoaded(sqliteData);
-        memoryCache = await finalizeAfterLicense(sqliteData);
+        const sqliteWinner = lic ? ({ ...sqliteData, license: lic } as AppData) : sqliteData;
+        seedWitnessFromLoaded(sqliteWinner);
+        memoryCache = await finalizeAfterLicense(sqliteWinner);
         writeMirrorIfChanged(memoryCache);
         setSessionBaselineExact(memoryCache);
         externalChangeNotice = null;
@@ -1603,7 +1988,7 @@ async function loadDataAsyncInner(): Promise<AppData> {
         if (countRecords(parsed) === 0 && countRecords(local) > 0) {
           seedWitnessFromLoaded(local);
           memoryCache = await finalizeAfterLicense(local);
-          try { await saveToCapacitor(JSON.stringify(memoryCache)); } catch { /* المرآة هي الأصل هنا */ }
+          try { await saveToCapacitorData(memoryCache); } catch { /* المرآة هي الأصل هنا */ }
           writeMirrorIfChanged(memoryCache);
           setSessionBaselineExact(memoryCache);
           externalChangeNotice = null;
@@ -1612,11 +1997,11 @@ async function loadDataAsyncInner(): Promise<AppData> {
         if (compareDataVersion(local, parsedRaw) > 0) {
           await keepRecoveryCopy('sqlite', parsedRaw);
           const lic = preferredLicense(parsedRaw, local);
-          if (lic) local.license = lic;
-          mergeSecretsFromDatabase(local, parsedRaw);
+          if (lic) local = { ...local, license: lic } as AppData;
+          local = mergeSecretsFromDatabase(local, parsedRaw);
           seedWitnessFromLoaded(local);
           memoryCache = await finalizeAfterLicense(local);
-          try { await saveToCapacitor(JSON.stringify(memoryCache)); } catch { /* المرآة هي الأصل هنا */ }
+          try { await saveToCapacitorData(memoryCache); } catch { /* المرآة هي الأصل هنا */ }
           writeMirrorIfChanged(memoryCache);
           setSessionBaselineExact(memoryCache);
           externalChangeNotice = null;
@@ -1626,9 +2011,9 @@ async function loadDataAsyncInner(): Promise<AppData> {
           await keepRecoveryCopy('local', local);
         }
         const lic = preferredLicense(local, parsed);
-        if (lic) parsed.license = lic;
-        seedWitnessFromLoaded(parsed);
-        memoryCache = await finalizeAfterLicense(parsed);
+        const parsedWinner = lic ? ({ ...parsed, license: lic } as AppData) : parsed;
+        seedWitnessFromLoaded(parsedWinner);
+        memoryCache = await finalizeAfterLicense(parsedWinner);
         writeMirrorIfChanged(memoryCache);
         setSessionBaselineExact(memoryCache);
         externalChangeNotice = null;
@@ -1645,7 +2030,7 @@ async function loadDataAsyncInner(): Promise<AppData> {
         // الهاتف بعد — ننقلها إليها الآن حتى لا تُفقَد
         seedWitnessFromLoaded(local);
         memoryCache = await finalizeAfterLicense(local);
-        try { await saveToCapacitor(JSON.stringify(memoryCache)); } catch { /* المرآة هي الأصل هنا */ }
+        try { await saveToCapacitorData(memoryCache); } catch { /* المرآة هي الأصل هنا */ }
         writeMirrorIfChanged(memoryCache);
         setSessionBaselineExact(memoryCache);
         externalChangeNotice = null;
@@ -1731,7 +2116,7 @@ async function runPendingPhoneWrite(): Promise<boolean> {
   const gen = phoneWriteGeneration;
   phoneWriteInFlight = true;
   try {
-    await saveToCapacitor(JSON.stringify(memoryCache), { allowStaleWrite });
+    await saveToCapacitorData(memoryCache, { allowStaleWrite });
     noteSaveSuccess();
     settlePhoneWaiters(true, gen);
     return true;
@@ -1799,17 +2184,29 @@ function syncInvoiceRemaining(data: AppData): AppData {
   // Band B/U-08: فهرس واحد بمرور واحد بدل فلترة التحصيلات/المرتجعات
   // لكل فاتورة (تربيعي). نفس الصيغ من invoicePayments بالحرف.
   const index = buildInvoicePaymentIndex((data as any).collections, (data as any).returns, (data as any).customerSettlements);
-  for (const inv of invoices) {
+  // بند 6: نسخ عند الكتابة — الصف اللي متبقيه ما اتغيّرش يفضل بنفس
+  // هويته (مجمّد من الحفظة اللي فاتت)، والمتغيّر بس يتنسخ. تعديل في
+  // المكان كان بيكسر هوية الصفوف ويجبر نسخ المحل كله كل حفظة.
+  let next: any[] | null = null;
+  for (let i = 0; i < invoices.length; i++) {
+    const inv = invoices[i];
     if (!inv || !inv.id) continue;
-    inv.remaining = Math.round(invoiceRemainingFromIndex(inv as any, index) * 100) / 100;
+    const remaining = Math.round(invoiceRemainingFromIndex(inv as any, index) * 100) / 100;
     const gap = invoiceOverpaidFromIndex(inv as any, index);
-    if (gap > 0.005) (inv as any).overpaidGap = gap; else delete (inv as any).overpaidGap;
-    if (Number((inv as any).paid) !== 0
-      && legacyPaidFromIndex(inv as any, index) <= 0.005) {
-      (inv as any).paid = 0;
-    }
+    const overpaidGap = gap > 0.005 ? gap : undefined;
+    const zeroPaid = Number((inv as any).paid) !== 0
+      && legacyPaidFromIndex(inv as any, index) <= 0.005;
+    if (Object.is(inv.remaining, remaining)
+      && Object.is((inv as any).overpaidGap, overpaidGap)
+      && !zeroPaid) continue;
+    if (!next) next = [...invoices];
+    const row: any = { ...inv, remaining };
+    if (overpaidGap !== undefined) row.overpaidGap = overpaidGap;
+    else delete row.overpaidGap;
+    if (zeroPaid) row.paid = 0;
+    next[i] = row;
   }
-  return data;
+  return next ? { ...(data as any), invoices: next } : data;
 }
 
 /** D-12: أعلى رقم إصدار اتعمل في **الجلسة دي** (آخر كتابة ناجحة). */
@@ -1818,7 +2215,23 @@ export function getCurrentRevision(): number {
   return Math.max(fromCache, Number(sessionBaselineRevision) || 0);
 }
 
-export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowTamperedWrite?: boolean; allowStaleWrite?: boolean; requireLocalMirror?: boolean }): boolean {
+/** E1031 (بند 11): تدوير التدقيق على **كل** كتابة متجر لا addAudit
+ * بس — تصحيحات متكررة في الوضع الآمن كانت بتزوّد التقدير بلا سقف
+ * عملي (30 تصحيحًا +10,410) لأن التدقيق مستثنى من النمو. دلوقتي
+ * أي حمولة فوق AUDIT_LOG_CAP تترحّل أقدمها لأرشيف محدوّد
+ * AUDIT_ARCHIVE_CAP بعدّاد قص صريح، قبل بوابة السقف، فالمجموع
+ * محدوّد والتصحيح يفضل شغال. فشل الأرشفة = لا قص صامت. */
+function rotateAuditLogs(data: any): any {
+  if (!data || !Array.isArray(data.auditLogs) || data.auditLogs.length <= AUDIT_LOG_CAP) return data;
+  const excess = data.auditLogs.slice(AUDIT_LOG_CAP);
+  try {
+    writeAuditArchiveBounded([...excess, ...readAuditArchive()]);
+    // سطح جديد: كائن المتصل قد يكون المختوم نفسه، لا يُعدَّل في مكانه
+    return { ...data, auditLogs: data.auditLogs.slice(0, AUDIT_LOG_CAP) };
+  } catch { return data; /* أرشفة فاشلة: السجل يفضل كاملًا وبوابة النمو تحكم */ }
+}
+
+export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowTamperedWrite?: boolean; allowStaleWrite?: boolean; requireLocalMirror?: boolean; allowCeilingGrowth?: boolean }): boolean {
   installStorageListener();
   // E975 (عيب ٢): قرص مشفّر ما بيتفكش — حفظ عادي ممنوع (لا مرآة ولا
   // قاعدة) لحد استيراد/استرجاع متعمَّد allowStaleWrite من شاشة الإنقاذ.
@@ -1847,16 +2260,27 @@ export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowT
     noteSaveFailure('البيانات لسه بتتحمّل من قاعدة الهاتف — الحفظ واقف لحد ما توصل عشان ما يدهسش بيانات المحل. استنى لحظة وجرّب تاني.');
     return false;
   }
-  // Band B/U-08: وضع آمن عند سقف الحجم — قراءة/تصدير/أرشفة/حذف شغالين،
-  // نمو الفواتير فوق السقف واقف برسالة أرشفة مسماة (الاستيراد المتعمد
-  // allowStaleWrite بيعدّي: استرجاع نسخة كبيرة ما يتقفلش بالسقف).
-  if (!options?.allowStaleWrite) {
-    const ceiling = getDataCeilingState(data);
-    const prevInvoices = Array.isArray(previous?.invoices) ? previous.invoices.length : 0;
-    const nextInvoices = Array.isArray(data?.invoices) ? data.invoices.length : 0;
-    if (ceiling.level === 'safe' && nextInvoices > prevInvoices) {
-      noteSaveFailure(ceiling.message);
-      return false;
+  if (!options?.allowStaleWrite) data = rotateAuditLogs(data);
+  // Band B/U-08 + E1029 (بند 11): وضع آمن عند سقف الحجم — قراءة/
+  // تصدير/أرشفة/حذف/تصحيح بلا نمو شغالين، وأي نمو (فاتورة أو
+  // مصروف أو تحصيل أو تعديل كمية أو شعار ضخم) واقف برسالة أرشفة
+  // مسماة. الاستيراد/الأرشفة المتعمدة allowStaleWrite بتعدّي:
+  // استرجاع نسخة كبيرة ما يتقفلش بالسقف.
+  if (!options?.allowStaleWrite && !options?.allowCeilingGrowth && previous) {
+    const prevCeiling = getDataCeilingState(previous);
+    // ترتيب بلا تقدير زائد: آمن أصلًا يكفيه قياس النمو، وغيره
+    // يحتاج تقدير القادم أولًا لقفزة واحدة فوق السقف.
+    if (prevCeiling.level === 'safe') {
+      if (measureDataGrowth(previous, data).grows) {
+        noteSaveFailure(prevCeiling.message + ' التغيير ده ما اتحفظش.');
+        return false;
+      }
+    } else {
+      const nextCeiling = getDataCeilingState(data);
+      if (nextCeiling.level === 'safe' && measureDataGrowth(previous, data).grows) {
+        noteSaveFailure(nextCeiling.message + ' التغيير ده ما اتحفظش.');
+        return false;
+      }
     }
   }
   // E-08 (r46): «كشف تعديل» بقى «منع تعديل» على المسار اللي بيتبني عليه القرار.
@@ -1915,35 +2339,68 @@ export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowT
       }
     }
   } catch { /* قراءة فاشلة: نكمل الحفظ العادي */ }
-  // B1/M-052: الحمولة بتتنسخ قبل أي ختم — كائن المتصل ما يتلمسش
-  // (savedAt/revision/token) قبل نجاح الكتابة، وmemoryCache/الأساس ما
-  // بيتحركوش على كتابة فاشلة. بعد النجاح بس بنرجّع الختم للمتصل عشان
-  // عقود المتجر (revision الحالي) تفضل زي ما هي.
-  let payload: any;
-  try {
-    payload = typeof (globalThis as any).structuredClone === 'function'
-      ? (globalThis as any).structuredClone(data)
-      : JSON.parse(JSON.stringify(data));
-  } catch {
-    try { payload = JSON.parse(JSON.stringify(data)); }
-    catch { payload = { ...(data as any) }; }
+  // B1/M-052: كائن المتصل ما يتلمسش (savedAt/revision/token) قبل نجاح
+  // الكتابة، وmemoryCache/الأساس ما بيتحركوش على كتابة فاشلة. بعد
+  // النجاح بس بنرجّع الختم للمتصل عشان عقود المتجر تفضل زي ما هي.
+  // بند 6 (الحفظ التفاضلي): الحمولة نسخ-عند-الكتابة لا نسخة عميقة
+  // للمحل كله — القسم بنفس هوية المختوم السابق يتشارك كما هو،
+  // والمتغيّر يتنسخ سطحياً (قائمة/كائن) وصفوفه المشتركة تفضل بهويتها.
+  // الأقسام تتجمّد قبل الختم: هوية المجمّد = محتواه، فبصمة v2 ومكوّنات
+  // الحجم وكتل القاعدة تتخزن بالهوية بأمان، وأي تعديل لاحق لازم يبني
+  // صفاً/قائمة جديدة (نسخ عند الكتابة في المتجر) لا يعدّل المختوم.
+  const sameSection = (k: string) => !!previous
+    && (data as any)[k] === (previous as any)[k];
+  let payload: any = { ...(data as any) };
+  for (const k of Object.keys(payload)) {
+    const v = payload[k];
+    if (!v || typeof v !== 'object') continue;
+    if (sameSection(k)) continue;
+    payload[k] = Array.isArray(v) ? [...v] : { ...v };
   }
-  syncInvoiceRemaining(payload);
+  // مزامنة المتبقي تعتمد الفواتير/التحصيلات/المرتجعات/التسويات بس:
+  // الأربعة بنفس هوية المختوم السابق ⇒ متزامنة أصلاً، لا مسح كامل.
+  if (!(sameSection('invoices') && sameSection('collections')
+      && sameSection('returns') && sameSection('customerSettlements'))) {
+    payload = syncInvoiceRemaining(payload);
+  }
+  // شفاء فجوة الطبقات يعتمد الأصناف/الطبقات: بنفس الهوية ⇒ مشفيّ أصلاً
+  if (!(sameSection('products') && sameSection('inventoryLayers'))) {
+    payload = reconcileStockLayers(payload);
+  }
   // E998: سطر تدقيق اتكتب بعد آخر حفظة (addAudit بيحفظ لوحده) كان بيتمسح
   // بالحفظة اللي بعدها لو المتصل شايل auditLogs أقدم من الكاش — مقاس:
   // فاتورة فوق المخزون سطر إنشائها ضاع وبقي سطر النقص بس. الاتحاد بالمعرّف
   // بيحفظ سطور الكاش، ما عدا الاستيراد/المسح المتعمدين (استبدال مقصود).
+  // بند 6: الاتحاد بس لو فيه سطور كاش غائبة من الحمولة؛ غير كده قائمة
+  // الحمولة تفضل بهويتها (كاش البصمة/الكتل).
   if (!options?.allowStaleWrite && !options?.allowEmpty
-      && Array.isArray(memoryCache?.auditLogs) && memoryCache.auditLogs.length) {
-    const seen = new Set<string>();
-    const union: any[] = [];
-    for (const row of [...memoryCache.auditLogs, ...(Array.isArray(payload.auditLogs) ? payload.auditLogs : [])]) {
-      const id = String(row?.id || '');
-      if (id && seen.has(id)) continue;
-      if (id) seen.add(id);
-      union.push(row);
+      && Array.isArray(memoryCache?.auditLogs) && memoryCache.auditLogs.length
+      && payload.auditLogs !== memoryCache.auditLogs) {
+    const payloadRows: any[] = Array.isArray(payload.auditLogs) ? payload.auditLogs : [];
+    const payloadIds = new Set(payloadRows.map((r: any) => String(r?.id || '')).filter(Boolean));
+    const payloadRowSet = new Set(payloadRows);
+    // سطر كاش أقدم من أقدم سطر في الحمولة وهو عند السقف = سطر
+    // رُحّل للأرشيف بالتدوير قصداً — الاتحاد لا يبعثه فيرحّل سطراً
+    // ثانياً (مقاس e989: الأرشيف 2 بدل 1). سطر addAudit المتزامن
+    // أحدث من الكل فيبقى محفوظاً بالاتحاد.
+    const auditTime = (r: any) => Date.parse(String(r?.timestamp || r?.createdAt || '')) || 0;
+    const payloadOldest = payloadRows.length
+      ? Math.min(...payloadRows.map(auditTime)) : 0;
+    const cacheOnly = memoryCache.auditLogs.filter((r: any) => {
+      if (payloadRowSet.has(r)) return false;
+      const id = String(r?.id || '');
+      if (id && payloadIds.has(id)) return false;
+      if (payloadRows.length >= AUDIT_LOG_CAP && auditTime(r) <= payloadOldest) return false;
+      return true;
+    });
+    if (cacheOnly.length) {
+      payload.auditLogs = [...cacheOnly, ...payloadRows];
+      payload = rotateAuditLogs(payload);
     }
-    payload.auditLogs = union;
+  }
+  for (const k of Object.keys(payload)) {
+    const v = payload[k];
+    if (v && typeof v === 'object') freezeDeep(v);
   }
   const nowMs = Date.now();
   payload.savedAt = new Date(
@@ -2013,6 +2470,7 @@ export function saveData(data: AppData, options?: { allowEmpty?: boolean; allowT
     (data as any).revision = sealed.revision;
     (data as any).writeToken = sealed.writeToken;
     (data as any).schemaVersion = sealed.schemaVersion;
+    if (Array.isArray(sealed.auditLogs)) (data as any).auditLogs = sealed.auditLogs;
   } catch { /* كائن مجمّد: الكاش هو الأصل */ }
 
   if (electronAsync) {
@@ -2085,7 +2543,7 @@ export async function saveDataToSqlite(
           return false;
         }
       } else if (isCapacitorNative()) {
-        await saveToCapacitor(JSON.stringify(sealed), options);
+        await saveToCapacitorData(sealed, options);
       }
       setSessionBaselineExact(sealed);
       noteSaveSuccess();
@@ -2137,7 +2595,7 @@ export async function flushToSqlite(
           return false;
         }
       } else if (isCapacitorNative()) {
-        await saveToCapacitor(JSON.stringify(toWrite), options);
+        await saveToCapacitorData(toWrite, options);
       }
       memoryCache = toWrite;
       if (needsAdvance) {
@@ -2212,12 +2670,23 @@ function sortAuditNewestFirst(entries: any[]): any[] {
  * `droppedFloor` = أرضية عدّاد جاية من ملف مستورد — العدّاد ما بينزلش.
  */
 export function writeAuditArchiveBounded(
-  entries: any[], droppedFloor = 0, droppedThroughFloor?: string | null
+  entries: any[], droppedFloor = 0, droppedThroughFloor?: string | null, cap: number = AUDIT_ARCHIVE_CAP
 ): AuditArchiveState {
   const prev = readAuditArchiveState();
-  const sorted = sortAuditNewestFirst(entries.filter(e => e && typeof e === 'object'));
-  const kept = sorted.slice(0, AUDIT_ARCHIVE_CAP);
-  const droppedNow = sorted.slice(AUDIT_ARCHIVE_CAP);
+  // E1031: تدوير متكرر لنفس السطور (اتحاد كاش/حمولة) ما يضخّمش
+  // الأرشيف ولا عدّاد القص — الهوية بالمعرّف، والأحدث يكسب.
+  const seenIds = new Set<string>();
+  const unique = entries.filter(e => {
+    if (!e || typeof e !== 'object') return false;
+    const id = String((e as any).id || '');
+    if (!id) return true;
+    if (seenIds.has(id)) return false;
+    seenIds.add(id);
+    return true;
+  });
+  const sorted = sortAuditNewestFirst(unique);
+  const kept = cap > 0 ? sorted.slice(0, cap) : sorted;
+  const droppedNow = cap > 0 ? sorted.slice(cap) : [];
   // أفق القص ما بيرجعش لورا: الأكبر بين المحلي والمستورد واللي اتقص دلوقتي
   const horizons = [prev.droppedThrough, droppedThroughFloor,
     droppedNow.length ? String(droppedNow[0]?.timestamp || '') : null]
@@ -2240,9 +2709,11 @@ export function addAudit(
   details: string,
   meta?: { amount?: number | null; party?: string; direction?: 'in' | 'out'; effectDate?: string }
 ): boolean {
-  const data = loadData();
-  if (!Array.isArray(data.auditLogs)) data.auditLogs = [];
-  data.auditLogs.unshift({
+  // بند 6: نسخ عند الكتابة — قائمة تدقيق جديدة، المختومة لا تُعدَّل
+  const loaded = loadData();
+  const data: any = { ...(loaded as any) };
+  data.auditLogs = [{
+
     id: generateId(),
     action,
     entity,
@@ -2255,7 +2726,7 @@ export function addAudit(
     direction: meta?.direction,
     // A-12: تاريخ الأثر (تاريخ الحركة نفسها) جنب وقت التسجيل
     ...(meta?.effectDate ? { effectDate: String(meta.effectDate) } : {})
-  });
+  }, ...(Array.isArray(loaded.auditLogs) ? loaded.auditLogs : [])];
   // B1/M-049: السجل كان بيكبر بلا حد فيضخّم كل حفظة/نسخة. فوق السقف:
   // الأقدم بيترحّل للأرشيف الأول (وبيسافر في deviceState مع التصدير
   // الشامل)، ولو الأرشفة فشلت مفيش قص — الفقد الصامت ممنوع.
@@ -2347,6 +2818,10 @@ export interface ExportDeviceState {
   rawLocalStorage?: Record<string, string>;
   /** Band B/U-22: محتوى ملفات نسخ الأمان نفسها (مش الفهرس بس) */
   safetyFiles?: Array<{ key: string; kind: string; at: string; file: string; content: string }>;
+  /** E1033: محتوى نسخ الإنقاذ/الأمان المحلية نفسها (لا أسماءها فقط) */
+  localSnapshots?: Array<{ key: string; content: string }>;
+  /** E1033: حقول deviceState مستقبلية مجهولة تسافر وترجع كما هي */
+  [extra: string]: unknown;
 }
 
 /**
@@ -2413,7 +2888,7 @@ function withDeviceStateForDesktop<T>(data: T): T {
 }
 
 /** حالة الجهاز الجانبية من الكاشات المتزامنة (الملفات بتتدمج في المسار غير المتزامن) */
-export function collectDeviceState(): ExportDeviceState {
+export function collectDeviceState(opts?: { includeSnapshotContent?: boolean }): ExportDeviceState {
   const ds: ExportDeviceState = {};
   ds.darkMode = readLocalRaw('darkMode');
   ds.darkDefaultV175 = readLocalRaw('agri-dark-default-v175');
@@ -2461,23 +2936,9 @@ export function collectDeviceState(): ExportDeviceState {
   if (lockMarker && typeof lockMarker.enabled === 'boolean') ds.lockMarker = lockMarker;
   const floor = Number(readLocalRaw('agri-trusted-time-floor'));
   if (Number.isFinite(floor) && floor > 0) ds.trustedTimeFloor = floor;
-  // E999/M-049: أرشيف قديم فوق السقف (قبل الحد) بيتقلّم عند أول تصدير —
-  // القرص والملف الاتنين محدوّدين، والقص بعدّاده. لو الكتابة فشلت
-  // (حصة) الملف لسه شايل المحدوّد + العدّاد، فالفقد مش صامت.
-  let auditState = readAuditArchiveState();
-  if (auditState.entries.length > AUDIT_ARCHIVE_CAP) {
-    try {
-      auditState = writeAuditArchiveBounded(auditState.entries);
-    } catch {
-      const sorted = sortAuditNewestFirst(auditState.entries);
-      auditState = {
-        entries: sorted.slice(0, AUDIT_ARCHIVE_CAP),
-        droppedCount: auditState.droppedCount + (sorted.length - AUDIT_ARCHIVE_CAP),
-        droppedThrough: String(sorted[AUDIT_ARCHIVE_CAP]?.timestamp || '') || auditState.droppedThrough,
-        lastDroppedAt: auditState.lastDroppedAt
-      };
-    }
-  }
+  // E1033 (المالك: كل حرف): التصدير لا يقص الأرشيف ولا يقلّم المحلي —
+  // كل سطر موجود يسافر كما هو. سقف الاحتفاظ يخص تدوير addAudit وحده.
+  const auditState = readAuditArchiveState();
   if (auditState.entries.length) ds.auditArchive = auditState.entries;
   if (auditState.droppedCount > 0) {
     ds.auditArchiveDropped = auditState.droppedCount;
@@ -2504,6 +2965,7 @@ export function collectDeviceState(): ExportDeviceState {
   for (const k of UPDATE_STATE_KEYS) ds.updateState[k] = readLocalRaw(k);
   ds.rawLocalStorage = {};
   ds.rescueKeys = [];
+  const snapshotCandidates: { key: string; content: string }[] = [];
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
@@ -2517,11 +2979,33 @@ export function collectDeviceState(): ExportDeviceState {
       const isSnapshotContent = /^agri-plus-(pre-import|pre-wipe|recovery|pre-update|data-corrupt)-/.test(k)
         && !k.endsWith('-latest');
       if (v != null && !isSnapshotContent) ds.rawLocalStorage[k] = v;
+      if (v != null && isSnapshotContent) {
+        snapshotCandidates.push({ key: k, content: v });
+      }
       if (/^agri-plus-(pre-import|pre-wipe|recovery|pre-update|data-corrupt)-/.test(k)) {
         ds.rescueKeys.push(k);
       }
     }
   } catch { /* تخزين مقفول: الحقول الصريحة فوق هي اللي وصلت */ }
+  // E1037: محتوى نسخ الإنقاذ بيسافر بس بسقف ميزانية النسخ المساعدة
+  // نفسها، الأحدث أولاً — بلا سقف كل نسخة شاملة/قبل-تحديث بتبلع اللي
+  // قبلها ويتضاعف الحجم كل مرة لحد ما يخنق التخزين. المفاتيح كلها
+  // بتسافر في rescueKeys مهما كان.
+  {
+    let used = 0;
+    // نسخة داخلية (قبل تحديث/أمان) ما تبلعش محتوى نسخ تانية أصلاً
+    const newestFirst = opts?.includeSnapshotContent === false ? []
+      : snapshotCandidates.sort((a, b) => (a.key < b.key ? 1 : -1));
+    for (const snap of newestFirst) {
+      if (used + snap.content.length > AUX_BACKUP_BUDGET_BYTES) continue;
+      used += snap.content.length;
+      (ds.localSnapshots ||= []).push(snap);
+    }
+  }
+  const extra = readLocalJson('agri-device-state-extra');
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+    for (const [k, v] of Object.entries(extra)) if (!(k in ds)) (ds as any)[k] = v;
+  }
   return ds;
 }
 
@@ -2543,7 +3027,7 @@ export async function applyDeviceState(ds: any, opts?: { preserveKeys?: string[]
   if ('darkMode' in ds) setRaw('darkMode', ds.darkMode);
   if ('darkDefaultV175' in ds) setRaw('agri-dark-default-v175', ds.darkDefaultV175);
   if ('inviteCodeLocal' in ds) setRaw('agp-invite-code', ds.inviteCodeLocal);
-  if (Array.isArray(ds.errorLog)) setRaw('agri-plus-error-log', JSON.stringify(ds.errorLog.slice(0, 200)));
+  if (Array.isArray(ds.errorLog)) setRaw('agri-plus-error-log', JSON.stringify(ds.errorLog));
   if (ds.integrityLogged && typeof ds.integrityLogged === 'object' && !Array.isArray(ds.integrityLogged)) {
     setRaw('agri-integrity-logged', JSON.stringify(ds.integrityLogged));
   }
@@ -2599,7 +3083,7 @@ export async function applyDeviceState(ds: any, opts?: { preserveKeys?: string[]
       writeAuditArchiveBounded(
         [...curState.entries, ...incoming],
         Number(ds.auditArchiveDropped) || 0,
-        typeof ds.auditArchiveDroppedThrough === 'string' ? ds.auditArchiveDroppedThrough : null
+        typeof ds.auditArchiveDroppedThrough === 'string' ? ds.auditArchiveDroppedThrough : null, 0
       );
     } catch { /* تخزين مقفول: الأرشيف المحلي زي ما هو، والملف شايل سجله */ }
   }
@@ -2729,9 +3213,29 @@ export async function applyDeviceState(ds: any, opts?: { preserveKeys?: string[]
           return !(horizon > 0 && t > 0 && t <= horizon);
         });
       try {
-        writeAuditArchiveBounded([...curState.entries, ...incoming], incomingDropped, incomingHorizon);
+        writeAuditArchiveBounded([...curState.entries, ...incoming], incomingDropped, incomingHorizon, 0);
       } catch { /* تخزين مقفول: الأرشيف المحلي زي ما هو */ }
     }
+  }
+  // E1033: محتوى نسخ الإنقاذ المحلية يرجع بمفاتيحه (المحفوظ الحالي لا يُدهس)
+  if (Array.isArray(ds.localSnapshots)) {
+    for (const snap of ds.localSnapshots) {
+      if (!snap || typeof snap.content !== 'string') continue;
+      if (!/^agri-plus-(pre-import|pre-wipe|recovery|pre-update|data-corrupt)-/.test(String(snap.key))) continue;
+      if ((opts?.preserveKeys || []).includes(String(snap.key))) continue;
+      try {
+        if (localStorage.getItem(String(snap.key)) == null) {
+          localStorage.setItem(String(snap.key), snap.content);
+        }
+      } catch { /* حصة: البيانات نفسها اتحفظت */ }
+    }
+  }
+  // E1033: حقول deviceState مجهولة تُحفظ وترجع في التصدير الجاي
+  {
+    const known = new Set(['darkMode','darkDefaultV175','inviteCodeLocal','errorLog','integrityLogged','clockMark','trialAnchor','licenseTransfers','lockAttempts','profitAttempts','updateHighestSeen','licenseTransferTokensUsed','licenseTransferredOut','lockMarker','trustedTimeFloor','auditArchive','auditArchiveDropped','auditArchiveDroppedThrough','expenseCustomCategories','daysAnchors','announcements','updateState','rescueKeys','rawLocalStorage','safetyFiles','localSnapshots']);
+    const extra: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(ds)) if (!known.has(k)) extra[k] = v;
+    if (Object.keys(extra).length) setRaw('agri-device-state-extra', JSON.stringify(extra));
   }
   // Band B/U-22: ملفات نسخ الأمان المستوردة بتتكتب وبتتدمج في الفهرس
   // مع نسخة ما قبل الاستيراد الحالي (المحفوظة) — لا دهس ولا يتامى.
@@ -2743,7 +3247,7 @@ export async function applyDeviceState(ds: any, opts?: { preserveKeys?: string[]
       for (const f of ds.safetyFiles) {
         if (!f || typeof f.content !== 'string' || !f.file || !f.key) continue;
         if (!/^agri-safety\/[A-Za-z0-9._-]+$/.test(String(f.file))) continue;
-        await safetyBackupIo.writeDataFile(String(f.file), f.content);
+        await safetyBackupIo.writeDataFileParts(String(f.file), boundParts([f.content]));
         if (!known.has(String(f.key))) {
           merged.push({
             key: String(f.key),
@@ -2760,15 +3264,19 @@ export async function applyDeviceState(ds: any, opts?: { preserveKeys?: string[]
 
 /** نسخة كاملة مختومة ببصمة على محتواها الكامل (P-001: الختم على اللي بيتصدّر فعلاً) */
 export function buildCompleteBackup(data: AppData, deviceState?: ExportDeviceState): AppData {
-  const copy: any = syncInvoiceRemaining(JSON.parse(JSON.stringify(data)));
+  // بلا نسخة عميقة للمحل كله: أقسام مشتركة بالمرجع، وsyncInvoiceRemaining
+  // بينسخ صف الفاتورة المتغيّر متبقيه بس (بند 6).
+  const copy: any = syncInvoiceRemaining({ ...(data as any) });
   copy.deviceState = deviceState ?? collectDeviceState();
   delete copy.integrityHash;
-  return withIntegrity(copy) as AppData;
+  // التصدير يختم بالصيغة القديمة الكاملة: ملف المالك ممكن يستورده إصدار
+  // أقدم لا يعرف الشجرية v2 فيرفضه كمعدَّل. التصدير نادر، كلفته مقبولة.
+  return withIntegrityLegacy(copy) as AppData;
 }
 
 /** نفس النسخة الكاملة، بس عدّاد النقلات وأنکّور التجربة من ملفات Documents كمان (مش الكاش بس) */
-export async function buildCompleteBackupAsync(data: AppData, opts?: { includeSafetyFiles?: boolean }): Promise<AppData> {
-  const ds = collectDeviceState();
+export async function buildCompleteBackupAsync(data: AppData, opts?: { includeSafetyFiles?: boolean; includeSnapshotContent?: boolean }): Promise<AppData> {
+  const ds = collectDeviceState({ includeSnapshotContent: opts?.includeSnapshotContent });
   try { ds.licenseTransfers = await readTransferLedgerCounts(); } catch { /* الكاش كفاية */ }
   try {
     const anchor = await readTrialAnchor();
@@ -2835,21 +3343,32 @@ export function exportToJSON(): string {
   return JSON.stringify(buildCompleteBackup(loadData()));
 }
 
+/** PDF-12: نفس النسخة الكاملة على أجزاء، بلا نص كامل واحد */
+export function exportToJSONParts(): string[] {
+  assertExportAllowed();
+  return stringifyJsonParts(buildCompleteBackup(loadData()));
+}
+
 /**
  * Band B/U-06: الأنماط الثلاثة على نفس الحمولة الكاملة حرفياً.
  * plain مضغوط مقطّع، encrypted بكلمة سر البرنامج المكتوبة والمتحقق
  * منها ضد تجزئة الإعدادات، auto بكلمة سر البرنامج (تجزئتها) بلا تدخل.
  * بلا كلمة برنامج: المشفر/التلقائي رفض مسمى — مفيش صريح بديل أبداً.
  */
-export async function exportBackupFile(
+/**
+ * PDF-12: التصدير على أجزاء — الحمولة الكاملة حرفيًا (بصمتها وحالة
+ * الجهاز وكل قسم) بتتسلسل أجزاء ≤256 ألف حرف وتدخل الغلاف بلا نص
+ * كامل واحد. المستهلك بيكتب الأجزاء في الملف/Blob ويرميها.
+ */
+export async function exportBackupFileParts(
   kind: BackupKind | 'plain-json',
   opts?: { password?: string; data?: AppData }
-): Promise<string> {
+): Promise<string[]> {
   assertExportAllowed();
   const data = opts?.data || loadData();
   const complete = await buildCompleteBackupAsync(data);
-  const innerJson = JSON.stringify(complete);
-  if (kind === 'plain-json') return innerJson;
+  const innerParts = stringifyJsonParts(complete);
+  if (kind === 'plain-json') return innerParts;
   const profitHash = String((data as any)?.settings?.profitPassword || '');
   if (kind === 'encrypted') {
     if (!profitHash) {
@@ -2864,7 +3383,14 @@ export async function exportBackupFile(
       throw new BackupEnvelopeError('bad-password', 'كلمة سر البرنامج غلط — النسخة المشفرة ما اتعملتش.');
     }
   }
-  return encodeBackupEnvelope(innerJson, { kind, password: opts?.password, profitHash });
+  return encodeBackupEnvelopeParts(innerParts, { kind, password: opts?.password, profitHash });
+}
+
+export async function exportBackupFile(
+  kind: BackupKind | 'plain-json',
+  opts?: { password?: string; data?: AppData }
+): Promise<string> {
+  return (await exportBackupFileParts(kind, opts)).join('');
 }
 
 export async function exportToJSONAsync(): Promise<string> {
@@ -2888,6 +3414,24 @@ export async function exportToJSONAsync(): Promise<string> {
   return JSON.stringify(await buildCompleteBackupAsync(loadData()));
 }
 
+/** PDF-12: نسخة التقارير/اليدوي على أجزاء — نفس الحمولة والبصمة */
+export async function exportToJSONAsyncParts(): Promise<string[]> {
+  assertExportAllowed();
+  if (isElectron()) {
+    const res = await (window as any).electronAPI.dbExportJson();
+    if (res?.success && res.data) {
+      try {
+        const parsed = JSON.parse(res.data);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return stringifyJsonParts(await buildCompleteBackupAsync(parsed));
+        }
+      } catch { /* تفريغ غير مقروء: يرجع زي ما هو والاستيراد هيرفضه برسالة */ }
+      return [res.data];
+    }
+  }
+  return stringifyJsonParts(await buildCompleteBackupAsync(loadData()));
+}
+
 /**
  * نسخة أمان قبل أي عملية تدميرية (استيراد أو مسح كامل).
  * النسخة شرط، مش محاولة: لو الكتابة المحلية أو ملف سطح المكتب فشلت،
@@ -2898,14 +3442,63 @@ export const safetyBackupIo = {
   setItem: (key: string, value: string) => localStorage.setItem(key, value),
   removeItem: (key: string) => localStorage.removeItem(key),
   getItem: (key: string) => localStorage.getItem(key),
+  keys: (): string[] => {
+    const out: string[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k) out.push(k);
+      }
+    } catch { /* التخزين مقفول */ }
+    return out;
+  },
   writeFile: async (filePath: string, data: string) => {
     const api = (window as any).electronAPI;
     return api.writeFile(filePath, data);
+  },
+  appendFile: async (filePath: string, data: string) => {
+    const api = (window as any).electronAPI;
+    if (!api?.appendFile) throw new Error('appendFile غير متاح');
+    return api.appendFile(filePath, data);
+  },
+  /** E1029: ملف سطح المكتب بالأجزاء write+append، وفشل يمسح الجزئي */
+  writeFileParts: async (filePath: string, parts: string[]) => {
+    const bounded = boundParts(parts);
+    const first = await safetyBackupIo.writeFile(filePath, bounded[0] ?? '');
+    if (first && first.success === false) return first;
+    try {
+      for (let i = 1; i < bounded.length; i++) {
+        const res = await safetyBackupIo.appendFile(filePath, bounded[i]);
+        if (res && res.success === false) throw new Error(res.error || 'append failed');
+      }
+    } catch (e) {
+      // ملف جزئي ما يفضلش يبان نسخة كاملة
+      try { await (window as any).electronAPI?.deleteFile?.(filePath); } catch { /* ignore */ }
+      throw e;
+    }
+    return { success: true };
   },
   // Band B/U-02: ملف خاص في Directory.Data على الهاتف — مش localStorage
   writeDataFile: async (name: string, data: string): Promise<void> => {
     const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem');
     await Filesystem.writeFile({ path: name, data, directory: Directory.Data, encoding: Encoding.UTF8, recursive: true });
+  },
+  appendDataFile: async (name: string, data: string): Promise<void> => {
+    const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem');
+    await (Filesystem as any).appendFile({ path: name, data, directory: Directory.Data, encoding: Encoding.UTF8 });
+  },
+  /** E1029: ملف نسخة الأمان على الهاتف بالأجزاء، وفشل يمسح الجزئي */
+  writeDataFileParts: async (name: string, parts: string[]): Promise<void> => {
+    const bounded = boundParts(parts);
+    try {
+      await safetyBackupIo.writeDataFile(name, bounded[0] ?? '');
+      for (let i = 1; i < bounded.length; i++) {
+        await safetyBackupIo.appendDataFile(name, bounded[i]);
+      }
+    } catch (e) {
+      await safetyBackupIo.deleteDataFile(name).catch(() => {});
+      throw e;
+    }
   },
   readDataFile: async (name: string): Promise<string | null> => {
     const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem');
@@ -2981,22 +3574,38 @@ export function remapOrphanIds(data: any): { fixedCustomers: number; fixedReps: 
   const reps = data.representatives || [];
   let fixedCustomers = 0;
   let fixedReps = 0;
-  const fixC = (rows: any[] | undefined) => {
-    for (const row of rows || []) {
-      if (!row) continue;
+  // نسخ-عند-الكتابة: أقسام غائبة من الملف تُملأ بقوائم حية، فالصف
+  // المُصلَح يُنسخ والقائمة تُبدَّل على سطح sanitized فقط.
+  const fixC = (key: string) => {
+    const rows: any[] | undefined = data[key];
+    let out: any[] | null = null;
+    (rows || []).forEach((row: any, i: number) => {
+      if (!row) return;
       const next = pick(customers, row.customerId, row.customerName);
-      if (next && next !== row.customerId) { row.customerId = next; fixedCustomers += 1; }
-    }
+      if (next && next !== row.customerId) {
+        if (!out) out = (rows as any[]).slice();
+        out[i] = { ...row, customerId: next };
+        fixedCustomers += 1;
+      }
+    });
+    if (out) data[key] = out;
   };
-  const fixR = (rows: any[] | undefined) => {
-    for (const row of rows || []) {
-      if (!row) continue;
+  const fixR = (key: string) => {
+    const rows: any[] | undefined = data[key];
+    let out: any[] | null = null;
+    (rows || []).forEach((row: any, i: number) => {
+      if (!row) return;
       const next = pick(reps, row.representativeId, row.representativeName);
-      if (next && next !== row.representativeId) { row.representativeId = next; fixedReps += 1; }
-    }
+      if (next && next !== row.representativeId) {
+        if (!out) out = (rows as any[]).slice();
+        out[i] = { ...row, representativeId: next };
+        fixedReps += 1;
+      }
+    });
+    if (out) data[key] = out;
   };
-  fixC(data.invoices); fixC(data.returns); fixC(data.collections); fixC(data.customerSettlements);
-  fixR(data.stockReceipts); fixR(data.representativeReturns); fixR(data.payments);
+  fixC('invoices'); fixC('returns'); fixC('collections'); fixC('customerSettlements');
+  fixR('stockReceipts'); fixR('representativeReturns'); fixR('payments');
   return { fixedCustomers, fixedReps };
 }
 
@@ -3005,7 +3614,7 @@ function safetyBackupKeys(kind: 'pre-import' | 'pre-wipe'): string[] {
   const keys: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (k && k.startsWith(prefix) && k !== `${prefix}latest`) keys.push(k);
+    if (k && k.startsWith(prefix) && k !== `${prefix}latest` && !isChunkKey(k)) keys.push(k);
   }
   keys.sort();
   return keys;
@@ -3031,15 +3640,15 @@ export function pruneSafetyBackups(kind: 'pre-import' | 'pre-wipe'): string[] {
   }
   // نسخ قديمة في localStorage: نفس سقف العدد/الحجم القائم
   const keys = safetyBackupKeys(kind).filter(k => !index.some(e => e.key === k));
-  const drop = (k: string) => { safetyBackupIo.removeItem(k); removed.push(k); };
+  const drop = (k: string) => { deleteChunkedLocal(safetyBackupIo, k); removed.push(k); };
   for (let i = 0; i < keys.length - MAX_SAFETY_BACKUPS; i++) drop(keys[i]);
   const left = safetyBackupKeys(kind).filter(k => !index.some(e => e.key === k));
-  let total = left.reduce((sum, k) => sum + String(safetyBackupIo.getItem(k) || '').length, 0);
+  let total = left.reduce((sum, k) => sum + chunkedLocalBytes(safetyBackupIo, k), 0);
   const budget = safetyBackupBudget();
   let remaining = left.length;
   for (const k of left) {
     if (total <= budget || remaining <= 1) break;
-    total -= String(safetyBackupIo.getItem(k) || '').length;
+    total -= chunkedLocalBytes(safetyBackupIo, k);
     drop(k);
     remaining -= 1;
   }
@@ -3057,10 +3666,9 @@ export function listSafetyBackups(): SafetyBackupInfo[] {
   for (const kind of ['pre-import', 'pre-wipe'] as const) {
     for (const key of safetyBackupKeys(kind)) {
       if (indexed.has(key)) continue;
-      const raw = String(safetyBackupIo.getItem(key) || '');
       const iso = key.slice(`agri-plus-${kind}-`.length)
         .replace(/^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/, '$1-$2-$3T$4:$5:$6.$7Z');
-      out.push({ key, kind, at: iso, bytes: raw.length });
+      out.push({ key, kind, at: iso, bytes: chunkedLocalBytes(safetyBackupIo, key) });
     }
   }
   return out.sort((a, b) => (a.key < b.key ? 1 : -1));
@@ -3086,7 +3694,7 @@ export async function restoreSafetyBackup(
     try { stored = await safetyBackupIo.readDataFile(entry.file); } catch { stored = null; }
     if (!stored) return { success: false, message: 'ملف نسخة الأمان مش موجود على الجهاز' };
   } else {
-    stored = safetyBackupIo.getItem(key);
+    stored = readChunkedLocal(safetyBackupIo, key);
     if (!stored) return { success: false, message: 'النسخة دي مش موجودة على الجهاز' };
   }
   // Band B/U-30: معاينة الأقفال قبل الاسترجاع — كل قفل هيتبدّل/يتشال
@@ -3137,8 +3745,10 @@ export async function writeSafetyBackup(
    * فشل التشفير على الهاتف = رفض العملية كلها — مفيش صريح بديل أبداً،
    * ومفيش نسخة أمان بتنافس مرآة البيانات على حصة 5MB.
    */
-  const complete = await buildCompleteBackupAsync(data, { includeSafetyFiles: false });
-  const innerJson = JSON.stringify(complete);
+  const complete = await buildCompleteBackupAsync(data, { includeSafetyFiles: false, includeSnapshotContent: false });
+  // PDF-12: أجزاء بدل نص كامل — الغلاف بيبتلعها مباشرة، والنص الكامل
+  // بيتجمع بس في طرق التشفير الداخلي اللي واجهتها نصية أصلًا.
+  const innerParts = stringifyJsonParts(complete);
   // الحالية بلا كلمة سر والملف الجاي بيها: نسخة الأمان بتتشفر بكلمة
   // سر الملف (استرجاعها بيطلبها) بدل رفض الاستيراد أو كتابة صريحة.
   let profitHash = String((data as any)?.settings?.profitPassword || '')
@@ -3149,20 +3759,21 @@ export async function writeSafetyBackup(
   if (profitHash && await isDefaultPassword(profitHash)) profitHash = '';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const key = `agri-plus-${kind}-${stamp}`;
-  let snapshot: string;
+  // E1029 (بند 12): اللقطة أجزاء من أولها لآخرها — مفيش join لنص
+  // كامل ولا نداء كتابة واحد شايل النسخة كلها في أي طريق.
+  let snapshotParts: string[];
   try {
     if (profitHash) {
-      snapshot = await encodeBackupEnvelope(innerJson, { kind: 'auto', profitHash });
+      snapshotParts = await encodeBackupEnvelopeParts(innerParts, { kind: 'auto', profitHash });
     } else if (isCapacitorNative()) {
-      const { encryptTextAtRest } = await import('../lib/atRestCrypto');
-      const encrypted = await encryptTextAtRest(innerJson).catch(() => null);
+      const encrypted = await encryptTextPartsAtRest(innerParts).catch(() => null);
       if (!encrypted) {
         return { ok: false, message: 'تعذّر تشفير نسخة الأمان على الهاتف (حفظ قاعدة الجهاز) — العملية وقفت بدل ما تتكتب نسخة صريحة. عيّن كلمة مرور الأرباح أو جرّب تاني. لم يتم تنفيذ العملية.' };
       }
-      snapshot = encrypted;
+      snapshotParts = encrypted;
     } else {
       // ويب/سطح مكتب بلا كلمة برنامج: حماية داخلية مجرّدة+مشفّرة لو متاح
-      snapshot = await protectInternalBackupJson(innerJson);
+      snapshotParts = await protectInternalBackupParts(complete);
     }
   } catch (e: any) {
     return { ok: false, message: 'تعذّر تجهيز نسخة الأمان المشفرة: ' + String(e?.message || e) + ' لم يتم تنفيذ العملية.' };
@@ -3170,9 +3781,9 @@ export async function writeSafetyBackup(
   if (isCapacitorNative()) {
     const file = `agri-safety/${kind}-${stamp}.json`;
     try {
-      await safetyBackupIo.writeDataFile(file, snapshot);
+      await safetyBackupIo.writeDataFileParts(file, snapshotParts);
       const index = readSafetyIndex();
-      index.push({ key, kind, at: new Date().toISOString(), bytes: snapshot.length, file });
+      index.push({ key, kind, at: new Date().toISOString(), bytes: snapshotParts.reduce((a, x) => a + x.length, 0), file });
       writeSafetyIndex(index);
       safetyBackupIo.setItem(`agri-plus-${kind}-latest`, key);
       pruneSafetyBackups(kind);
@@ -3181,7 +3792,7 @@ export async function writeSafetyBackup(
       // ملف الأمان تعذّر (نظام ملفات/مساحة): اللقطة المشفرة نفسها
       // بتتحفظ في التخزين المحلي كطريق أخير بدل قفل الإنقاذ/الاستيراد.
       try {
-        safetyBackupIo.setItem(key, snapshot);
+        writeChunkedLocal(safetyBackupIo, key, snapshotParts);
         safetyBackupIo.setItem(`agri-plus-${kind}-latest`, key);
         pruneSafetyBackups(kind);
         return { ok: true, key };
@@ -3192,7 +3803,7 @@ export async function writeSafetyBackup(
     return { ok: true, key };
   }
   try {
-    safetyBackupIo.setItem(key, snapshot);
+    writeChunkedLocal(safetyBackupIo, key, snapshotParts);
     safetyBackupIo.setItem(`agri-plus-${kind}-latest`, key);
     pruneSafetyBackups(kind);
     pruneAuxiliaryBackups();
@@ -3206,7 +3817,7 @@ export async function writeSafetyBackup(
       if (!dir || !api.writeFile) {
         return { ok: false, message: 'تعذّر تحديد مجلد بيانات البرنامج لكتابة النسخة. لم يتم تنفيذ العملية.' };
       }
-      const res = await safetyBackupIo.writeFile(`${dir}/agri-plus-${kind}-${stamp}.json`, snapshot);
+      const res = await safetyBackupIo.writeFileParts(`${dir}/agri-plus-${kind}-${stamp}.json`, snapshotParts);
       if (res && res.success === false) {
         return { ok: false, message: 'تعذّر كتابة ملف النسخة الاحتياطية. لم يتم تنفيذ العملية.' };
       }
@@ -3229,7 +3840,9 @@ export const IMPORT_SECTION_LABELS: Record<string, string> = {
   // B1/M-029: المصروفات كانت بره العدّ والمعاينة — ملف مصروفات بس يترفض فاضي
   expenses: 'مصروفات',
   // 1.7.51: تسويات العملاء في العدّ والمعاينة زي أي قسم فلوس
-  customerSettlements: 'تسويات العملاء'
+  customerSettlements: 'تسويات العملاء',
+  // E1033-Residual: سجل منع التكرار قسم محفوظ بيسافر ويتعدّ
+  requestLedger: 'سجل منع التكرار'
 };
 
 export interface ImportCounts {
@@ -3240,7 +3853,7 @@ export interface ImportCounts {
   // وقيمة المخزون تقع لصفر بعد استيراد ملف بلا طبقات من غير ما حد ينتبه.
   inventoryLayers: number; openingStockDocs: number;
   representativeReturns: number; auditLogs: number; expenses: number;
-  customerSettlements: number;
+  customerSettlements: number; requestLedger: number;
 }
 
 function countImport(d: any): ImportCounts {
@@ -3259,7 +3872,8 @@ function countImport(d: any): ImportCounts {
     representativeReturns: d.representativeReturns?.length || 0,
     auditLogs: d.auditLogs?.length || 0,
     expenses: d.expenses?.length || 0,
-    customerSettlements: d.customerSettlements?.length || 0
+    customerSettlements: d.customerSettlements?.length || 0,
+    requestLedger: d.requestLedger?.length || 0
   };
 }
 
@@ -3355,9 +3969,16 @@ export function importDataWarnings(incoming: any): string[] {
     && (layerQty.get(String(p.id)) || 0) > Math.max(0, Number(p.currentStock)) + 0.00001);
   const names = (rows: any[]) => rows.slice(0, 12).map((p: any) => p.name || p.id).join('، ')
     + (rows.length > 12 ? ` وكمان ${rows.length - 12}` : '');
+  const layerValue = new Map<string, number>();
+  for (const l of layers) if (!l.costUnknown) layerValue.set(String(l.productId), (layerValue.get(String(l.productId)) || 0) + (Number(l.quantity) || 0) * (Number(l.unitCost) || 0));
+  const detail = (rows: any[], kind: 'gap' | 'surplus') => rows.slice(0, 12).map((p: any) => {
+    const q = layerQty.get(String(p.id)) || 0; const stock = Math.max(0, Number(p.currentStock) || 0);
+    const diff = kind === 'gap' ? stock - q : q - stock;
+    return `${p.name || p.id}: رصيد ${stock}، طبقات ${q}، فرق ${Math.round(diff * 100) / 100} وحدة، قيمة طبقات معروفة ${Math.round((layerValue.get(String(p.id)) || 0) * 100) / 100}`;
+  }).join('؛ ') + (rows.length > 12 ? `؛ وكمان ${rows.length - 12}` : '');
   if (noStock.length) warnings.push(`${noStock.length} صنف بلا رصيد مسجل (${names(noStock)}) — هيتعاد بناء رصيده وطبقاته من المستندات، واللي ما يتبنيش قيمته هتظهر «غير معروفة» مش صفر.`);
-  if (noLayers.length) warnings.push(`${noLayers.length} صنف رصيده أكبر من طبقاته (${names(noLayers)}) — قيمة المخزون ناقصة بقدر الفرق لحد ما تتظبط الطبقات/الجرد.`);
-  if (surplus.length) warnings.push(`${surplus.length} صنف طبقاته أكبر من رصيده (${names(surplus)}) — الزيادة مش هتدخل قيمة المخزون ومحتاجة جرد.`);
+  if (noLayers.length) warnings.push(`${noLayers.length} صنف رصيده أكبر من طبقاته (${detail(noLayers, 'gap')}) — الموثّق بالمستندات هيتبني، والباقي طبقة مجهولة صريحة قابلة لتصحيح التكلفة، مش قيمة صفر صامتة.`);
+  if (surplus.length) warnings.push(`${surplus.length} صنف طبقاته أكبر من رصيده (${detail(surplus, 'surplus')}) — الزيادة مش هتدخل قيمة المخزون ومحتاجة جرد/قرار، ومش هتتقص صامتًا.`);
   if (negative.length) warnings.push(`${negative.length} صنف رصيده سالب (${names(negative)}) — هيتوسم «محتاج جرد».`);
   const today = localDateString(); // تاريخ محلي لا UTC (E130)
   let future = 0;
@@ -3381,7 +4002,7 @@ export function previewImportData(incoming: any): ImportPreview {
   }
   const arrayFields = ['products', 'invoices', 'representatives', 'collections', 'returns',
     'stockReceipts', 'payments', 'stockMovements', 'inventoryLayers', 'representativeReturns', 'auditLogs',
-    'expenses', 'openingStockDocs'];
+    'expenses', 'openingStockDocs', 'customerSettlements', 'requestLedger'];
   for (const f of arrayFields) {
     if (incoming[f] != null && !Array.isArray(incoming[f])) {
       return { success: false, message: `ملف غير صالح: قسم ${sectionLabelAr(f)} مش قائمة` };
@@ -3540,6 +4161,14 @@ export async function resolveImportedLicense(
   verify: typeof verifyMobileLicenseCode = verifyMobileLicenseCode
 ): Promise<{ license: LicenseInfo; note: string }> {
   const currentLicense = { ...(current.license || defaultLicense) };
+  // E1033: كل حرف في ترخيص الملف يبقى — حقول مجهولة وكود معلّق لا يضيعان
+  const incomingExtra: Record<string, unknown> = {};
+  if (incomingLicense && typeof incomingLicense === 'object' && !Array.isArray(incomingLicense)) {
+    for (const [k, v] of Object.entries(incomingLicense)) {
+      if (!(k in currentLicense) && v !== undefined) incomingExtra[k] = v;
+    }
+  }
+  const incomingPending = String((incomingLicense as any)?.pendingLicenseCode || '').trim();
   if (!incomingLicense || typeof incomingLicense !== 'object' || Array.isArray(incomingLicense)) {
     return { license: currentLicense, note: '' };
   }
@@ -3550,7 +4179,7 @@ export async function resolveImportedLicense(
   if (currentLicense.activated && code
     && code !== String(currentLicense.licenseCode || '').trim()) {
     return {
-      license: { ...currentLicense, pendingLicenseCode: code },
+      license: { ...incomingExtra, ...currentLicense, pendingLicenseCode: code },
       note: 'تفعيل الجهاز الحالي فضل زي ما هو، وكود التفعيل اللي في الملف اتحفظ معلّقاً — للتفعيل بيه: الإعدادات ← الترخيص ← «استعمال الكود المعلّق» (بيتحسب نقلة).'
     };
   }
@@ -3560,12 +4189,12 @@ export async function resolveImportedLicense(
   // الإعدادات (مسار النقل بعدّاده)، بلا تغيير machineId/انتهاء الحالي.
   if (!code) {
     if (incomingLicense.activated) {
-      return { license: currentLicense, note: 'الملف بيقول «مفعَّل» بلا كود تفعيل، فترخيص الجهاز الحالي فضل زي ما هو (مفيش تفعيل بلا كود موقَّع).' };
+      return { license: { ...incomingExtra, ...currentLicense, ...(incomingPending ? { pendingLicenseCode: incomingPending } : {}) }, note: 'الملف بيقول «مفعَّل» بلا كود تفعيل، فترخيص الجهاز الحالي فضل زي ما هو (مفيش تفعيل بلا كود موقَّع).' };
     }
     // ملف غير مفعَّل بلا كود: ترخيص الجهاز يفضل زي ما هو (كان بيستبدله
     // فيلغي تفعيل محل دافع بمجرد استيراد نسخة تجريبية/مجرّدة)
     return {
-      license: currentLicense,
+      license: { ...incomingExtra, ...currentLicense, ...(incomingPending ? { pendingLicenseCode: incomingPending } : {}) },
       note: currentLicense.activated ? 'الملف بلا كود تفعيل — تفعيل الجهاز الحالي فضل زي ما هو.' : ''
     };
   }
@@ -3579,6 +4208,7 @@ export async function resolveImportedLicense(
     if (res.valid) {
       return {
         license: {
+          ...incomingLicense,
           activated: true,
           type: (res.type || incomingLicense.type || 'trial') as LicenseInfo['type'],
           machineId: res.payload?.machineId || String(incomingLicense.machineId || '') || deviceId,
@@ -3594,12 +4224,13 @@ export async function resolveImportedLicense(
     // المعتاد غير مفعَّل زي قبل كده (استرجاع على جهاز جديد).
     if (currentLicense.activated || currentLicense.licenseCode) {
       return {
-        license: { ...currentLicense, pendingLicenseCode: code },
+        license: { ...incomingExtra, ...currentLicense, pendingLicenseCode: code },
         note: pendingNote(res.message)
       };
     }
     return {
       license: {
+        ...incomingLicense,
         activated: false,
         type: incomingLicense.type === 'yearly' ? 'yearly' : incomingLicense.type === 'permanent' ? 'permanent' : 'trial',
         machineId: String(incomingLicense.machineId || ''),
@@ -3612,12 +4243,13 @@ export async function resolveImportedLicense(
   } catch {
     if (currentLicense.activated || currentLicense.licenseCode) {
       return {
-        license: { ...currentLicense, pendingLicenseCode: code },
+        license: { ...incomingExtra, ...currentLicense, pendingLicenseCode: code },
         note: pendingNote('تعذّر التحقق دلوقتي')
       };
     }
     return {
       license: {
+        ...incomingLicense,
         activated: false,
         type: incomingLicense.type === 'yearly' ? 'yearly' : incomingLicense.type === 'permanent' ? 'permanent' : 'trial',
         machineId: String(incomingLicense.machineId || ''),
@@ -3667,7 +4299,24 @@ function sanitizedInvoicesNumbers(incoming: any, normalized: any): string[] {
   return rows.map((i: any) => String(i?.number || ''));
 }
 
+let importInFlight = false;
 export async function importFromData(incomingRaw: any, options?: ImportOptions): Promise<ImportResult> {
+  // E1033: استيرادان متزامنان (ضغطة مزدوجة/أرشفة+استيراد) كانا بيعدّوا
+  // مع بعض، والتاني بيكتب نسخة أمان «قبل الاستيراد» فيها البيانات
+  // المستوردة نفسها فتضيع نسخة الرجوع الحقيقية. واحد بس بيشتغل،
+  // والتاني بيترفض صريحًا بلا ما يلمس حاجة.
+  if (importInFlight) {
+    return { success: false, message: 'فيه استيراد شغال دلوقتي — استنى لما يخلص وجرّب تاني. لم يتم استبدال شيء.' };
+  }
+  importInFlight = true;
+  try {
+    return await importFromDataInner(incomingRaw, options);
+  } finally {
+    importInFlight = false;
+  }
+}
+
+async function importFromDataInner(incomingRaw: any, options?: ImportOptions): Promise<ImportResult> {
   incomingRaw = normalizeImportAliases(incomingRaw);
   try {
     if (loadInFlight) {
@@ -3724,7 +4373,7 @@ export async function importFromData(incomingRaw: any, options?: ImportOptions):
     const IMPORT_SECTIONS = [
       'customers', 'representatives', 'products', 'invoices', 'collections', 'returns',
       'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
-      'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses'
+      'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses', 'customerSettlements', 'requestLedger'
     ] as const;
     const keptSections: string[] = [];
     for (const key of IMPORT_SECTIONS) {
@@ -3732,6 +4381,15 @@ export async function importFromData(incomingRaw: any, options?: ImportOptions):
         (normalizedIncoming as any)[key] = (current as any)[key] || [];
         keptSections.push(key);
       }
+    }
+    // E1033-Residual: سجل منع التكرار بيندمج بالاتحاد لا الاستبدال —
+    // استيراد نسخة أقدم ما يبعثش نموذجًا اتنفّذ بعدها واتحذف صفه،
+    // وشواهد الملف نفسه بتفضل حاجبة على الجهاز الجديد.
+    {
+      const byKey = new Map<string, any>();
+      for (const e of ((current as any).requestLedger || [])) if (e?.k) byKey.set(String(e.k), e);
+      for (const e of ((normalizedIncoming as any).requestLedger || [])) if (e?.k) byKey.set(String(e.k), e);
+      (normalizedIncoming as any).requestLedger = [...byKey.values()];
     }
     const resolvedLicense = await resolveImportedLicense((incoming as any).license, current);
     // Band B (قاعدة المالك): ملف شامل (فيه حالة جهاز) بيبدّل كل حاجة
@@ -3981,7 +4639,7 @@ export async function importFromData(incomingRaw: any, options?: ImportOptions):
     clearStorageRescue();
     rememberLicenseWitness(sanitized.license);
     // R18: المتجر ياخد البيانات المستوردة فورًا (نفس اللي على القرص)
-    try { importAppliedHandler?.(sanitized); } catch { /* لا يمنع نجاح الاستيراد */ }
+    try { importAppliedHandler?.(memoryCache || sanitized); } catch { /* لا يمنع نجاح الاستيراد */ }
     return {
       success: true,
       message: (unsignedWarning

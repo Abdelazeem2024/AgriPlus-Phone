@@ -9,6 +9,7 @@ import { valuationSummary, negativeStockLabel, lowStockProducts } from '../lib/s
 import { totalExpenses } from '../lib/expenses';
 import { useProfitGateLocked, PROFIT_LOCKED_LABEL } from '../lib/profitGate';
 import { licenseBadge } from '../lib/licenseDisplay';
+import { getDataCeilingState } from '../db/storage';
 
 export default function Dashboard() {
   const { data, trialDaysLeft } = useApp();
@@ -67,6 +68,16 @@ export default function Dashboard() {
           {license.kind === 'trial' ? `متبقي ${trialDaysLeft} يوم تجريبي` : license.text}
         </p>
       )}
+      {/* PDF-11: سقف الحجم ظاهر في الرئيسية قبل البيع — تحذير قبل السقف
+          بكتير، ووضع آمن مسمّى بطريق الأرشفة، مش مخفي في الإعدادات */}
+      {(() => {
+        const ceiling = getDataCeilingState(data);
+        return ceiling.message ? (
+          <p data-testid="dashboard-data-ceiling" className={`rounded-2xl px-4 py-3 text-sm font-bold ${ceiling.level === 'safe' ? 'bg-red-100 text-red-900 dark:bg-red-900 dark:text-red-100' : 'bg-amber-100 text-amber-950 dark:bg-amber-900 dark:text-amber-100'}`}>
+            {ceiling.level === 'safe' ? '⛔ ' : '⚠️ '}{ceiling.message}
+          </p>
+        ) : null;
+      })()}
       <div>
         <h2 className="text-2xl font-bold text-slate-800 dark:text-white">لوحة التحكم</h2>
         <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">نظرة عامة على المحل — كل الفترات</p>

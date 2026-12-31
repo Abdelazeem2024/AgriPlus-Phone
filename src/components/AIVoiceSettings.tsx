@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Mic, Download, CheckCircle2 } from 'lucide-react';
 import { appAlert } from '../lib/dialogs';
+import { tryBeginInFlight, endInFlight } from '../lib/duplicateWrite';
 
 interface VoiceStatus {
   modelReady: boolean;
@@ -44,6 +45,7 @@ export default function AIVoiceSettings() {
   const handleDownloadModel = async () => {
     const api = (window as any).electronAPI;
     if (!api?.aiVoiceDownloadModel) return;
+    if (!tryBeginInFlight('ai-voice-download')) return;
     setDownloading(true);
     setProgress(0);
     try {
@@ -57,6 +59,7 @@ export default function AIVoiceSettings() {
       appAlert('تعذّر تحميل نموذج الصوت: ' + (e?.message || 'خطأ غير معروف'));
     } finally {
       setDownloading(false);
+      endInFlight('ai-voice-download');
       refresh();
     }
   };

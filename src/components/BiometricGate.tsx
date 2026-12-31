@@ -12,6 +12,7 @@ import { setScreenSecure } from '../lib/screenGuard';
 import { decideGate } from '../lib/appLockGate';
 import RescueImport from './RescueImport';
 import LockedChildren from './LockedChildren';
+import { tryBeginInFlight, endInFlight } from '../lib/duplicateWrite';
 
 /**
  * بوابة فتح البرنامج على الهاتف.
@@ -313,6 +314,9 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
           {pinError && <p className="text-xs text-amber-300 text-center">{pinError}</p>}
           <button
             onClick={async () => {
+              // E1033: ضغطة مزدوجة كانت بتحسب محاولتين فاشلتين
+              if (!tryBeginInFlight('app-lock-pin-verify')) return;
+              try {
               // E-02: التحقق بقى غير متزامن (PBKDF2) + حد محاولات
               // AGP-099: القفل بيتقرأ من المرآة الدائمة — مسح مفتاح localStorage ما بيفتحوش
               if (await isLockedOutAsync()) {
@@ -332,6 +336,7 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
               await recordFailedAttemptAsync();
               setPinError('الرقم السري غلط. جرّب تاني.');
               setPin('');
+              } finally { endInFlight('app-lock-pin-verify'); }
             }}
             className="w-full bg-secondary text-white px-6 py-2.5 rounded-xl text-sm font-medium"
           >
@@ -351,10 +356,13 @@ export default function BiometricGate({ children }: { children: ReactNode }) {
           {pinError && <p className="text-xs text-amber-300 text-center">{pinError}</p>}
           <button
             onClick={async () => {
-              if (!isValidPin(newPin)) { setPinError(describePinProblem(newPin) || 'الرقم ضعيف — اختار رقم تاني.'); return; }
-              updateSettings({ appLockPinHash: await hashPin(newPin), biometricLockEnabled: true } as any);
-              setMustChangePin(false); setNewPin('');
-              setUnlocked(true);
+              if (!tryBeginInFlight('app-lock-pin-set')) return;
+              try {
+                if (!isValidPin(newPin)) { setPinError(describePinProblem(newPin) || 'الرقم ضعيف — اختار رقم تاني.'); return; }
+                updateSettings({ appLockPinHash: await hashPin(newPin), biometricLockEnabled: true } as any);
+                setMustChangePin(false); setNewPin('');
+                setUnlocked(true);
+              } finally { endInFlight('app-lock-pin-set'); }
             }}
             className="w-full bg-secondary text-white px-6 py-2.5 rounded-xl text-sm font-medium"
           >

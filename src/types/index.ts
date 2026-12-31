@@ -1,5 +1,9 @@
 export interface Customer {
   id: string;
+  /** E1033: مفتاح نموذج الإضافة — نفس المفتاح = نفس الضغطة، ما يتسجلش مرتين */
+  requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   name: string;
   phone: string;
   address: string;
@@ -19,6 +23,10 @@ export interface Customer {
 
 export interface Representative {
   id: string;
+  /** E1033: مفتاح نموذج الإضافة — نفس المفتاح = نفس الضغطة، ما يتسجلش مرتين */
+  requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   name: string;
   phone: string;
   company: string; // اسم الشركة
@@ -45,6 +53,10 @@ export type ProductCategory =
 
 export interface Product {
   id: string;
+  /** E1033: مفتاح نموذج الإضافة — نفس المفتاح = نفس الضغطة، ما يتسجلش مرتين */
+  requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   name: string;
   tradeName: string;
   activeIngredient: string;
@@ -112,6 +124,8 @@ export interface Invoice {
   number: string;
   /** مفتاح منع التكرار القادم من نموذج البيع (لا يُحفظ في قاعدة البيانات) */
   requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   customerId: string;
   customerName: string;
   items: InvoiceItem[];
@@ -128,6 +142,10 @@ export interface Invoice {
 
 export interface Collection {
   id: string;
+  /** E1033: مفتاح نموذج الإضافة — نفس المفتاح = نفس الضغطة، ما يتسجلش مرتين */
+  requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   /** الفاتورة التي سُجّل معها هذا التحصيل (إن وُجدت) — الربط بالمعرّف لا بنص الملاحظة */
   invoiceId?: string;
   customerId: string;
@@ -142,6 +160,8 @@ export interface Collection {
   openingSettlement?: boolean;
   /** مصدر الصف (paidNow = «مسدد الآن» مع تعديل فاتورة) */
   source?: string;
+  /** E1033-Residual: مفتاح نموذج التعديل اللي ولّد التحصيل ده (مسدد الآن) */
+  sourceRequestId?: string;
 }
 
 /** 1.7.51: تسوية عميل — خصم صريح من مديونية العميل بلا كاش: مش تحصيل
@@ -158,6 +178,8 @@ export interface CustomerSettlement {
   updatedAt?: string;
   /** مفتاح منع تكرار الضغطة — محفوظ فيُفحص بعد إعادة التشغيل */
   requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   /** التسوية زادت عن الرصيد وقت تسجيلها واتأكدت صراحة بالرقمين */
   overBalanceConfirmed?: boolean;
   /** قرار المالك 2026-12-30: ربط التسوية بفاتورة اختياري — بلا ربط تخصم
@@ -195,6 +217,8 @@ export interface Return {
   cashRefundReviewNeeded?: boolean;
   /** B5/U-086: مفتاح منع تكرار النموذج — محفوظ فيُفحص بعد إعادة التشغيل */
   requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   /** كمية طبقات هذا المرتجع الباقية بعد القص وقت إنشائه، لكل صنف */
   restoredLayerQtyByProduct?: Record<string, number>;
 }
@@ -227,6 +251,10 @@ export interface StockReceiptItem {
 
 export interface StockReceipt {
   id: string;
+  /** E1033: مفتاح نموذج الإضافة — نفس المفتاح = نفس الضغطة، ما يتسجلش مرتين */
+  requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   representativeId: string;
   representativeName: string;
   items: StockReceiptItem[];
@@ -245,6 +273,10 @@ export interface StockReceipt {
 
 export interface Payment {
   id: string;
+  /** E1033: مفتاح نموذج الإضافة — نفس المفتاح = نفس الضغطة، ما يتسجلش مرتين */
+  requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   /**
    * B5/U-036: مكافأة/خصم مندوب مالي — ينقص المستحق للمندوب كالدفعة، لكنه
    * مش كاش خرج من الخزنة. غيابه = دفعة نقدية (بيانات قديمة).
@@ -300,10 +332,19 @@ export interface CompanySettings {
   inviteCode?: string;
   /** تاريخ آخر نسخة احتياطية تلقائية تمت على الهاتف (YYYY-MM-DD) لتفادي التكرار في نفس اليوم */
   lastMobileBackupDate?: string;
+  /** E1029 (بند 15): تجزئة كلمة الأرباح اللي اتشفرت بيها نسخة اليوم —
+   * تغيّر الكلمة في نفس اليوم يعيد النسخة بالجديدة بدل بقاء القديمة */
+  lastMobileBackupPasswordHash?: string;
+  archivePaidInvoicesAfter3YearsEnabled?: boolean;
+  dailyBackupPlainWarningShown?: boolean;
 }
 
 export interface Expense {
   id: string;
+  /** E1033: مفتاح نموذج الإضافة — نفس المفتاح = نفس الضغطة، ما يتسجلش مرتين */
+  requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   category: string;
   amount: number;
   date: string;
@@ -351,6 +392,10 @@ export interface AuditLog {
 /** مرتجع بضاعة إلى المندوب (إرجاع جزء من البضاعة المستلمة) */
 export interface RepresentativeReturn {
   id: string;
+  /** E1033: مفتاح نموذج الإضافة — نفس المفتاح = نفس الضغطة، ما يتسجلش مرتين */
+  requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   representativeId: string;
   representativeName: string;
   items: { productId: string; productName: string; quantity: number; unitPrice?: number;
@@ -430,6 +475,8 @@ export interface OpeningStockAdjustment {
   kind: 'extra_lot' | 'stocktake';
   /** توكن الضغطة — نفس الضغطة مرتين = تسوية واحدة */
   requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   date: string;
   createdAt: string;
   createdBy: string;
@@ -466,6 +513,21 @@ export interface OpeningStockDoc {
   approvedUnknownLines?: number;
   /** توكن الضغطة اللي أنشأت المستند — نفس الضغطة مرتين = مستند واحد */
   requestId?: string;
+  /** E1033-Residual: مفتاح إنشاء ثابت لا يتغيّر بالتعديل — requestId القديم مرآته */
+  creationRequestId?: string;
   /** C-16 (r49): اتعمد بتاريخ بعد تاريخ الاعتماد — الكميات دي مش على الرف النهارده */
   futureDate?: boolean;
+}
+
+/**
+ * E1033-Residual: سجل منع تكرار محفوظ ويسافر في التصدير الشامل —
+ * شواهد قبور مفاتيح الإنشاء (حذف الصف ما يبعثش نفس النموذج)،
+ * مفاتيح نماذج التعديل، آخر بصمة تعديل لكل هدف، وشواهد حذف.
+ * `k` مفتاح نطاقي (نوع+كيان/فعل+هدف+مفتاح نموذج) و`f` بصمة حمولة
+ * قانونية مجزّأة — بلا أي بيانات محل أو مبالغ صريحة.
+ */
+export interface RequestLedgerEntry {
+  k: string;
+  f: string;
+  at: string;
 }

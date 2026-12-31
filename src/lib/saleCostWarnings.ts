@@ -107,9 +107,15 @@ export function saleCostWarnings(
   return parts.length ? parts.join('\n\n') : null;
 }
 
-/** خريطة النقص لكل صنف — عشان التحذير مايكررش وحدات «البيع أكتر من المخزون» */
-export function shortageMap(shortages: Array<{ productId: string; short: number }>): Map<string, number> {
+/** خريطة النقص لكل صنف — عشان التحذير مايكررش وحدات «البيع أكتر من المخزون».
+ * PDF-3: اللي اتشرح في تحذير النقص هو الوحدات المجهولة فعلًا
+ * (unknownCoverQty) لا الفرق كله — فائض طبقات معروف فوق رصيد صفر
+ * تكلفته معروفة ومش بيغطي وحدات مجهولة تانية من الشرح. */
+export function shortageMap(shortages: Array<{ productId: string; short: number; unknownCoverQty?: number }>): Map<string, number> {
   const map = new Map<string, number>();
-  for (const s of shortages || []) map.set(s.productId, (map.get(s.productId) || 0) + (Number(s.short) || 0));
+  for (const s of shortages || []) {
+    const explained = s.unknownCoverQty != null ? Number(s.unknownCoverQty) || 0 : Number(s.short) || 0;
+    map.set(s.productId, (map.get(s.productId) || 0) + explained);
+  }
   return map;
 }

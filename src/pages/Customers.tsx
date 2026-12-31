@@ -17,6 +17,10 @@ export default function Customers() {
   const [search, setSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState(50);
   const [showForm, setShowForm] = useState(false);
+  // E1033: مفتاح نموذج الإضافة — يتولّد عند فتح النموذج ولا يتجدد بعد النجاح،
+  // فالضغطة التانية المُنتظرة بنفس المفتاح ما تسجّلش سجلًا تانيًا.
+  const [formRequestId, setFormRequestId] = useState(() => crypto.randomUUID());
+
   const [editing, setEditing] = useState<Customer | null>(null);
   const [form, setForm] = useState<{ name: string; phone: string; address: string; region: string; notes: string; status: 'active' | 'inactive'; openingBalance: number; openingBalanceDate: string }>({ name: '', phone: '', address: '', region: '', notes: '', status: 'active', openingBalance: 0, openingBalanceDate: localDateString() });
 
@@ -84,12 +88,14 @@ export default function Customers() {
   useEffect(() => { setVisibleCount(50); }, [search]);
 
   const openAdd = () => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(null);
     setForm({ name: '', phone: '', address: '', region: '', notes: '', status: 'active', openingBalance: 0, openingBalanceDate: localDateString() });
     setShowForm(true);
   };
 
   const openEdit = (c: Customer) => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(c);
     setForm({ name: c.name, phone: c.phone, address: c.address, region: c.region, notes: c.notes, status: c.status, openingBalance: c.openingBalance || 0, openingBalanceDate: (c as any).openingBalanceDate || String(c.createdAt || '').slice(0, 10) });
     setShowForm(true);
@@ -102,7 +108,7 @@ export default function Customers() {
     e.preventDefault();
     // E976: الاسم الفارغ كان بيترفض صامت (النموذج يفضل مفتوح بلا سبب)
     if (!form.name.trim()) { appAlert('أدخل اسم العميل'); return; }
-    const saved = editing ? updateCustomer(editing.id, form) : addCustomer(form);
+    const saved = editing ? updateCustomer(editing.id, { ...form, requestId: formRequestId } as any) : addCustomer({ ...form, requestId: formRequestId });
     if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShowForm(false);
   };

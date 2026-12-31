@@ -15,6 +15,7 @@ import { unlockProfit, lockProfit, isProfitUnlocked, profitUnlockRemainingMs,
 import { describeNewProfitPasswordProblem, generateCustomerRecoveryCode,
   hashCustomerRecoveryCode, verifyCustomerRecoveryCode, verifyDeveloperCode } from '../lib/profitRecovery';
 import { copyText, COPY_FAILED_MESSAGE } from '../lib/clipboard';
+import { runOnceInFlight } from '../lib/duplicateWrite';
 import { itemCostDetail } from '../lib/costs';
 import { invoiceLineNetsByIndex } from '../lib/returnPricing';
 
@@ -303,7 +304,7 @@ export default function Profits() {
   if (recoveryStep === 'code') {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
-        <form onSubmit={handleRecoveryCode} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-sm space-y-4">
+        <form onSubmit={e => { e.preventDefault(); void runOnceInFlight('profits-auth', () => handleRecoveryCode(e), ['handleRecoveryCode']).catch(err => appAlert(err?.message || 'فيه عملية شغالة دلوقتي — استنى وجرّب تاني.')); }} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-sm space-y-4">
           <div className="text-center">
             <KeyRound className="w-12 h-12 text-secondary mx-auto mb-3" />
             <h2 className="text-xl font-bold">استرجاع كلمة الأرباح</h2>
@@ -325,7 +326,7 @@ export default function Profits() {
   if (recoveryStep === 'newPassword') {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
-        <form onSubmit={handleRecoveryNewPassword} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-sm space-y-4">
+        <form onSubmit={e => { e.preventDefault(); void runOnceInFlight('profits-auth', () => handleRecoveryNewPassword(e), ['handleRecoveryNewPassword']).catch(err => appAlert(err?.message || 'فيه عملية شغالة دلوقتي — استنى وجرّب تاني.')); }} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-sm space-y-4">
           <div className="text-center">
             <KeyRound className="w-12 h-12 text-secondary mx-auto mb-3" />
             <h2 className="text-xl font-bold">كلمة مرور جديدة</h2>
@@ -348,7 +349,7 @@ export default function Profits() {
   if (needsSetup) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
-        <form onSubmit={handleSetup} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-md space-y-4">
+        <form onSubmit={e => { e.preventDefault(); void runOnceInFlight('profits-auth', () => handleSetup(e), ['handleSetup']).catch(err => appAlert(err?.message || 'فيه عملية شغالة دلوقتي — استنى وجرّب تاني.')); }} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-md space-y-4">
           <div className="text-center">
             <KeyRound className="w-12 h-12 text-secondary mx-auto mb-3" />
             <h2 className="text-xl font-bold">تعيين كلمة مرور الأرباح</h2>
@@ -369,7 +370,7 @@ export default function Profits() {
   if (!unlocked) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
-        <form onSubmit={handleUnlock} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-sm space-y-4">
+        <form onSubmit={e => { e.preventDefault(); void runOnceInFlight('profits-auth', () => handleUnlock(e), ['handleUnlock']).catch(err => appAlert(err?.message || 'فيه عملية شغالة دلوقتي — استنى وجرّب تاني.')); }} className="bg-surface rounded-2xl p-8 shadow-soft border border-slate-100 dark:border-slate-700 w-full max-w-sm space-y-4">
           <div className="text-center">
             <Lock className="w-12 h-12 text-secondary mx-auto mb-3" />
             <h2 className="text-xl font-bold">صفحة الأرباح</h2>
@@ -523,7 +524,7 @@ export default function Profits() {
 
       {showChange && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
-          <form onClick={e => e.stopPropagation()} onSubmit={handleChangePassword}
+          <form onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); void runOnceInFlight('profits-auth', () => handleChangePassword(e), ['handleChangePassword']).catch(err => appAlert(err?.message || 'فيه عملية شغالة دلوقتي — استنى وجرّب تاني.')); }}
             className="bg-surface rounded-2xl p-6 w-full max-w-md shadow-xl space-y-4 border border-slate-200 dark:border-slate-600 my-6">
             <h3 className="text-lg font-bold">تغيير كلمة مرور الأرباح</h3>
             <input type="password" value={oldPass} onChange={e => setOldPass(e.target.value)}

@@ -18,12 +18,17 @@ export default function RepPayments() {
   const [date, setDate] = useState(localDateString());
   const [notes, setNotes] = useState('');
   const [kind, setKind] = useState<'cash' | 'bonus' | 'discount'>('cash');
+  // E1033: مفتاح نموذج الإضافة — يتولّد عند فتح النموذج ولا يتجدد بعد النجاح،
+  // فالضغطة التانية المُنتظرة بنفس المفتاح ما تسجّلش سجلًا تانيًا.
+  const [formRequestId, setFormRequestId] = useState(() => crypto.randomUUID());
+
 
   const list = (data.payments || [])
     .filter(p => matchesSearch(search, p.representativeName, p.notes))
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 
   const resetForm = () => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(null);
     setRepId('');
     setAmount(0);
@@ -38,6 +43,7 @@ export default function RepPayments() {
   };
 
   const openEdit = (p: Payment) => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(p);
     setRepId(p.representativeId);
     setAmount(p.amount);
@@ -67,7 +73,8 @@ export default function RepPayments() {
           amount,
           date,
           notes,
-          kind
+          kind,
+          requestId: formRequestId
         })
       : addPayment({
           representativeId: repId,
@@ -75,7 +82,8 @@ export default function RepPayments() {
           amount,
           date,
           notes,
-          kind
+          kind,
+          requestId: formRequestId
         });
     if (saved !== true) {
       // M-006: duplicate تنبيهه ظهر خلاص — مفيش رسالة فشل تانية

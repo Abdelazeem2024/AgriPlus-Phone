@@ -20,6 +20,14 @@ import { Share } from '@capacitor/share';
 export const shareIo = {
   writeFile: (o: { path: string; data: string; directory: Directory; encoding?: Encoding; recursive?: boolean }) =>
     Filesystem.writeFile(o as any),
+  // PDF-12: كتابة بالأجزاء — أول جزء writeFile والباقي appendFile،
+  // فملف النسخة الكبيرة ما بيقعدش نصًا كاملًا واحدًا في الذاكرة.
+  appendFile: (o: { path: string; data: string; directory: Directory; encoding?: Encoding }) =>
+    (Filesystem as any).appendFile(o),
+  deleteFile: (o: { path: string; directory: Directory }) =>
+    (Filesystem as any).deleteFile(o),
+  readFile: (o: { path: string; directory: Directory; encoding?: Encoding }) =>
+    Filesystem.readFile(o as any),
   share: (o: { url?: string; title?: string; text?: string; dialogTitle?: string }) => Share.share(o)
 };
 
@@ -81,6 +89,8 @@ export function isShareCanceled(error: unknown): boolean {
 export interface ExportShareResult {
   success: boolean;
   canceled?: boolean;
+  /** E1038/D2: الملف اتقرأ راجعًا من القرص وعدّى التحقق قبل المشاركة */
+  verified?: boolean;
   message?: string;
   filename: string;
   location?: 'documents' | 'cache';
@@ -97,13 +107,22 @@ export interface ExportShareResult {
  */
 export async function writeAndShareExportFile(opts: {
   filename: string;
-  data: string;
+  data?: string;
+  /** PDF-12: أجزاء الملف بالترتيب — بديل data للملفات الكبيرة */
+  dataParts?: string[];
   encoding?: Encoding;
   title?: string;
   text?: string;
   dialogTitle?: string;
   preferDocuments?: boolean;
   fallbackFilename?: string;
+  /**
+   * E1038/D2: تحقق قراءة راجعة — بعد الكتابة الملف بيتقرأ من القرص
+   * ويعدّي على الدالة دي، والمشاركة ما تتفتحش إلا بعد نجاحها.
+   * فشلها يمسح الملف ويجرّب الموقع البديل، ولو فشل الكل يرجع
+   * success=false برسالة التحقق (المستدعي ما يحذفش على أساسه).
+   */
+  verifyReadBack?: (text: string) => { ok: boolean; message?: string } | boolean;
 }): Promise<ExportShareResult> {
   const filename = sanitizeExportFilename(opts.filename, opts.fallbackFilename);
   const attempts = opts.preferDocuments
@@ -113,31 +132,74 @@ export async function writeAndShareExportFile(opts: {
       ]
     : [{ location: 'cache' as const, directory: Directory.Cache, path: `${EXPORT_CACHE_DIR}/${filename}` }];
 
+  const parts = opts.dataParts && opts.dataParts.length ? opts.dataParts : [opts.data ?? ''];
   let written: { uri: string } | null = null;
   let location: ExportShareResult['location'];
   let lastWriteError: any = null;
+  let verifyError: string | null = null;
   for (const attempt of attempts) {
     try {
       written = await shareIo.writeFile({
         path: attempt.path,
-        data: opts.data,
+        data: parts[0],
         directory: attempt.directory,
         recursive: true,
         ...(opts.encoding ? { encoding: opts.encoding } : {})
       });
+      for (let i = 1; i < parts.length; i++) {
+        if (!parts[i]) continue;
+        await shareIo.appendFile({
+          path: attempt.path,
+          data: parts[i],
+          directory: attempt.directory,
+          ...(opts.encoding ? { encoding: opts.encoding } : {})
+        });
+      }
+      if (opts.verifyReadBack) {
+        let text: string;
+        try {
+          const back = await shareIo.readFile({
+            path: attempt.path, directory: attempt.directory,
+            ...(opts.encoding ? { encoding: opts.encoding } : {})
+          });
+          text = typeof back.data === 'string' ? back.data : String((back as any).data ?? '');
+        } catch (e: any) {
+          // E1038b: فشل القراءة الراجعة نفسه لازم رسالة مسمّاة
+          // «لم يتم حذف أي فاتورة» وverified=false، مش خطأ كتابة عام.
+          verifyError = 'قراءة ملف الأرشيف راجعًا من الجهاز فشلت (' + (e?.message || e) + ')';
+          try { await shareIo.deleteFile({ path: attempt.path, directory: attempt.directory }); } catch { /* اتمسح */ }
+          written = null;
+          continue;
+        }
+        const verdict = opts.verifyReadBack(text);
+        const ok = verdict === true || (typeof verdict === 'object' && verdict.ok);
+        if (!ok) {
+          verifyError = (typeof verdict === 'object' && verdict.message) || 'المحتوى مش مطابق';
+          try { await shareIo.deleteFile({ path: attempt.path, directory: attempt.directory }); } catch { /* اتمسح */ }
+          written = null;
+          continue;
+        }
+      }
       location = attempt.location;
       break;
     } catch (e: any) {
       lastWriteError = e;
+      written = null;
+      // ملف جزئي من محاولة فاشلة ما يفضلش يبان كنسخة كاملة
+      try { await shareIo.deleteFile({ path: attempt.path, directory: attempt.directory }); } catch { /* لا ملف أصلًا */ }
     }
   }
   if (!written) {
     return {
       success: false,
       filename,
-      message: lastWriteError?.message || 'تعذّر كتابة ملف التصدير على الجهاز'
+      ...(verifyError ? { verified: false } : {}),
+      message: verifyError
+        ? 'ملف الأرشيف اتكتب لكن التحقق منه فشل: ' + verifyError + ' — لم يتم حذف أي فاتورة.'
+        : lastWriteError?.message || 'تعذّر كتابة ملف التصدير على الجهاز'
     };
   }
+  const verified = opts.verifyReadBack ? true : undefined;
 
   try {
     await shareIo.share({
@@ -146,13 +208,14 @@ export async function writeAndShareExportFile(opts: {
       text: opts.text,
       dialogTitle: opts.dialogTitle
     });
-    return { success: true, filename, location };
+    return { success: true, filename, location, verified };
   } catch (e: any) {
-    if (isShareCanceled(e)) return { success: false, canceled: true, filename, location };
+    if (isShareCanceled(e)) return { success: false, canceled: true, filename, location, verified };
     return {
       success: false,
       filename,
       location,
+      verified,
       message: e?.message || 'تعذّر فتح قائمة مشاركة ملف التصدير'
     };
   }

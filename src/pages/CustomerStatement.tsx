@@ -7,6 +7,7 @@ import { printRtlReport } from '../lib/pdf';
 import { isCapacitorNative } from '../db/capacitorDb';
 import { buildCustomerStatement, customerAmbiguousWarnings, customerPeriodStatement } from '../lib/statement';
 import { periodInverted, balanceAsOfLabel, shortReportTitle, periodSubtitle } from '../lib/reportPeriod';
+import { tryBeginInFlight, endInFlight } from '../lib/duplicateWrite';
 
 type Mode = 'summary' | 'detailed';
 
@@ -44,9 +45,9 @@ export default function CustomerStatement() {
 
   const exportPdf = () => {
     // U-35: فترة مقلوبة ما تتصدّرش
-    if (exporting || invertedPeriod) return;
+    if (invertedPeriod || !tryBeginInFlight('customer-statement-export')) return;
     setExporting(true);
-    setTimeout(() => setExporting(false), 1500);
+    setTimeout(() => { setExporting(false); endInFlight('customer-statement-export'); }, 1500);
     if (mode === 'summary') {
       printRtlReport({
         title: shortReportTitle('كشف حساب', customer.name),

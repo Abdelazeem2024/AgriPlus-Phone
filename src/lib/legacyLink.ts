@@ -51,7 +51,7 @@ export function legacyPaymentNote(receiptId: string): string {
 
 function linkByNumber<T extends { invoiceId?: string; notes?: string }>(
   rows: T[], invoices: Array<{ id: string; number: string }>, templates: string[]
-): { linked: number; ambiguous: number } {
+): { linked: number; ambiguous: number; rows: T[] } {
   // BigSim 20k (2026-12-30): المسح القديم كان لكل صف بلا معرّف يفلتر كل
   // الفواتير ويطبّع قالب+رقم لكل واحدة (1664×20009 ⇒ تطبيع البيانات
   // 112 ثانية على الهاتف). الفهرس برقم الفاتورة المطبّع مرة واحدة:
@@ -61,14 +61,14 @@ function linkByNumber<T extends { invoiceId?: string; notes?: string }>(
   // المرشحون أولًا (2026-12-30): الصف لا يمكن أن يرتبط إلا لو ملاحظته
   // تبدأ بقالب قديم. لو لا مرشح (الحالة الشائعة: الكل مرتبط أو ملاحظات
   // حرة) لا نبني فهرس 20 ألف فاتورة أصلًا في كل فتح — نفس النتيجة صفرًا.
-  const candidates: Array<{ row: T; note: string }> = [];
-  for (const row of rows) {
-    if (row.invoiceId) continue;
+  const candidates: Array<{ row: T; note: string; idx: number }> = [];
+  rows.forEach((row, idx) => {
+    if (row.invoiceId) return;
     const note = normalizeNote(row.notes);
-    if (!note || !prefixes.some(p => note.startsWith(p))) continue;
-    candidates.push({ row, note });
-  }
-  if (!candidates.length) return { linked: 0, ambiguous: 0 };
+    if (!note || !prefixes.some(p => note.startsWith(p))) return;
+    candidates.push({ row, note, idx });
+  });
+  if (!candidates.length) return { linked: 0, ambiguous: 0, rows };
   const byNumber = new Map<string, Array<{ id: string; number: string }>>();
   for (const inv of invoices) {
     const n = normalizeNote(inv?.number);
@@ -77,27 +77,36 @@ function linkByNumber<T extends { invoiceId?: string; notes?: string }>(
     if (list) list.push(inv); else byNumber.set(n, [inv]);
   }
   let linked = 0, ambiguous = 0;
-  for (const { row, note } of candidates) {
+  // نسخ-عند-الكتابة: المدخل قد يشارك صفوفًا حية/مختومة (أرشفة) —
+  // الصف المرتبط يُنسخ، والباقي بهويته، والقائمة جديدة عند أول ربط.
+  let out: T[] | null = null;
+  for (const { row, note, idx } of candidates) {
     const hits = new Set<{ id: string; number: string }>();
     for (const prefix of prefixes) {
       if (!note.startsWith(prefix)) continue;
       for (const inv of byNumber.get(note.slice(prefix.length)) || []) hits.add(inv);
     }
-    if (hits.size === 1) { row.invoiceId = [...hits][0].id; linked++; }
-    else if (hits.size > 1) ambiguous++;
+    if (hits.size === 1) {
+      if (!out) out = rows.slice();
+      out[idx] = { ...row, invoiceId: [...hits][0].id };
+      linked++;
+    } else if (hits.size > 1) ambiguous++;
   }
-  return { linked, ambiguous };
+  return { linked, ambiguous, rows: out || rows };
 }
 
 /**
- * يربط في مكانه (mutates) ويرجّع الأعداد. يُستدعى من normalizeData،
+ * يربط بنسخ-عند-الكتابة (لا يعدّل صف مدخل أبدًا) ويرجّع الأعداد
+ * ويبدّل قوائم الأقسام على سطح `data` الممرَّر. يُستدعى من normalizeData،
  * فالمسارين (SQLite على الحاسوب وملف الموبايل) بياخدوا نفس النتيجة.
  */
 export function linkLegacyRows(data: any): LegacyLinkReport {
   const invoices = Array.isArray(data?.invoices) ? data.invoices : [];
   const receipts = Array.isArray(data?.stockReceipts) ? data.stockReceipts : [];
   const col = linkByNumber(Array.isArray(data?.collections) ? data.collections : [], invoices, COLLECTION_TEMPLATES);
+  if (col.rows !== data?.collections) data.collections = col.rows;
   const ret = linkByNumber(Array.isArray(data?.returns) ? data.returns : [], invoices, RETURN_TEMPLATES);
+  if (ret.rows !== data?.returns) data.returns = ret.rows;
 
   let paymentsLinked = 0, paymentsAmbiguous = 0;
   // آخر لفّة تربيعية (2026-12-30): كانت كل دفعة بلا معرّف تفلتر كل
@@ -105,12 +114,12 @@ export function linkLegacyRows(data: any): LegacyLinkReport {
   // القديم المطبّع للمطابقة الحرفية، وبحث نصي واحد (Aho-Corasick)
   // بمعرّفات الاستلام داخل الملاحظة مع نفس شرط الحدود حرفيًا —
   // نفس الربط والغموض، والزمن خطي في حجم البيانات لا حاصل ضربها.
-  const payCandidates: Array<{ p: any; note: string }> = [];
-  for (const p of (Array.isArray(data?.payments) ? data.payments : [])) {
-    if (p.receiptId) continue;
+  const payCandidates: Array<{ p: any; note: string; idx: number }> = [];
+  (Array.isArray(data?.payments) ? data.payments : []).forEach((p: any, idx: number) => {
+    if (p.receiptId) return;
     const note = normalizeNote(p.notes);
-    if (note) payCandidates.push({ p, note });
-  }
+    if (note) payCandidates.push({ p, note, idx });
+  });
   if (payCandidates.length && receipts.length) {
     const byLegacyNote = new Map<string, number[]>();
     const patterns: Array<{ idNorm: string; idx: number }> = [];
@@ -152,7 +161,8 @@ export function linkLegacyRows(data: any): LegacyLinkReport {
     }
     const idLen = new Map<number, number>();
     for (const { idNorm, idx } of patterns) idLen.set(idx, idNorm.length);
-    for (const { p, note } of payCandidates) {
+    let payOut: any[] | null = null;
+    for (const { p, note, idx } of payCandidates) {
       const hits = new Set<number>(byLegacyNote.get(note) || []);
       let v = 0;
       for (let i = 0; i < note.length; i++) {
@@ -169,9 +179,14 @@ export function linkLegacyRows(data: any): LegacyLinkReport {
           if ((!before || !WORD_CHAR.test(before)) && (!after || !WORD_CHAR.test(after))) hits.add(idx);
         }
       }
-      if (hits.size === 1) { p.receiptId = receipts[[...hits][0]].id; paymentsLinked++; }
+      if (hits.size === 1) {
+        if (!payOut) payOut = (data.payments as any[]).slice();
+        payOut[idx] = { ...p, receiptId: receipts[[...hits][0]].id };
+        paymentsLinked++;
+      }
       else if (hits.size > 1) paymentsAmbiguous++;
     }
+    if (payOut) data.payments = payOut;
   }
 
   return {

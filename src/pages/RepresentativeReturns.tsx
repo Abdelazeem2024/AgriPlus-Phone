@@ -32,6 +32,10 @@ export default function RepresentativeReturns() {
   const [selectedProductId, setSelectedProductId] = useState('');
   const [showProductList, setShowProductList] = useState(false);
   const [qty, setQty] = useState(1);
+  // E1033: مفتاح نموذج الإضافة — يتولّد عند فتح النموذج ولا يتجدد بعد النجاح،
+  // فالضغطة التانية المُنتظرة بنفس المفتاح ما تسجّلش سجلًا تانيًا.
+  const [formRequestId, setFormRequestId] = useState(() => crypto.randomUUID());
+
 
   const returnsList = (data.representativeReturns || []).filter(r =>
     matchesSearch(search, r.representativeName, r.notes)
@@ -102,10 +106,12 @@ export default function RepresentativeReturns() {
     preview.itemTotals[idx] ?? 0;
 
   const resetForm = () => {
+    setFormRequestId(crypto.randomUUID());
     setEditingId(null); setRepId(''); setItems([]); setNotes('');
     setDate(localDateString()); setSelectedProductId(''); setProductSearch('');
   };
   const openEdit = (r: any) => {
+    setFormRequestId(crypto.randomUUID());
     setEditingId(r.id);
     setRepId(r.representativeId);
     setDate(String(r.date || '').slice(0, 10) || localDateString());
@@ -149,7 +155,8 @@ export default function RepresentativeReturns() {
       totalValue,
       costUnknownQty: unknownQty,
       date,
-      notes
+      notes,
+      requestId: formRequestId
     };
     const saved = editingId ? updateRepresentativeReturn(editingId, payload) : addRepresentativeReturn(payload);
     if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا

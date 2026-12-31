@@ -13,6 +13,10 @@ export default function Representatives() {
   const { data, addRepresentative, updateRepresentative, deleteRepresentative } = useApp();
   const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
+  // E1033: مفتاح نموذج الإضافة — يتولّد عند فتح النموذج ولا يتجدد بعد النجاح،
+  // فالضغطة التانية المُنتظرة بنفس المفتاح ما تسجّلش سجلًا تانيًا.
+  const [formRequestId, setFormRequestId] = useState(() => crypto.randomUUID());
+
   const [editing, setEditing] = useState<Representative | null>(null);
   const [form, setForm] = useState({ name: '', phone: '', company: '', openingBalance: 0, openingBalanceDate: localDateString() });
 
@@ -24,12 +28,14 @@ export default function Representatives() {
   const getRepBalance = (repId: string) => repBalance(data, repId);
 
   const openAdd = () => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(null);
     setForm({ name: '', phone: '', company: '', openingBalance: 0, openingBalanceDate: localDateString() });
     setShowForm(true);
   };
 
   const openEdit = (r: Representative) => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(r);
     setForm({ name: r.name, phone: r.phone, company: r.company || '', openingBalance: r.openingBalance || 0, openingBalanceDate: r.openingBalanceDate || String(r.createdAt || '').slice(0, 10) || localDateString() });
     setShowForm(true);
@@ -43,8 +49,8 @@ export default function Representatives() {
     }
     // E976: النموذج ما يقفلش لو المتجر رفض (اسم فارغ/تكرار اتلغى تأكيده)
     const saved = editing
-      ? updateRepresentative(editing.id, { ...form, region: editing.region || '', notes: editing.notes || '' })
-      : addRepresentative({ ...form, region: '', notes: '' });
+      ? updateRepresentative(editing.id, { ...form, region: editing.region || '', notes: editing.notes || '', requestId: formRequestId } as any)
+      : addRepresentative({ ...form, region: '', notes: '', requestId: formRequestId });
     if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShowForm(false);
   };

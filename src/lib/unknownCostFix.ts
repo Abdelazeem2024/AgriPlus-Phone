@@ -170,13 +170,36 @@ export function listUnknownCostIssues(data: any): UnknownCostIssue[] {
         push({
           id: `opening:${doc.id}:${idx}`, kind: 'opening', docId: doc.id, itemIndex: idx,
           productId: line.productId, productName: productName(data, line.productId, line.productName),
-          unknownQty: Number(layer?.quantity ?? line.quantity) || 0,
+          unknownQty: Number(line.quantity) || 0,
           date: String(doc.date || ''), label: UNKNOWN_COST_LABEL, basis: 'tagged'
         });
       }
     });
   }
-  return issues;
+  const ambiguousSources = new Set<string>();
+  for (const i of issues.filter(x => x.kind === 'receipt' || x.kind === 'opening')) {
+    const docs = i.kind === 'receipt' ? data?.stockReceipts : data?.openingStockDocs;
+    const doc0 = (docs || []).find((d: any) => d.id === i.docId);
+    const lines0 = i.kind === 'receipt' ? doc0?.items : doc0?.lines;
+    const unknownSame = (lines0 || []).filter((x: any) => x.productId === i.productId && !(Number(x.unitCost) > 0) && x.costZeroKnown !== true).length;
+    const noIndex = (data?.inventoryLayers || []).some((l: any) => (String(l.receiptId || '') === i.docId || String(l.originReceiptId || '') === i.docId) && l.productId === i.productId && l.sourceLineIndex == null && (l.costUnknown === true || !(Number(l.unitCost) > 0)));
+    if (unknownSame > 1 && noIndex) ambiguousSources.add(`${i.docId}:${i.productId}`);
+  }
+  const sourceKeys = new Set(issues.filter(i => (i.kind === 'receipt' || i.kind === 'opening') && !ambiguousSources.has(`${i.docId}:${i.productId}`)).map(i => `${i.docId}:${i.productId}`));
+  return issues.filter(i => {
+    if (i.kind === 'layer') {
+      const layer = (data?.inventoryLayers || []).find((l: any) => String(l.id) === i.docId);
+      const origin = String(layer?.originReceiptId || layer?.receiptId || '');
+      if (sourceKeys.has(`${origin}:${i.productId}`)) return false;
+    }
+    if (i.kind === 'invoice' || i.kind === 'customer-return') {
+      const docs = i.kind === 'invoice' ? data?.invoices : data?.returns;
+      const item = (docs || []).find((d: any) => d.id === i.docId)?.items?.[i.itemIndex];
+      const fromSource = (item?.costSlices || []).some((sl: any) => sourceKeys.has(`${String(sl.receiptId || '')}:${i.productId}`) && !(Number(sl.unitCost) > 0));
+      if (fromSource) return false;
+    }
+    return true;
+  });
 }
 
 /** يملأ مجهول بند فاتورة/مرتجع (شرائح أو حقول) حتى كمية — بيرجّع اللي اتملأ فعلًا */
@@ -256,7 +279,7 @@ function fillLayers(data: any, match: (l: any) => boolean, qtyToFill: number, un
 }
 
 /** شرائح مجهولة من مصدر بعينه في فواتير/مرتجعات — نفس تكلفة المصدر بعد تصحيحه */
-function fillSourceSlices(data: any, receiptId: string, productId: string, unitCost: number, record: CostCorrectionRecord): { invoiceItems: number; returnItems: number; repReturnItems: number } {
+function fillSourceSlices(data: any, receiptId: string, productId: string, unitCost: number, record: CostCorrectionRecord, sourceLineIndex?: number): { invoiceItems: number; returnItems: number; repReturnItems: number } {
   const counts = { invoiceItems: 0, returnItems: 0, repReturnItems: 0 };
   const scan = (docs: any[], key: 'invoiceItems' | 'returnItems' | 'repReturnItems', isRep = false) => {
     for (const doc of docs || []) {
@@ -264,14 +287,14 @@ function fillSourceSlices(data: any, receiptId: string, productId: string, unitC
       for (const item of doc.items || []) {
         if (item.productId !== productId || !Array.isArray(item.costSlices)) continue;
         const unknownFromSource = item.costSlices
-          .filter((sl: any) => String(sl.receiptId || '') === receiptId && !(Number(sl.unitCost) > 0) && sl.costZeroKnown !== true)
+          .filter((sl: any) => String(sl.receiptId || '') === receiptId && (sourceLineIndex == null || sl.sourceLineIndex == null || sl.sourceLineIndex === sourceLineIndex) && !(Number(sl.unitCost) > 0) && sl.costZeroKnown !== true)
           .reduce((s: number, sl: any) => s + (Number(sl.quantity) || 0), 0);
         if (unknownFromSource <= EPS) continue;
         // ملء شرائح المصدر فقط: بنمرّر الكمية وبنقصر الشرائح المعدّلة على المصدر
         let remaining = unknownFromSource;
         for (const sl of item.costSlices) {
           if (remaining <= EPS) break;
-          if (String(sl.receiptId || '') !== receiptId || Number(sl.unitCost) > 0 || sl.costZeroKnown === true) continue;
+          if (String(sl.receiptId || '') !== receiptId || (sourceLineIndex != null && sl.sourceLineIndex != null && sl.sourceLineIndex !== sourceLineIndex) || Number(sl.unitCost) > 0 || sl.costZeroKnown === true) continue;
           sl.unitCost = unitCost;
           sl.costCorrection = record;
           remaining -= Number(sl.quantity) || 0;
@@ -315,8 +338,17 @@ export function applyUnknownCostCorrection(data: any, issueId: string, input: Co
     return { ok: false, message: 'اكتب مصدر التكلفة (فاتورة مورد/كشف/اتفاق) — التصحيح لازم يكون موثّقًا، ومفيش تخمين تلقائي.' };
   }
   const unitCost = resolveCorrectionUnitCost(input);
+  if (unitCost != null && unitCost > 1_000_000_000) {
+    return { ok: false, message: `تكلفة الوحدة (${unitCost}) فوق سقف المليار — غالبًا صفر زيادة. صحّحها أولًا.` };
+  }
   if (unitCost == null) {
     return { ok: false, message: 'أدخل تكلفة وحدة أكبر من صفر، أو تكلفة مصدر ونسبة مصدر بين ١٪ و١٠٠٪.' };
+  }
+  if (issueId.startsWith('layer:') && input.quantity != null) {
+    const layer0 = (data.inventoryLayers || []).find((l: any) => String(l.id) === issueId.slice(6));
+    const origin0 = String(layer0?.originReceiptId || layer0?.receiptId || '');
+    const hasSource = [...(data.stockReceipts || []), ...(data.openingStockDocs || [])].some((d: any) => d.id === origin0);
+    if (hasSource) return { ok: false, message: 'طلب جزئي على طبقة مصدرها مجهول مرفوض: التصحيح على المصدر يكون بكمية السطر كاملة، ولن يتمدد طلبك صامتًا.' };
   }
   const issue = listUnknownCostIssues(data).find(i => i.id === issueId);
   if (!issue) return { ok: false, message: 'البند ده ما بقاش مجهولًا (اتصحح أو اتغيّر) — حدّث القائمة.' };
@@ -329,6 +361,16 @@ export function applyUnknownCostCorrection(data: any, issueId: string, input: Co
     return { ok: false, message: 'تصحيح الاستلام/أول المدة بيكون على كل الكمية المجهولة في السطر مرة واحدة، عشان ما نوزّعش تكلفة على وحدات بالحدس. للتصحيح الجزئي صحّح الطبقة/البند نفسه.' };
   }
 
+  if (issue.kind === 'receipt' || issue.kind === 'opening') {
+    const docs = issue.kind === 'receipt' ? data.stockReceipts : data.openingStockDocs;
+    const doc0 = (docs || []).find((d: any) => d.id === issue.docId);
+    const lines0 = issue.kind === 'receipt' ? doc0?.items : doc0?.lines;
+    const unknownSame = (lines0 || []).filter((x: any) => x.productId === issue.productId && !(Number(x.unitCost) > 0) && x.costZeroKnown !== true).length;
+    const layers0 = (data.inventoryLayers || []).filter((l: any) => (String(l.receiptId || '') === issue.docId || String(l.originReceiptId || '') === issue.docId) && l.productId === issue.productId && (l.costUnknown === true || !(Number(l.unitCost) > 0)));
+    if (unknownSame > 1 && layers0.some((l: any) => l.sourceLineIndex == null)) {
+      return { ok: false, message: 'غامض: أكثر من سطر مجهول لنفس الصنف وطبقة بلا رقم سطر — لن نلوّن طبقة سطر آخر بالحدس. صحّح الطبقة نفسها أو راجع المستند.' };
+    }
+  }
   const next = clone(data);
   const record: CostCorrectionRecord = {
     unitCost, quantity: fillQty, sourceNote,
@@ -353,8 +395,8 @@ export function applyUnknownCostCorrection(data: any, issueId: string, input: Co
     }
     // M-001: طبقة المرتجع receiptId=ret-<id> وأصلها originReceiptId=الاستلام —
     // المطابقة بالأصل كمان، وإلا التصحيح ما يوصلش للوحدات المرتجعة.
-    affected.layers = fillLayers(next, l => (String(l.receiptId || '') === rec.id || String(l.originReceiptId || '') === rec.id) && l.productId === issue.productId, Number.MAX_SAFE_INTEGER, unitCost, record);
-    Object.assign(affected, { ...affected, ...fillSourceSlices(next, rec.id, issue.productId, unitCost, record) });
+    affected.layers = fillLayers(next, l => (String(l.receiptId || '') === rec.id || String(l.originReceiptId || '') === rec.id) && l.productId === issue.productId && (l.sourceLineIndex == null || l.sourceLineIndex === issue.itemIndex), fillQty, unitCost, record);
+    Object.assign(affected, { ...affected, ...fillSourceSlices(next, rec.id, issue.productId, unitCost, record, issue.itemIndex) });
   } else if (issue.kind === 'opening') {
     const doc = (next.openingStockDocs || []).find((d: any) => d.id === issue.docId);
     const line = doc?.lines?.[issue.itemIndex];
@@ -363,8 +405,10 @@ export function applyUnknownCostCorrection(data: any, issueId: string, input: Co
     line.costKnown = true;
     line.costCorrection = record;
     if (Number(doc.approvedUnknownLines) > 0) doc.approvedUnknownLines = Math.max(0, Number(doc.approvedUnknownLines) - 1);
-    affected.layers = fillLayers(next, l => (String(l.receiptId || '') === doc.id || String(l.originReceiptId || '') === doc.id) && l.productId === issue.productId, Number.MAX_SAFE_INTEGER, unitCost, record);
-    Object.assign(affected, { ...affected, ...fillSourceSlices(next, doc.id, issue.productId, unitCost, record) });
+    affected.receiptValueDelta = round2(fillQty * unitCost);
+    doc.approvedValue = round2((Number(doc.approvedValue) || 0) + affected.receiptValueDelta);
+    affected.layers = fillLayers(next, l => (String(l.receiptId || '') === doc.id || String(l.originReceiptId || '') === doc.id) && l.productId === issue.productId && (l.sourceLineIndex == null || l.sourceLineIndex === issue.itemIndex || String(l.id || '') === String(line.layerId || '')), fillQty, unitCost, record);
+    Object.assign(affected, { ...affected, ...fillSourceSlices(next, doc.id, issue.productId, unitCost, record, issue.itemIndex) });
   } else if (issue.kind === 'layer') {
     const layer = (next.inventoryLayers || []).find((l: any) => String(l.id) === issue.docId);
     if (!layer) return { ok: false, message: 'الطبقة مش موجودة.' };
@@ -372,13 +416,15 @@ export function applyUnknownCostCorrection(data: any, issueId: string, input: Co
     // M-001: طبقة مرتجعة أصلها استلام/أول مدة — التصحيح على الأصل.
     const originId = String(layer.originReceiptId || layer.receiptId || '');
     const receipt = (next.stockReceipts || []).find((r: any) => r.id === originId);
-    const receiptIdx = receipt ? (receipt.items || []).findIndex((it: any) => it.productId === issue.productId && !(Number(it.unitCost) > 0) && it.costZeroKnown !== true) : -1;
+    const receiptIdx = receipt ? (layer.sourceLineIndex != null ? layer.sourceLineIndex : (receipt.items || []).findIndex((it: any) => it.productId === issue.productId && !(Number(it.unitCost) > 0) && it.costZeroKnown !== true)) : -1;
     const opening = (next.openingStockDocs || []).find((d: any) => d.id === originId);
-    const openingIdx = opening ? (opening.lines || []).findIndex((ln: any) => ln.productId === issue.productId && (ln.costKnown === false || !(Number(ln.unitCost) > 0)) && ln.costZeroKnown !== true) : -1;
-    if (receipt && receiptIdx >= 0) {
+    const openingIdx = opening ? (layer.sourceLineIndex != null ? layer.sourceLineIndex : (opening.lines || []).findIndex((ln: any) => ln.productId === issue.productId && (ln.costKnown === false || !(Number(ln.unitCost) > 0)) && ln.costZeroKnown !== true)) : -1;
+    const ambiguousReceipt = receipt && layer.sourceLineIndex == null && (receipt.items || []).filter((it: any) => it.productId === issue.productId && !(Number(it.unitCost) > 0) && it.costZeroKnown !== true).length > 1;
+    if (receipt && receiptIdx >= 0 && !ambiguousReceipt) {
       return applyUnknownCostCorrection(data, `receipt:${receipt.id}:${receiptIdx}`, { ...input, quantity: undefined });
     }
-    if (opening && openingIdx >= 0) {
+    const ambiguousOpening = opening && layer.sourceLineIndex == null && (opening.lines || []).filter((ln: any) => ln.productId === issue.productId && (ln.costKnown === false || !(Number(ln.unitCost) > 0)) && ln.costZeroKnown !== true).length > 1;
+    if (opening && openingIdx >= 0 && !ambiguousOpening) {
       return applyUnknownCostCorrection(data, `opening:${opening.id}:${openingIdx}`, { ...input, quantity: undefined });
     }
     affected.layers = fillLayers(next, l => String(l.id) === issue.docId, fillQty, unitCost, record);

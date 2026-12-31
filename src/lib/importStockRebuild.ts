@@ -233,3 +233,59 @@ export function rebuildMissingStock<T extends Record<string, any>>(data: T): T {
     inventoryLayers: rebuiltLayers.length ? [...layersIn, ...rebuiltLayers] : layersIn
   };
 }
+
+/** E1023: فجوة رصيد بلا طبقات لا تعيش صامتة. موثّقة بالمستندات تُبنى،
+ * وغير الموثّقة طبقة مجهولة صريحة قابلة للتصحيح — لا تكلفة مخترعة.
+ * الفائض لا يُقصّ هنا (قد يكون الرصيد هو الخطأ) ويُسمّى في تحذير الاستيراد. */
+export function reconcileStockLayers<T extends Record<string, any>>(data: T): T {
+  if (!data || !Array.isArray(data.products)) return data;
+  let layers: any[] = Array.isArray(data.inventoryLayers) ? [...data.inventoryLayers] : [];
+  let changed = false;
+  // بند 6: فهرس طبقات بمرور واحد بدل فلترة كل الطبقات لكل صنف
+  const mineByPid = new Map<string, any[]>();
+  const sumByPid = new Map<string, number>();
+  for (const l of layers) {
+    const pid = String(l?.productId || '');
+    const arr = mineByPid.get(pid);
+    if (arr) arr.push(l); else mineByPid.set(pid, [l]);
+    sumByPid.set(pid, (sumByPid.get(pid) || 0) + Math.max(0, Number(l?.quantity) || 0));
+  }
+  const refreshPid = (pid: string) => {
+    const mine = layers.filter(l => String(l?.productId || '') === pid);
+    mineByPid.set(pid, mine);
+    sumByPid.set(pid, mine.reduce((s, l) => s + Math.max(0, Number(l?.quantity) || 0), 0));
+  };
+  for (const p of data.products) {
+    const pid = String(p?.id || ''); const stock = finiteNum(p?.currentStock);
+    if (!pid || stock == null || stock <= EPS) continue;
+    const mine = mineByPid.get(pid) || [];
+    const sum = round6(sumByPid.get(pid) || 0);
+    const gap = round6(stock - sum);
+    if (gap <= EPS) continue;
+    {
+      const trial: any = { ...data, products: data.products.map((x: any) => x === p ? { ...x, currentStock: undefined } : x), inventoryLayers: [] };
+      const rebuilt: any = rebuildMissingStock(trial);
+      const rp = (rebuilt.products || []).find((x: any) => String(x?.id || '') === pid);
+      const rl = (rebuilt.inventoryLayers || []).filter((l: any) => String(l?.productId || '') === pid);
+      const existingIsPrefix = mine.every((l: any) => rl.some((r: any) =>
+        String(r.receiptId || '') === String(l.receiptId || '') && r.sourceLineIndex === l.sourceLineIndex
+        && Math.abs((Number(r.unitCost) || 0) - (Number(l.unitCost) || 0)) <= EPS
+        && (Number(r.quantity) || 0) + EPS >= (Number(l.quantity) || 0)));
+      if (rp && Math.abs((Number(rp.currentStock) || 0) - stock) <= EPS && rl.length && existingIsPrefix) {
+        layers = [...layers.filter(l => String(l?.productId || '') !== pid), ...rl]; changed = true; refreshPid(pid); continue;
+      }
+    }
+    const gapId = `gap-unknown-${pid}`;
+    const existing = layers.find(l => String(l?.id || '') === gapId);
+    if (existing) {
+      if (Math.abs((Number(existing.quantity) || 0) - gap) > EPS || !existing.costUnknown) {
+        layers = layers.map(l => l === existing ? { ...l, quantity: round6((Number(l.quantity) || 0) + gap), unitCost: 0, costUnknown: true, receiptId: 'stock-gap' } : l);
+        changed = true; refreshPid(pid);
+      }
+    } else {
+      layers.push({ id: gapId, productId: pid, quantity: gap, unitCost: 0, costUnknown: true, receiptId: 'stock-gap', date: '' });
+      changed = true; refreshPid(pid);
+    }
+  }
+  return changed ? { ...data, inventoryLayers: layers } : data;
+}

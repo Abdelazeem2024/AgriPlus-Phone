@@ -25,7 +25,8 @@
 import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Capacitor } from '@capacitor/core';
 import { buildCompleteBackupAsync, importFromJSON } from '../db/storage';
-import { protectInternalBackupJson, unprotectInternalBackupJson } from './atRestCrypto';
+import { protectInternalBackupParts, unprotectInternalBackupJson } from './atRestCrypto';
+import { writeChunkedLocal, readChunkedLocalParts, deleteChunkedLocal, isChunkKey, boundParts } from './chunkedLocalBackup';
 
 export const UPDATE_BACKUP_PREFIX = 'agri-plus-pre-update-';
 export const MAX_UPDATE_BACKUPS = 5;
@@ -51,6 +52,20 @@ export const updateBackupIo: any = {
   },
   writeFile: async (name: string, data: string) => {
     return Filesystem.writeFile({ path: name, data, directory: Directory.Data, encoding: Encoding.UTF8, recursive: true });
+  },
+  appendFile: async (name: string, data: string) => {
+    return (Filesystem as any).appendFile({ path: name, data, directory: Directory.Data, encoding: Encoding.UTF8 });
+  },
+  /** E1029: ملف ما قبل التحديث بالأجزاء، وفشل يمسح الجزئي */
+  writeFileParts: async (name: string, parts: string[]) => {
+    const bounded = boundParts(parts);
+    try {
+      await updateBackupIo.writeFile(name, bounded[0] ?? '');
+      for (let i = 1; i < bounded.length; i++) await updateBackupIo.appendFile(name, bounded[i]);
+    } catch (e) {
+      try { await updateBackupIo.deleteFile(name); } catch { /* ignore */ }
+      throw e;
+    }
   },
   readFile: async (name: string) => {
     const r: any = await Filesystem.readFile({ path: name, directory: Directory.Data, encoding: Encoding.UTF8 });
@@ -85,12 +100,12 @@ export async function pruneUpdateBackupFiles(): Promise<string[]> {
 /** آخر ٥ نسخ تحديث بس — الأقدم بيتشال أولاً (الاسم فيه طابع ISO) */
 export function pruneUpdateBackups(): string[] {
   const keys = updateBackupIo.keys()
-    .filter((k: string) => k.startsWith(UPDATE_BACKUP_PREFIX) && k !== `${UPDATE_BACKUP_PREFIX}latest`)
+    .filter((k: string) => k.startsWith(UPDATE_BACKUP_PREFIX) && k !== `${UPDATE_BACKUP_PREFIX}latest` && !isChunkKey(k))
     .sort();
   const extra = keys.length - MAX_UPDATE_BACKUPS;
   const removed: string[] = [];
   for (let i = 0; i < extra; i++) {
-    try { updateBackupIo.removeItem(keys[i]); removed.push(keys[i]); } catch { /* ignore */ }
+    try { deleteChunkedLocal(updateBackupIo, keys[i]); removed.push(keys[i]); } catch { /* ignore */ }
   }
   return removed;
 }
@@ -100,12 +115,12 @@ export function pruneUpdateBackups(): string[] {
  * (مسار التحديث) بيوقف التثبيت، مش بيكمّل بلا نسخة.
  */
 export async function writePreUpdateBackup(data: any): Promise<UpdateBackupResult> {
-  let snapshot: string;
+  // E1029 (بند 12): أجزاء حقيقية — لا JSON كامل مزيّن ولا نداء
+  // كتابة واحد شايل 706 ألف حرف زي ما اتقاس.
+  let snapshotParts: string[];
   try {
-    // النسخة الكاملة الأحدث (عدّادات نقل/أنكور من الملفات كمان) مش الكاش بس
-    const complete = JSON.stringify(await buildCompleteBackupAsync(data), null, 2);
-    // E975: اللي بيتكتب على الجهاز محمي (مجرّد+مشفّر)، مش الكامل الصريح
-    snapshot = await protectInternalBackupJson(complete);
+    const complete = await buildCompleteBackupAsync(data, { includeSafetyFiles: false, includeSnapshotContent: false });
+    snapshotParts = await protectInternalBackupParts(complete);
   } catch {
     return { ok: false, message: 'تعذّر تجهيز نسخة البيانات (تحويلها لنص فشل)' };
   }
@@ -117,10 +132,10 @@ export async function writePreUpdateBackup(data: any): Promise<UpdateBackupResul
   // بنقلّم لحد MAX-1 عشان الجديدة تدخل ضمن السقف، وملفات Data زيها.
   try {
     const keys = updateBackupIo.keys()
-      .filter((k: string) => k.startsWith(UPDATE_BACKUP_PREFIX) && k !== `${UPDATE_BACKUP_PREFIX}latest`)
+      .filter((k: string) => k.startsWith(UPDATE_BACKUP_PREFIX) && k !== `${UPDATE_BACKUP_PREFIX}latest` && !isChunkKey(k))
       .sort();
     for (const old of keys.slice(0, Math.max(0, keys.length - (MAX_UPDATE_BACKUPS - 1)))) {
-      try { updateBackupIo.removeItem(old); } catch { /* ignore */ }
+      try { deleteChunkedLocal(updateBackupIo, old); } catch { /* ignore */ }
     }
   } catch { /* التقليم المسبق مش شرط للكتابة */ }
   try {
@@ -134,21 +149,32 @@ export async function writePreUpdateBackup(data: any): Promise<UpdateBackupResul
   // U-046: كتابة + قراءة تحقق حرف بحرف في كل مكان — «اتكتبت» بلا قراءة مش إثبات
   let localOk = false;
   try {
-    updateBackupIo.setItem(key, snapshot);
+    writeChunkedLocal(updateBackupIo, key, snapshotParts);
     updateBackupIo.setItem(`${UPDATE_BACKUP_PREFIX}latest`, key);
-    localOk = updateBackupIo.getItem(key) === snapshot;
+    const back = readChunkedLocalParts(updateBackupIo, key);
+    const bounded = boundParts(snapshotParts);
+    localOk = !!back && back.length === bounded.length
+      && back.every((part, i) => part === bounded[i]);
     if (localOk) pruneUpdateBackups();
   } catch { localOk = false; }
 
   const native = (() => { try { return Capacitor.isNativePlatform(); } catch { return false; } })();
   let fileOk = false;
   try {
-    await updateBackupIo.writeFile(`${key}.json`, snapshot);
+    await updateBackupIo.writeFileParts(`${key}.json`, snapshotParts);
     // على الهاتف القراءة الراجعة شرط؛ خارج الهاتف (معاينة/حارس بلا مساحة تطبيق)
     // الكتابة المحقونة الناجحة تكفي لأن التثبيت نفسه هاتفي فقط.
-    fileOk = native || updateBackupIo.requireBoth
-      ? (await updateBackupIo.readFile(`${key}.json`)) === snapshot
-      : true;
+    if (native || updateBackupIo.requireBoth) {
+      const back = String(await updateBackupIo.readFile(`${key}.json`));
+      const bounded = boundParts(snapshotParts);
+      let offset = 0;
+      fileOk = back.length === bounded.reduce((a, x) => a + x.length, 0)
+        && bounded.every((part) => {
+          const same = back.slice(offset, offset + part.length) === part;
+          offset += part.length;
+          return same;
+        });
+    } else fileOk = true;
     if (fileOk) await pruneUpdateBackupFiles();
   } catch { fileOk = false; }
 

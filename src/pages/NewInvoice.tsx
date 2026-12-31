@@ -114,6 +114,8 @@ export default function NewInvoice() {
   // E105: الأصناف الموقوفة مايظهرش في فواتير جديدة (تاريخها بيفضل زي ما هو)
   const productsFiltered = searchProducts(data.products, productSearch);
   const [pendingQuickAdd, setPendingQuickAdd] = useState('');
+  // E1033: مفتاح إضافة الصنف السريعة — ضغطة مزدوجة = صنف واحد
+  const [quickAddRequestId, setQuickAddRequestId] = useState(() => crypto.randomUUID());
   useEffect(() => {
     if (!pendingQuickAdd) return;
     const created = data.products.find(p => p.name.trim() === pendingQuickAdd);
@@ -131,9 +133,9 @@ export default function NewInvoice() {
     const saved = addProduct({
       name, activeIngredient: '', company: '', minStock: 0, tradeName: '',
       concentration: '', unit: 'عبوة', purchasePrice: 0, salePrice: unitPrice,
-      category: 'insecticide' as const, notes: ''
+      category: 'insecticide' as const, notes: '', requestId: quickAddRequestId
     } as any);
-    if (saved === true) setPendingQuickAdd(name);
+    if (saved === true) { setPendingQuickAdd(name); setQuickAddRequestId(crypto.randomUUID()); }
   };
 
   const subtotal = items.reduce((s, i) => s + i.total, 0);

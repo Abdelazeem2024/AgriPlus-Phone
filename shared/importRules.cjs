@@ -71,6 +71,7 @@ var IMPORT_SECTION_LABELS_AR = {
   auditLogs: "\u0633\u062C\u0644 \u0627\u0644\u062A\u0639\u062F\u064A\u0644\u0627\u062A",
   expenses: "\u0627\u0644\u0645\u0635\u0631\u0648\u0641\u0627\u062A",
   customerSettlements: "\u062A\u0633\u0648\u064A\u0627\u062A \u0627\u0644\u0639\u0645\u0644\u0627\u0621",
+  requestLedger: "\u0633\u062C\u0644 \u0645\u0646\u0639 \u0627\u0644\u062A\u0643\u0631\u0627\u0631",
   settings: "\u0627\u0644\u0625\u0639\u062F\u0627\u062F\u0627\u062A",
   license: "\u0627\u0644\u062A\u0631\u062E\u064A\u0635",
   deviceState: "\u062D\u0627\u0644\u0629 \u0627\u0644\u062C\u0647\u0627\u0632"
@@ -381,7 +382,8 @@ function validateImportData(input) {
     "inventoryLayers",
     "stockMovements",
     "auditLogs",
-    "customerSettlements"
+    "customerSettlements",
+    "requestLedger"
   ].some((k) => Array.isArray(input[k]));
   if (!anySection) {
     return [{ path: "(\u0627\u0644\u0645\u0644\u0641)", message: "\u0627\u0644\u0645\u0644\u0641 \u0644\u0627 \u064A\u062D\u062A\u0648\u064A \u0623\u064A \u0642\u0633\u0645 \u0628\u064A\u0627\u0646\u0627\u062A" }];
@@ -402,7 +404,8 @@ function validateImportData(input) {
     "representativeReturns",
     "auditLogs",
     "expenses",
-    "customerSettlements"
+    "customerSettlements",
+    "requestLedger"
   ];
   const d = { ...remapped };
   for (const key of SECTION_KEYS) {
@@ -764,7 +767,8 @@ function validateImportData(input) {
     "auditLogs",
     "openingStockDocs",
     "expenses",
-    "customerSettlements"
+    "customerSettlements",
+    "requestLedger"
   ]) {
     (d[section] || []).forEach((row, i) => {
       if (!row || typeof row !== "object" || Array.isArray(row)) {
@@ -777,7 +781,7 @@ function validateImportData(input) {
     const label = rowName(doc, i, "\u0628\u0636\u0627\u0639\u0629 \u0623\u0648\u0644 \u0627\u0644\u0645\u062F\u0629");
     if (doc?.lines !== void 0 && !Array.isArray(doc.lines)) {
       problems.push({ path: `${path}.lines`, message: `${label}: \u0633\u0637\u0648\u0631 \u0623\u0648\u0644 \u0627\u0644\u0645\u062F\u0629 \u0641\u064A \u0627\u0644\u0645\u0644\u0641 \u0645\u0634 \u0642\u0627\u0626\u0645\u0629 \u2014 \u0634\u0643\u0644 \u0627\u0644\u0633\u0637\u0648\u0631 \u062A\u0627\u0644\u0641\u060C \u0645\u0631\u0641\u0648\u0636` });
-    } else if ((!Array.isArray(doc?.lines) || doc.lines.length === 0) && doc?.status !== "draft") {
+    } else if ((!Array.isArray(doc?.lines) || doc.lines.length === 0) && doc?.status !== "draft" && doc?.status !== "cancelled") {
       problems.push({ path: `${path}.lines`, message: `${label} \u0628\u0644\u0627 \u0633\u0637\u0648\u0631 \u2014 \u0645\u0641\u064A\u0634 \u0635\u0646\u0641 \u0648\u0627\u062D\u062F \u0641\u064A\u0647\u0627` });
     }
     if (doc?.adjustments !== void 0 && !Array.isArray(doc.adjustments)) {

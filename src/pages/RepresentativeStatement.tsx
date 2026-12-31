@@ -7,6 +7,7 @@ import { exportArabicTablePdf } from '../lib/pdf';
 import { isCapacitorNative } from '../db/capacitorDb';
 import { repBalance, statementBalanceText, belongsToRep, statementPeriod, repReturnUnvaluedUnknownQty, legacyAssumedUnknownQty, repOpeningRows } from '../lib/repBalance';
 import { periodInverted, shortReportTitle, periodSubtitle } from '../lib/reportPeriod';
+import { tryBeginInFlight, endInFlight } from '../lib/duplicateWrite';
 
 /**
  * كشف حساب مندوب محاسبي كامل (صفحة مستقلة)
@@ -292,7 +293,7 @@ export default function RepresentativeStatement() {
           disabled={exporting || invertedPeriod}
           data-testid="rep-statement-export"
           onClick={async () => {
-            if (!statement || exporting || invertedPeriod) return;
+            if (!statement || invertedPeriod || !tryBeginInFlight('rep-statement-export')) return;
             setExporting(true);
             try {
             await exportArabicTablePdf({
@@ -330,7 +331,7 @@ export default function RepresentativeStatement() {
               fileName: `كشف-حساب-مندوب-${rep.name}-${localDateString()}.pdf`,
               ltrColumns: [3, 4, 5]
             });
-            } finally { setExporting(false); }
+            } finally { setExporting(false); endInFlight('rep-statement-export'); }
           }}
           className="mr-auto px-4 py-2 rounded-xl bg-slate-800 text-white text-sm hover:bg-slate-700 disabled:opacity-50"
         >

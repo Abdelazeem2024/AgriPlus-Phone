@@ -36,6 +36,8 @@ export default function EditInvoice() {
   // «مسدد الآن» — نفس الخانة اللي في نسخة الكمبيوتر (تكافؤ، مش ميزة جديدة).
   // التحصيل بيتحفظ في نفس حفظة التعديل، مش نداء منفصل.
   const [paidNow, setPaidNow] = useState(0);
+  // E1033: مفتاح نموذج التعديل — «مسدد الآن» بضغطة مزدوجة تحصيل واحد
+  const [formRequestId] = useState(() => crypto.randomUUID());
   const [paidDate, setPaidDate] = useState(localDateString());
 
   useEffect(() => {
@@ -161,7 +163,7 @@ export default function EditInvoice() {
       total,
       notes,
       date: safeDate
-    }, { paidNow: paid, paidDate: paid > 0 ? paidDate : undefined });
+    }, { paidNow: paid, paidDate: paid > 0 ? paidDate : undefined, requestId: formRequestId } as any);
     if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     navigate('/invoices');
   };

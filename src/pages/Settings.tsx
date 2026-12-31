@@ -1,16 +1,18 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../store/AppContext';
 import { licenseBadge } from '../lib/licenseDisplay';
+import { deleteChunkedLocal, readChunkedLocal, chunkedLocalBytes, isChunkKey } from '../lib/chunkedLocalBackup';
 import { getEncryptionWarning } from '../lib/atRestCrypto';
 import { backupEnvelopeNeedsPassword } from '../lib/backupEnvelope';
-import { planArchive } from '../lib/archiveData';
+import { stringifyJsonParts } from '../lib/jsonParts';
+import { planPaidInvoiceArchive, paidInvoiceArchiveCutoff, isPaidInvoiceArchive, mergePaidInvoiceArchive, verifyPaidInvoiceArchiveText } from '../lib/archiveData';
 import { Filesystem, Encoding } from '@capacitor/filesystem';
-import { exportBackupFile, previewImportText, importFromData, describeImportPreview, getDataCeilingState, getStorageMode, getLastLegacyLinkReport, getLastLicenseWarning, getClockMark, listCorruptRescueKeys, flushToSqlite } from '../db/storage';
+import { exportBackupFileParts, previewImportText, importFromData, describeImportPreview, getDataCeilingState, getStorageMode, getLastLegacyLinkReport, getLastLicenseWarning, getClockMark, listCorruptRescueKeys, flushToSqlite } from '../db/storage';
 import { verifyIntegrity } from '../lib/dataIntegrity';
 import { importFileTooLarge, importTooLargeMessage } from '../db/importValidation';
 import { buildDiagnostics } from '../lib/errorLog';
 import { isCapacitorNative } from '../db/capacitorDb';
-import { exportBackupMobile } from '../lib/mobileExport';
+import { exportBackupMobileParts, writeArchiveFileVerified } from '../lib/mobileExport';
 import { saveFileOnDevice } from '../lib/saveFile';
 import { sanitizeExportFilename } from '../lib/shareIo';
 import { getMobileDeviceId } from '../lib/mobileDeviceId';
@@ -25,6 +27,7 @@ import { profitGateLocked, useProfitGateLocked, PROFIT_LOCKED_LABEL } from '../l
 import { copyText, COPY_FAILED_MESSAGE } from '../lib/clipboard';
 import AIVoiceSettings from '../components/AIVoiceSettings';
 import { convertLogoToPng, isSupportedLogoMime, LOGO_FORMAT_MESSAGE } from '../lib/logoImage';
+import { runOnceInFlight, tryBeginInFlight, endInFlight } from '../lib/duplicateWrite';
 
 export default function Settings() {
   const { data, updateSettings, clearAllData, activateLicenseSecure, deactivateLicense, issueLicenseTransfer, redeemLicenseTransfer, correctUnknownCost, trialDaysLeft, licenseValid, recordIntegritySignal, safetyBackups, restoreSafetyBackup } = useApp();
@@ -93,7 +96,7 @@ export default function Settings() {
    * «يوجد تحديث، هل تريد التحديث الآن؟» موافق/لاحقًا ⇒ موافق تنزيل وتثبيت
    * مباشرة. لا نص زائد في المسار ده.
    */
-  const runUpdateFlow = async (install: boolean) => {
+  const runUpdateFlowInner = async (install: boolean) => {
     setUpdateBusy(true);
     setUpdateMsg(install ? '' : 'جاري البحث');
     setUpdatePrompt(false);
@@ -143,6 +146,7 @@ export default function Settings() {
       setUpdateBusy(false);
     }
   };
+  const runUpdateFlow = (install: boolean) => runOnceInFlight('settings-update-flow', () => runUpdateFlowInner(install), [install]).catch(e => appAlert(e?.message || 'فيه عملية تحديث شغالة دلوقتي — استنى وجرّب تاني.'));
   const checkForUpdates = () => { void runUpdateFlow(false); };
   const confirmUpdate = () => { void runUpdateFlow(true); };
 
@@ -263,7 +267,7 @@ export default function Settings() {
 
   const handleRemoveLogo = () => setForm({ ...form, logo: undefined });
 
-  const handleExport = async (mode: 'plain' | 'encrypted' | 'plain-json' = 'plain') => {
+  const handleExportInner = async (mode: 'plain' | 'encrypted' | 'plain-json' = 'plain') => {
     // M-002: النسخة الشاملة شايلة كل التكاليف — نفس بوابة الأرباح
     if (profitGateLocked(data.settings)) {
       appAlert(`${PROFIT_LOCKED_LABEL} — افتح صفحة الأرباح بكلمة المرور الأول وبعدها صدّر النسخة الشاملة.`);
@@ -282,20 +286,20 @@ export default function Settings() {
       }
       if (mode === 'plain-json' && !appConfirm(
         'JSON الصريح شامل حرفياً كل حاجة (تفعيل وكلمات سر) ومقروء لأي حد يوصله. تكمل؟')) return;
-      const json = await exportBackupFile(mode, { password });
+      const jsonParts = await exportBackupFileParts(mode, { password });
       const label = mode === 'encrypted' ? 'نسخة-مشفرة' : mode === 'plain-json' ? 'نسخة-صريحة' : 'نسخة-احتياطية';
       const filename = sanitizeExportFilename(`${label}-${localDateString()}.json`, 'نسخة-احتياطية.json');
       if (isCapacitorNative()) {
         setExporting(true);
         try {
-          const res = await exportBackupMobile(json, filename);
+          const res = await exportBackupMobileParts(jsonParts, filename);
           if (!res.success && !res.canceled) {
             appAlert('تعذّر تصدير النسخة الاحتياطية: ' + (res.message || 'خطأ غير معروف'));
           }
         } finally { setExporting(false); }
         return;
       }
-      const blob = new Blob([json], { type: 'application/json' });
+      const blob = new Blob(jsonParts, { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url; a.download = filename; a.click();
@@ -305,58 +309,67 @@ export default function Settings() {
     }
   };
 
-  const handleArchive = async () => {
-    if (profitGateLocked(data.settings)) {
-      appAlert(`${PROFIT_LOCKED_LABEL} — افتح صفحة الأرباح الأول وبعدها اعمل الأرشفة.`);
+  const handleExport = (mode: 'plain' | 'encrypted' | 'plain-json' = 'plain') => runOnceInFlight('settings-export', () => handleExportInner(mode), [mode]).catch(e => appAlert(e?.message || 'فيه تصدير شغال دلوقتي — استنى وجرّب تاني.'));
+  const handleArchiveInner = async () => {
+    if (!data.settings?.archivePaidInvoicesAfter3YearsEnabled) {
+      appAlert('فعّل أولًا: هل تريد مسح الفواتير التي مر عليها ثلاث سنوات وتم سداد قيمتها كاملة فقط للحفاظ على سرعة البرنامج؟ موافق / غير موافق');
       return;
     }
-    const cutoff = `${new Date().getFullYear()}-01-01`;
+    const cutoff = paidInvoiceArchiveCutoff();
     let plan;
-    try { plan = planArchive(data, cutoff); }
+    try { plan = planPaidInvoiceArchive(data, cutoff); }
     catch (e: any) { appAlert(e?.message || 'الأرشفة اترفضت.'); return; }
-    if (!plan.totalRemoved) {
-      appAlert(`مفيش بيانات قبل ${cutoff} تتأرشف.`);
-      return;
-    }
-    const countsText = Object.entries(plan.counts).filter(([, n]) => n > 0)
-      .map(([k, n]) => `${k}: ${n}`).join('، ');
-    if (!appConfirm(
-      `أرشفة ما قبل ${cutoff}؟ هيتشال من البرنامج: ${countsText}.\n`
-      + 'أرصدة العملاء هتفضل زي ما هي بالظبط، وتاريخ أرباح الفترة المؤرشفة هيعيش في ملف الأرشيف بس.\n'
-      + 'الخطوة الجاية: حفظ/مشاركة ملف الأرشيف الشامل الأول — لو ألغيتها الأرشفة بتقف.')) return;
+    if (!plan.invoiceIds.length) { appAlert('مفيش فواتير مر عليها ثلاث سنوات وتم سداد قيمتها كاملة.'); return; }
+    const expensesNote = (plan.expensesArchived
+      ? `\nمصروفات الفترة (${plan.counts.expenses} بإجمالي ${plan.archive.totals.expenses}) هتتأرشف معاها لأن الفترة مقفولة كاملة، وترجع مع الاسترجاع.`
+      : '')
+      + (plan.oldExpensesKept
+        ? `\n⚠️ مصروفات قديمة أو بلا تاريخ (${plan.oldExpensesKept}) هتفضل في البرنامج — ربح الفترة القديمة في التقارير هيبقى ناقص مبيعات المؤرشف.`
+        : '');
+    if (!appConfirm(`هيتأرشف ${plan.invoiceIds.length} فاتورة مسددة كاملة مر عليها ثلاث سنوات أو أكثر، بإجمالي ${plan.archive.totals.sales}، قبل ${cutoff}.\nبيانات العملاء لن تُحذف، وأثر الأرصدة 0.00، لكن مبيعات وربح الفترة هيخرجوا من تقارير البرنامج ويعيشوا في ملف الأرشيف.${expensesNote}\nالخطوة الجاية: حفظ ملف الأرشيف والتحقق منه أولًا — لو ألغيتها أو التحقق فشل الأرشفة بتقف ومفيش حذف.`)) return;
     try {
-      const archiveJson = await exportBackupFile('plain');
-      const filename = sanitizeExportFilename(`أرشيف-قبل-${cutoff}.json`, 'أرشيف.json');
+      const archiveParts = stringifyJsonParts(plan.archive);
+      const filename = sanitizeExportFilename(`أرشيف-فواتير-مسددة-قبل-${cutoff}.json`, 'أرشيف-فواتير.json');
       if (isCapacitorNative()) {
-        const res = await exportBackupMobile(archiveJson, filename);
-        if (!res.success) {
-          appAlert(res.canceled ? 'الأرشفة وقفت — ملف الأرشيف ما اتحفظش.' : ('تعذّر حفظ ملف الأرشيف: ' + (res.message || '')));
-          return;
-        }
+        // E1038/D2: كتابة + قراءة راجعة من القرص + تحقق أعداد/إجماليات/
+        // بصمة قبل الحذف — فشل التحقق يعني مفيش حذف أصلًا.
+        const res = await writeArchiveFileVerified(archiveParts, filename,
+          text => verifyPaidInvoiceArchiveText(text, plan.archive));
+        if (!res.success) { appAlert(res.canceled ? 'الأرشفة وقفت — ملف الأرشيف ما اتحفظش، ولم يتم حذف أي فاتورة.' : (res.message || 'تعذّر حفظ ملف الأرشيف — لم يتم حذف أي فاتورة.')); return; }
       } else {
-        const blob = new Blob([archiveJson], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url; a.download = filename; a.click();
-        URL.revokeObjectURL(url);
-        if (!appConfirm('ملف الأرشيف اتنزّل؟ لو أيوه دوس موافق عشان الباقي يتطبق.')) return;
+        // الويب ما يقدرش يقرأ الملف المنزّل راجعًا: الأجزاء بتتحقق
+        // بإعادة تحليلها قبل التنزيل، وبعده تأكيد صريح إن الملف نزل.
+        const verdict = verifyPaidInvoiceArchiveText(archiveParts.join(''), plan.archive);
+        if (!verdict.ok) { appAlert('الأرشفة وقفت — التحقق من ملف الأرشيف فشل: ' + (verdict.message || '') + ' — لم يتم حذف أي فاتورة.'); return; }
+        const blob = new Blob(archiveParts, { type: 'application/json' });
+        const url = URL.createObjectURL(blob); const a = document.createElement('a');
+        a.href = url; a.download = filename; a.click(); URL.revokeObjectURL(url);
+        if (!appConfirm('ملف الأرشيف اتنزّل فعلًا وموجود عندك؟ لو أيوه دوس موافق عشان الفواتير تتمسح من البرنامج. لو الملف ما نزلش دوس إلغاء ومفيش حذف.')) return;
       }
-      const result = await importFromData(plan.remaining, {
-        acknowledgeMissing: true, acknowledgeLocks: true
-      });
-      if (result.success) {
-        appAlert(`الأرشفة تمت: اتشال ${plan.totalRemoved} سجل قديم، والأرصدة زي ما هي.`);
-        window.location.reload();
-      } else appAlert('الأرشفة ما اتطبقتش: ' + result.message);
-    } catch (e: any) {
-      appAlert('الأرشفة وقفت: ' + (e?.message || 'خطأ غير معروف'));
-    }
+      const result = await importFromData(plan.remaining, { acknowledgeMissing: true, acknowledgeLocks: true });
+      if (result.success) { appAlert(`الأرشفة تمت: ${plan.invoiceIds.length} فاتورة، وبيانات العملاء والأرصدة زي ما هي.`); window.location.reload(); }
+      else appAlert('الأرشفة ما اتطبقتش: ' + result.message);
+    } catch (e: any) { appAlert('الأرشفة وقفت: ' + (e?.message || 'خطأ غير معروف')); }
   };
-  const runImportFlow = async (rawJson: string) => {
+  const handleArchive = () => runOnceInFlight('settings-archive', () => handleArchiveInner(), []);
+  const runImportFlowInner = async (rawJson: string) => {
     // Band B/U-02: حجم قبل فك/تحليل، فك مرة واحدة، معاينة من نفس الكائن
     if (importFileTooLarge(rawJson.length)) {
       appAlert(importTooLargeMessage(rawJson.length));
       return;
+    }
+    try {
+      const parsedArchive = JSON.parse(rawJson);
+      if (isPaidInvoiceArchive(parsedArchive)) {
+        const merged = mergePaidInvoiceArchive(data, parsedArchive);
+        if (!appConfirm(`استرجاع أرشيف فيه ${parsedArchive.invoices.length} فاتورة بإجمالي ${parsedArchive.totals?.sales ?? ''} قبل ${parsedArchive.cutoff ?? ''}؟ هيتدمج مع البيانات الحالية من غير حذف أو استبدال، وبيانات العملاء الحالية لن تتغير.${merged.rejectedDuplicates ? `\n${merged.rejectedDuplicates} سجل مكرر موجود حاليًا هيتخطى ومش هيتكرر.` : ''}\nملحوظة: الفواتير المسترجعة قديمة ومسددة، فهتبقى مؤهلة للأرشفة تاني لو شغّلت الأرشفة بعد كده.`)) return;
+        const result = await importFromData(merged.data, { acknowledgeMissing: true, acknowledgeLocks: true });
+        if (result.success) { appAlert(`تم استرجاع الأرشيف: أُضيف ${merged.counts.invoices} فاتورة${merged.counts.expenses ? ` و${merged.counts.expenses} مصروف فترة` : ''}${merged.rejectedDuplicates ? `، وتخطّى ${merged.rejectedDuplicates} سجل مكرر` : ''}.`); window.location.reload(); }
+        else appAlert('استرجاع الأرشيف ما اتطبقش: ' + result.message);
+        return;
+      }
+    } catch (e: any) {
+      if (rawJson.includes('agri-plus-paid-invoice-archive')) { appAlert('ملف الأرشيف تالف أو غير صالح — لم يتم تغيير أي حاجة.'); return; }
     }
     let password: string | undefined;
     if (backupEnvelopeNeedsPassword(rawJson)) {
@@ -387,6 +400,7 @@ export default function Settings() {
     } else appAlert(result.message);
   };
 
+  const runImportFlow = (rawJson: string) => runOnceInFlight('settings-import-flow', () => runImportFlowInner(rawJson), [rawJson.length, rawJson]).catch(e => appAlert(e?.message || 'فيه استيراد شغال دلوقتي — استنى وجرّب تاني.'));
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (isCapacitorNative()) return; // نسخة الهاتف تستخدم handleImportMobile بدلاً من هذا (زر منفصل)
     const file = e.target.files?.[0];
@@ -403,7 +417,7 @@ export default function Settings() {
     reader.readAsText(file);
   };
 
-  const handleImportMobile = async () => {
+  const handleImportMobileInner = async () => {
     try {
       // Band B/U-02: الحجم بيتفحص قبل قراءة الملف — ملف أجنبي ضخم
       // بيترفض من غير ما يتحمّل في الذاكرة أصلاً.
@@ -436,7 +450,8 @@ export default function Settings() {
 
   // إلغاء التفعيل: مسار صريح (مش حفظ بكود فاضي). بيطلب تأكيد، وبيمسح
   // سجل التفعيل وصف الترخيص، ويسيب معرّف الجهاز زي ما هو.
-  const handleClearActivation = async () => {
+  const handleImportMobile = () => runOnceInFlight('settings-import-mobile', () => handleImportMobileInner(), []);
+  const handleClearActivationInner = async () => {
     if (!appConfirm('إلغاء التفعيل على هذا الجهاز؟ البرنامج هيرجع لوضع التجربة، وتقدر تفعّله تاني بنفس الكود.')) return;
     try {
       const api = (window as any).electronAPI;
@@ -454,7 +469,8 @@ export default function Settings() {
     }
   };
 
-  const handleActivate = async () => {
+  const handleClearActivation = () => runOnceInFlight('settings-clear-activation', () => handleClearActivationInner(), []);
+  const handleActivateInner = async () => {
     if (!licenseCode.trim()) {
       appAlert('أدخل كود التفعيل');
       return;
@@ -467,6 +483,7 @@ export default function Settings() {
       appAlert(result.message || 'كود التفعيل غير صحيح');
     }
   };
+  const handleActivate = () => runOnceInFlight('settings-activate', () => handleActivateInner(), [licenseCode, machineId]).catch(e => appAlert(e?.message || 'فيه تفعيل شغال دلوقتي — استنى وجرّب تاني.'));
 
   return (
     <div className="space-y-8 max-w-2xl">
@@ -601,8 +618,13 @@ export default function Settings() {
           <button onClick={() => handleExport('plain-json')} disabled={exporting} className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-600 disabled:opacity-50">
             <Download className="w-4 h-4" /> JSON صريح
           </button>
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <input type="checkbox" data-testid="archive-paid-3-years" checked={!!data.settings?.archivePaidInvoicesAfter3YearsEnabled}
+              onChange={e => updateSettings({ archivePaidInvoicesAfter3YearsEnabled: e.target.checked })} className="w-5 h-5 accent-secondary" />
+            هل تريد مسح الفواتير التي مر عليها ثلاث سنوات وتم سداد قيمتها كاملة فقط للحفاظ على سرعة البرنامج؟ موافق / غير موافق
+          </label>
           <button onClick={handleArchive} disabled={exporting} className="flex items-center gap-2 bg-slate-100 dark:bg-slate-700 px-4 py-2.5 rounded-xl text-sm hover:bg-slate-200 dark:hover:bg-slate-600 disabled:opacity-50">
-            أرشفة السنوات القديمة
+            أرشفة الفواتير المسددة بعد 3 سنوات
           </button>
           {!licenseExpired && (<button
             disabled={exportingDiagnostics}
@@ -715,13 +737,14 @@ export default function Settings() {
             for (let i = 0; i < localStorage.length; i++) {
               const k = localStorage.key(i);
               if (!k) continue;
+              if (isChunkKey(k)) continue;
               const kind = kinds.find(x => k.startsWith(x.prefix) && k !== `${x.prefix}latest`);
-              if (kind) items.push({ key: k, label: kind.label, bytes: String(localStorage.getItem(k) || '').length });
+              if (kind) items.push({ key: k, label: kind.label, bytes: chunkedLocalBytes(localStorage, k) });
             }
           } catch { /* تخزين مقفول — القايمة فاضية */ }
           for (const k of listCorruptRescueKeys()) {
             let bytes = 0;
-            try { bytes = String(localStorage.getItem(k) || '').length; } catch { /* ignore */ }
+            try { bytes = chunkedLocalBytes(localStorage, k); } catch { /* ignore */ }
             items.push({ key: k, label: 'إنقاذ بيانات تالفة', bytes });
           }
           if (!items.length) return null;
@@ -742,7 +765,7 @@ export default function Settings() {
                         data-testid="restore-rescue-backup"
                         onClick={async () => {
                           let raw: string | null = null;
-                          try { raw = localStorage.getItem(b.key); } catch { /* ignore */ }
+                          try { raw = readChunkedLocal(localStorage, b.key); } catch { /* ignore */ }
                           if (!raw) { appAlert('النسخة دي مش موجودة على الجهاز.'); return; }
                           // تأكيد واحد بس: نص معاينة الاستيراد بأرقام النسخة مقابل الحالي
                           await runImportFlow(raw);
@@ -756,7 +779,7 @@ export default function Settings() {
                         data-testid="delete-rescue-backup"
                         onClick={() => {
                           if (!appConfirm(`حذف «${b.label}» نهائياً من الجهاز؟ دي ممكن تكون النسخة الوحيدة من بيانات قديمة، والحذف بيحرّر مساحة بس.`)) return;
-                          try { localStorage.removeItem(b.key); } catch { /* ignore */ }
+                          try { deleteChunkedLocal(localStorage, b.key); } catch { /* ignore */ }
                           setRescueRefresh(x => x + 1);
                         }}
                         className="px-2 py-1 rounded-lg bg-red-100 dark:bg-red-900 text-red-800 dark:text-red-100 font-bold"
@@ -819,12 +842,16 @@ export default function Settings() {
           <label className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-700 cursor-pointer">
             <div>
               <p className="text-sm font-medium">نسخة احتياطية تلقائية يومية</p>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">شاملة حرفياً ومشفرة بكلمة سر البرنامج — مجلد المستندات (AgriPlus-Backups). بلا كلمة سر برنامج مش بتتعمل ومش بتتكتب صريحة. الاستثناء الوحيد: مسودة فاتورة لسه ما اتحفظتش، دي على الجهاز ده بس ومش بتسافر في النسخ.</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">شاملة حرفياً — مشفرة بكلمة سر البرنامج، ولو مفيش كلمة سر بتتحفظ عادية مع تنبيه مرة واحدة. الاستثناء الوحيد: مسودة فاتورة لسه ما اتحفظتش، دي على الجهاز ده بس ومش بتسافر في النسخ.</p>
               {/* B1/M-040: اليومية في مجلد المستندات العام (Documents/AgriPlus-Backups) مش Android/data */}
+              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">مكانها: مجلد المستندات (AgriPlus-Backups) — بتتمسح مع حذف البرنامج.</p>
               <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">قبل الحذف: نسخة احتياطية برّه الجهاز.</p>
               <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                 آخر نسخة: {data.settings?.lastMobileBackupDate || 'لم تُؤخذ بعد'}
               </p>
+              {data.settings?.mobileAutoBackupEnabled !== false && !data.settings?.profitPassword && (
+                <p data-testid="daily-backup-no-password-warning" className="text-xs text-red-600 dark:text-red-400 mt-0.5">⚠️ النسخ اليومي هيتحفظ عادي من غير كلمة مرور لحد ما تعيّن كلمة سر الأرباح.</p>
+              )}
             </div>
             <input
               type="checkbox"
@@ -875,6 +902,8 @@ export default function Settings() {
               />
               <button
                 onClick={async () => {
+                  if (!tryBeginInFlight('settings-pin')) return;
+                  try {
                   // U-049: تغيير رقم قائم محتاج إعادة تحقق بالرقم الحالي —
                   // جلسة مفتوحة متسابة ما تبدّلش قفل صاحب المحل بصمت
                   if (data.settings?.appLockPinHash
@@ -889,9 +918,10 @@ export default function Settings() {
                   // R20 (كسر قفل ٣): تعيين رقم سري من غير تفعيل القفل كان بيخلّي
                   // المستخدم فاكر نفسه متحمي والبرنامج بيفتح بلا سؤال.
                   // E-02: PBKDF2 (غير متزامن)
-                  void hashPin(lockPin).then(h => { updateSettings({ appLockPinHash: h, biometricLockEnabled: true } as any); void writeLockMarker(true, h); });
+                  const pinHash = await hashPin(lockPin); updateSettings({ appLockPinHash: pinHash, biometricLockEnabled: true } as any); await writeLockMarker(true, pinHash);
                   setLockPin(''); setCurrentLockPin('');
                   appAlert('تم تعيين الرقم السري البديل، والقفل بقى شغال: البرنامج هيسأل عند كل فتح.');
+                  } finally { endInFlight('settings-pin'); }
                 }}
                 className="px-4 py-2 rounded-xl bg-secondary text-white text-sm"
               >
@@ -900,6 +930,8 @@ export default function Settings() {
               {data.settings?.appLockPinHash && (
                 <button
                   onClick={async () => {
+                    if (!tryBeginInFlight('settings-pin')) return;
+                    try {
                     if (!(await verifyPin(currentLockPin, data.settings?.appLockPinHash))) {
                       appAlert('ادخل الرقم السري الحالي صح الأول عشان تمسحه.');
                       return;
@@ -908,6 +940,7 @@ export default function Settings() {
                     void writeLockMarker(false);
                     setCurrentLockPin('');
                     appAlert('اتمسح الرقم السري البديل، واتقفل قفل البرنامج.');
+                    } finally { endInFlight('settings-pin'); }
                   }}
                   className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-sm"
                 >

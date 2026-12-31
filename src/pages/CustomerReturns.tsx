@@ -216,6 +216,7 @@ export default function CustomerReturns() {
     setSelectedProductId(''); setProductSearch(''); clearPriceSuggestion();
   };
   const openEdit = (r: any) => {
+    requestIdRef.current = crypto.randomUUID();
     setEditingId(r.id);
     setCustomerId(r.customerId);
     setInvoiceId(r.invoiceId || '');
@@ -301,13 +302,15 @@ export default function CustomerReturns() {
       total,
       refundAmount,
       date,
-      notes
+      notes,
+      requestId: requestIdRef.current
     };
     const saved = editingId
       ? updateReturn(editingId, payload) === true
       : addReturn(payload, { requestId: requestIdRef.current });
     if (!saved) return;
-    requestIdRef.current = crypto.randomUUID();
+    // E1033: التوكن ما يتجددش بعد النجاح — الضغطة التانية المُنتظرة كانت
+    // بتاخد توكن جديد وتسجّل مرتجعًا تانيًا. التجديد عند فتح نموذج جديد.
     setShowForm(false);
     resetForm();
   };
@@ -318,7 +321,7 @@ export default function CustomerReturns() {
         <div>
           <h2 className="text-2xl font-bold">مرتجعات العملاء</h2>
         </div>
-        <button onClick={() => { resetForm(); setShowForm(true); }} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
+        <button onClick={() => { requestIdRef.current = crypto.randomUUID(); resetForm(); setShowForm(true); }} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Plus className="w-4 h-4" /> تسجيل مرتجع عميل
         </button>
       </div>

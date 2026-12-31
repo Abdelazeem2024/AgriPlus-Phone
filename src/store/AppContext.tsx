@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import type { AppData } from '../db/storage';
 import { customerBalance, cashRefundAvailability } from '../lib/statement';
-import { listSafetyBackups, restoreSafetyBackup as restoreSafetyBackupDb, loadData, loadDataAsync, saveData, saveDataToSqlite, flushToSqlite, addAudit, getTrialDaysLeft, isLicenseValid, getStorageMode, getLastLoadWarning, writeSafetyBackup, onSaveFailure, stripSecretsForExport, buildCompleteBackupAsync, restoreMemoryCache, getIntegrityNotice, dismissIntegrityNotice as dismissIntegrityNoticeDb, onDataImported, getLastDateMigrationReport, describeDateMigration, getLastCancelledReturnMigrationReport, getCurrentRevision, getStorageRescueState, awaitPendingPhoneWrite } from '../db/storage';
+import { listSafetyBackups, restoreSafetyBackup as restoreSafetyBackupDb, loadData, loadDataAsync, saveData, saveDataToSqlite, flushToSqlite, addAudit, getTrialDaysLeft, isLicenseValid, getStorageMode, getLastLoadWarning, writeSafetyBackup, onSaveFailure, stripSecretsForExport, buildCompleteBackupAsync, exportBackupFileParts, restoreMemoryCache, getIntegrityNotice, dismissIntegrityNotice as dismissIntegrityNoticeDb, onDataImported, getLastDateMigrationReport, describeDateMigration, getLastCancelledReturnMigrationReport, getCurrentRevision, getStorageRescueState, awaitPendingPhoneWrite, getDataCeilingState, getLastSaveFailure, measureDataGrowth } from '../db/storage';
 import { isCapacitorNative } from '../db/capacitorDb';
 import { verifyMobileLicenseCode } from '../lib/mobileLicense';
 import { hasStoredMobileIdentity, adoptMobileDeviceId } from '../lib/mobileDeviceId';
@@ -32,7 +32,7 @@ import { migrateLegacyPaidField, invoicePaidTotal, linkedInvoiceCollections, inv
 import { activeReturns } from '../lib/returns';
 import { allocateCollection, openingBalanceRemaining, roundMoney } from '../lib/collectionAllocation';
 import { normalizeEntityName, entityNameKey, findDuplicateName, duplicateNameWarning, productNumbersError } from '../lib/entityValidation';
-import { DUPLICATE_WRITE, type WriteResult } from '../lib/duplicateWrite';
+import { DUPLICATE_WRITE, runOnceInFlight, payloadFingerprint, type WriteResult } from '../lib/duplicateWrite';
 import { replayFifoForProducts } from '../lib/fifoReplay';
 import { itemCostDetail, isKnownUnitCost } from '../lib/costs';
 import { computeProfit, profitValueLabel } from '../lib/profit';
@@ -61,7 +61,7 @@ interface AppContextType {
   /** كشف التلاعب الخفيف: تسجيل إشارة في التدقيق (بدون أي منع) */
   recordIntegritySignal: (kind: string, message: string) => void;
   addInvoice: (inv: Omit<Invoice, 'id' | 'number' | 'createdAt' | 'updatedAt'>, paidAmount: number | undefined, options: { requestId: string; paidDate?: string }) => boolean;
-  updateInvoice: (id: string, inv: Partial<Invoice>, opts?: { paidNow?: number; paidDate?: string }) => WriteResult;
+  updateInvoice: (id: string, inv: Partial<Invoice>, opts?: { paidNow?: number; paidDate?: string; requestId?: string }) => WriteResult;
   deleteInvoice: (id: string) => WriteResult;
   // Collections
   addCollection: (c: Omit<Collection, 'id' | 'createdAt'>, opts?: { asAdvance?: boolean }) => WriteResult;
@@ -75,7 +75,7 @@ interface AppContextType {
   updateExpense: (id: string, e: Omit<Expense, 'id' | 'createdAt'>) => WriteResult;
   deleteExpense: (id: string) => WriteResult;
   // Returns
-  addReturn: (r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>, options?: { requestId?: string }) => boolean;
+  addReturn: (r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>, options: { requestId: string }) => boolean;
   /** 1.7.48 (قرار المالك ٢٩ ديسمبر): تعديل مرتجع عميل — استبدال كامل بنفس المعرّف */
   updateReturn: (id: string, r: Omit<Return, 'id' | 'createdAt' | 'totalCost'>) => WriteResult;
   deleteReturn: (id: string) => WriteResult;
@@ -100,7 +100,7 @@ interface AppContextType {
   restoreSafetyBackup: (key: string, opts?: { password?: string; acknowledgeLocks?: boolean }) => Promise<{ success: boolean; message: string; summary?: any; needsPassword?: boolean; needsAcknowledgement?: boolean; lockChanges?: string[] }>;
   cancelOpeningDoc: (id: string) => { ok: boolean; error?: string };
   addOpeningExtraLot: (docId: string, lines: OpeningStockLine[], meta?: { date?: string; createdBy?: string; notes?: string; requestId?: string }) => { ok: boolean; errors: string[] };
-  addOpeningStocktake: (docId: string, rows: { productId: string; newQty: number; unitCost?: number | null; costZeroKnown?: boolean }[], meta?: { date?: string; createdBy?: string; notes?: string; requestId?: string }) => { ok: boolean; errors: string[] };
+  addOpeningStocktake: (docId: string, rows: { productId: string; newQty: number; unitCost?: number | null; costZeroKnown?: boolean }[], meta?: { date?: string; createdBy?: string; notes?: string; requestId?: string; confirmUnknownIncrease?: boolean }) => { ok: boolean; errors: string[] };
   // Payments
   addPayment: (p: Omit<Payment, 'id' | 'createdAt'>) => WriteResult;
   deletePayment: (id: string, options?: { silent?: boolean }) => WriteResult;
@@ -282,6 +282,66 @@ function layerSourceMissing(layer: InventoryLayer, sources?: { stockReceipts?: a
   return !receipts.some((r: any) => r && r.id === rid) && !openings.some((d: any) => d && d.id === rid);
 }
 
+/**
+ * E1029 (بند 3): فائض الطبقات القائم قبل العملية (طبقات فوق الرصيد،
+ * زي رصيد 0 وطبقات 10×60 من استيراد متناقض) مش «وهمي» من العملية
+ * الحالية — القص العرضي في تعديل/حذف بيع أو مرتجع أو استلام كان
+ * بيقص لحد max(0, الرصيد) فيبتلع الفائض المعروف كله صامتًا
+ * (حذف بيع 1 مسح 540). القص العرضي دلوقتي يستهدف الرصيد النهائي
+ * + الفائض القائم قبل العملية، فيشيل بس الشبحي اللي العملية نفسها
+ * صنعته (إرجاع وحدات بلا طبقة أصلًا). الجرد/التسوية الصريحة وحدها
+ * تقص للرصيد الفعلي لأنها إعلان حقيقة الرف.
+ */
+function layerSurplusBefore(state: any, productId: string): number {
+  const stock = Number((state?.products || []).find((x: any) => x.id === productId)?.currentStock) || 0;
+  // E1037: الطبقة الشبحية (مصدرها محذوف) مش بضاعة حقيقية — ما تدخلش
+  // في الفائض المحفوظ، فتتقص بتأكيد في أي عملية (AGP-115) بدل ما
+  // تعيش للأبد فوق الرصيد وتخترع تقييمًا معروفًا لبضاعة مش موجودة.
+  const total = (state?.inventoryLayers || [])
+    .filter((l: any) => l.productId === productId && Number(l.quantity) > 0
+      && !layerSourceMissing(l, state))
+    .reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
+  // رصيد سالب وطبقات باقية: العجز كان مغطى بطبقات فائض اتستهلكت
+  // (بيع 1 من رصيد 0/طبقات 10 ⇒ ‎-1/9 والفائض الأصلي 10) فالفائض
+  // = الطبقات − الرصيد. طبقات صفر ورصيد سالب = عجز مكشوف بلا فائض،
+  // والشبحي اللي الإرجاع بيصنعه يتقص زي ما كان.
+  if (total <= 0.00001) return 0;
+  return Math.max(0, total - stock);
+}
+
+/**
+ * E1031 (بند 3ب): سحب مرتجع عميل فوق فائض طبقات — الرصيد وحده مش
+ * مقياس وجود بضاعة المرتجع. بيع 2 من فائض 10×60 (رصيد −2 وطبقات 8)
+ * ومرتجع مرتبط 1 (رصيد −1 وطبقات 9) كان تعديله/حذفه يترفض
+ * «اتباعت بعد المرتجع» رغم إن طبقة المرتجع سليمة والفائض يغطي عجز
+ * الرصيد، فصاحب المحل محبوس برسالة غير حقيقية. السحب عكسٌ لهوية
+ * المرتجع: يعدّي لو طبقته الباقية سليمة والطبقات كلها تغطي المطلوب
+ * والفائض القائم يغطي عجز الرصيد، فيرجع بالحالة لما قبل المرتجع
+ * بالحرف. المستهلك فعلًا (طبقته ناقصة) يفضل مرفوضًا مسمّى.
+ */
+function returnWithdrawalCovered(
+  state: any, ret: any, productId: string,
+  needQty: number, effectiveNeed: number, available: number
+): boolean {
+  if (effectiveNeed <= 0.00001) return true;
+  if (available >= effectiveNeed - 0.00001) return true;
+  const remainingRet = (state?.inventoryLayers || [])
+    .filter((l: any) => l.productId === productId && l.receiptId === 'ret-' + ret.id)
+    .reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
+  const recorded = ret?.restoredLayerQtyByProduct as Record<string, number> | undefined;
+  const restoredQty = recorded && Object.prototype.hasOwnProperty.call(recorded, productId)
+    ? Number(recorded[productId]) || 0 : null;
+  const ownIntact = restoredQty != null
+    ? remainingRet >= restoredQty - 0.00001
+    : remainingRet >= needQty - 0.00001;
+  const totalLayers = (state?.inventoryLayers || [])
+    .filter((l: any) => l.productId === productId && Number(l.quantity) > 0)
+    .reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
+  const surplus = totalLayers > 0.00001 ? Math.max(0, totalLayers - available) : 0;
+  return ownIntact && totalLayers >= effectiveNeed - 0.00001
+    && surplus >= effectiveNeed - available - 0.00001;
+}
+
 function trimPhantomLayers(
   layers: InventoryLayer[],
   productId: string,
@@ -319,12 +379,24 @@ function trimPhantomLayers(
 }
 
 
-/** B4/U-093: قص مجهولة يُعلن قبل الحفظ مع تراجع (إلغاء = لا حفظ أصلًا) */
+/** E1031 (بند 3ج): ملحوظة قص تسمّي المعروف بقيمته والمجهول معًا —
+ * تعديل رصيد صريح 0←2 فوق فائض 7×45 قصّ معروف 5×45=225 ومجهول 2،
+ * والتأكيد القديم سمّى المجهول بس فالمعروف راح صامتًا. */
+function trimNote(name: string, trimmed: { qty: number; value: number; unknownQty: number }): string {
+  const r2 = (x: number) => Math.round(x * 100) / 100;
+  const knownQty = Math.max(0, trimmed.qty - trimmed.unknownQty);
+  const parts: string[] = [];
+  if (knownQty > 0.00001) parts.push(`معروفة ${r2(knownQty)} وحدة بقيمة ${r2(trimmed.value)}`);
+  if (trimmed.unknownQty > 0.00001) parts.push(`تكلفة غير معروفة ${r2(trimmed.unknownQty)} وحدة`);
+  return `${name}: ${parts.join(' + ')}`;
+}
+/** B4/U-093+E1031: أي قص طبقات (معروف أو مجهول) يُعلن قبل الحفظ
+ * مع تراجع (إلغاء = لا حفظ أصلًا والطبقات تفضل كاملة) */
 function confirmTrimUnknown(notes: string[]): boolean {
   const list = notes.filter(Boolean);
   if (!list.length) return true;
   return appConfirm(
-    `تنبيه قبل الحفظ: طبقات أكبر من الرصيد هتتقص، ومنها تكلفة غير معروفة (${list.join(' · ')}).\n`
+    `تنبيه قبل الحفظ: طبقات أكبر من الرصيد هتتقص (${list.join(' · ')}).\n`
     + 'القص بيظبط التقييم على الرصيد الفعلي ومش بيغيّر كمية الصنف.\n\nموافق = حفظ مع القص · إلغاء = تراجع بلا أي حفظ.'
   );
 }
@@ -371,6 +443,141 @@ function consumedFromReceipt(data: any, receipt: any, productId: string): number
     return totalQty;
   }
   return Math.min(totalQty, Math.max(byLayers, bySlices));
+}
+
+/**
+ * E1031 (بند 3أ): هوية طبقة استلام في بيانات قديمة تالفة. حالة
+ * العيب القديم: رصيد 3 وطبقات فائض 10×60 وسجل استلام 3×80 بلا
+ * طبقة له — تعديل تكلفته نجح صامتًا بقيمة 600 لا 870، وتعديل
+ * كميته صنع طبقة الفرق بس (760 لا 1000)، وحذفه اترفض «اتباعت»
+ * كاذبًا. الجذر: غياب الطبقة اتفسّر استهلاكًا كاملًا بلا دليل.
+ * الهوية هنا بالأدلة بس: باقي طبقاته (بمصدره أو أصل مرتجع منه)
+ * + شرائح مستهلكة صافية باسمه + أقصى استهلاك ممكن من بيوع بلا
+ * شرائح/تسويات خروج. اللي فوق كده كمية طبقة مفقودة بتناقض
+ * حتمي — تُشفى من سجل الاستلام نفسه (كمية/تكلفة/تاريخ مسجلة،
+ * لا قيمة مخترعة) بتأكيد مسمّى قبل الحفظ، والإلغاء لا يحفظ.
+ * المستهلك فعلًا بشرائح أو بيوع مفسّرة لا يُشفى ولا يرجع.
+ */
+interface ReceiptLayerIdentity {
+  productId: string; name: string; totalQty: number; remainingQty: number;
+  slicedNetQty: number; maxConsumedQty: number; missingQty: number;
+  stock: number; layerQty: number;
+}
+function receiptLayerIdentity(data: any, receipt: any, productId: string): ReceiptLayerIdentity {
+  const eps = 0.00001;
+  const lines = (receipt?.items || []).filter((i: any) => i.productId === productId);
+  const totalQty = lines.reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0);
+  const remainingQty = (data?.inventoryLayers || [])
+    .filter((l: any) => l.productId === productId
+      && (l.receiptId === receipt.id || l.originReceiptId === receipt.id))
+    .reduce((sum: number, l: any) => sum + Math.max(0, Number(l.quantity) || 0), 0);
+  let slicedGross = 0; let slicedReturned = 0;
+  let totalSlicedGross = 0; let totalSlicedReturned = 0;
+  let soldGross = 0; let returnedQty = 0;
+  const scanSold = (rows: any[]) => {
+    for (const row of rows || []) {
+      if (row?.cancelledAt) continue;
+      for (const it of row?.items || []) {
+        if (it.productId !== productId) continue;
+        soldGross += Number(it.quantity) || 0;
+        for (const sl of it.costSlices || []) {
+          totalSlicedGross += Number(sl.quantity) || 0;
+          if (sl.receiptId === receipt.id) slicedGross += Number(sl.quantity) || 0;
+        }
+      }
+    }
+  };
+  scanSold(data?.invoices || []);
+  scanSold(data?.representativeReturns || []);
+  for (const row of data?.returns || []) {
+    if (row?.cancelledAt) continue;
+    for (const it of row?.items || []) {
+      if (it.productId !== productId) continue;
+      returnedQty += Number(it.quantity) || 0;
+      for (const sl of it.costSlices || []) {
+        totalSlicedReturned += Number(sl.quantity) || 0;
+        if (sl.receiptId === receipt.id) slicedReturned += Number(sl.quantity) || 0;
+      }
+    }
+  }
+  const slicedNetQty = Math.max(0, slicedGross - slicedReturned);
+  const netSoldQty = Math.max(0, soldGross - returnedQty);
+  const totalSlicedNetQty = Math.max(0, totalSlicedGross - totalSlicedReturned);
+  // بيوع بلا شرائح ممكن تكون من الاستلام ده — أقصى تفسير ممكن،
+  // فالشفاء لا يرجّع بضاعة بيعة قديمة مفسّرة بالكمية.
+  const unaccountedSoldQty = Math.max(0, netSoldQty - totalSlicedNetQty);
+  // تسويات خروج صريحة (جرد/رصيد) ممكن تكون خصمت طبقة الاستلام
+  let adjustOutQty = 0;
+  for (const m of data?.stockMovements || []) {
+    if (m?.productId !== productId) continue;
+    if ((m.type === 'adjust' || m.type === 'opening_adjust') && m.direction === 'out') {
+      adjustOutQty += Number(m.quantity) || 0;
+    }
+  }
+  let maxConsumedQty = Math.min(totalQty, slicedNetQty + unaccountedSoldQty + adjustOutQty);
+  const product0 = (data?.products || []).find((x: any) => x.id === productId);
+  const layerQty0 = (data?.inventoryLayers || [])
+    .filter((l: any) => l.productId === productId && Number(l.quantity) > 0)
+    .reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
+  // استهلاك جزئي عادي بلا سجل بيع (استلام 10 وباقي طبقته 6 والرصيد
+  // 6 والطبقات 6): النقص مفسّر بنزول الرصيد والطبقات معًا وبلا
+  // فائض، فلا شفاء ولا تناقض — الشفاء للفائض/المفقود كليًا بس.
+  if (remainingQty > eps && layerQty0 <= (Number(product0?.currentStock) || 0) + eps) {
+    maxConsumedQty = Math.max(maxConsumedQty, Math.min(totalQty, totalQty - remainingQty));
+  }
+  const missingQty = Math.max(0, totalQty - remainingQty - maxConsumedQty);
+  const product = (data?.products || []).find((x: any) => x.id === productId);
+  const layerQty = (data?.inventoryLayers || [])
+    .filter((l: any) => l.productId === productId && Number(l.quantity) > 0)
+    .reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
+  return {
+    productId, name: lines[0]?.productName || product?.name || productId,
+    totalQty, remainingQty, slicedNetQty, maxConsumedQty,
+    missingQty: missingQty > eps ? missingQty : 0,
+    stock: Number(product?.currentStock) || 0, layerQty
+  };
+}
+/** طبقات شفاء من سجل الاستلام نفسه، موزعة على سطوره بترتيبها */
+function receiptHealLayers(data: any, receipt: any, identities: ReceiptLayerIdentity[]): any[] {
+  const healed: any[] = [];
+  for (const identity of identities) {
+    if (!(identity.missingQty > 0.00001)) continue;
+    let left = identity.missingQty;
+    (receipt?.items || []).forEach((item: any, itemIdx: number) => {
+      if (item.productId !== identity.productId || left <= 0.00001) return;
+      const lineRemaining = (data?.inventoryLayers || [])
+        .filter((l: any) => l.productId === identity.productId
+          && (l.receiptId === receipt.id || l.originReceiptId === receipt.id)
+          && l.sourceLineIndex === itemIdx)
+        .reduce((sum: number, l: any) => sum + Math.max(0, Number(l.quantity) || 0), 0);
+      const capacity = Math.max(0, (Number(item.quantity) || 0) - lineRemaining);
+      const qty = Math.min(capacity > 0.00001 ? capacity : left, left);
+      if (!(qty > 0.00001)) return;
+      left -= qty;
+      const unitCost = Number(item.unitCost) || 0;
+      healed.push({
+        id: generateId(), productId: identity.productId, quantity: qty, unitCost,
+        costUnknown: (!(unitCost > 0) && item.costZeroKnown !== true) || undefined,
+        ...(item.costZeroKnown === true && unitCost === 0 ? { costZeroKnown: true } : {}),
+        receiptId: receipt.id, sourceLineIndex: itemIdx, date: receipt.date
+      });
+    });
+  }
+  return healed;
+}
+function confirmReceiptHeal(identities: ReceiptLayerIdentity[]): boolean {
+  const missing = identities.filter(i => i.missingQty > 0.00001);
+  if (!missing.length) return true;
+  const r2 = (x: number) => Math.round(x * 100) / 100;
+  const lines = missing.map(i =>
+    `«${i.name}»: سجل الاستلام ${r2(i.totalQty)} وحدة، باقي طبقة الاستلام ${r2(i.remainingQty)}، `
+    + `والمستهلك المفسّر بالأدلة ${r2(i.maxConsumedQty)} — طبقة الاستلام مفقودة ${r2(i.missingQty)} وحدة `
+    + `(الرصيد ${r2(i.stock)} وطبقات الصنف ${r2(i.layerQty)})`);
+  return appConfirm(
+    '⚠️ تناقض بيانات قديمة: طبقة الاستلام مفقودة\n\n' + lines.join('\n')
+    + '\n\nموافق = إعادة بناء طبقة الاستلام المفقودة من سجل الاستلام نفسه (نفس الكمية والتكلفة والتاريخ المسجلة، بلا أي قيمة مخترعة) ثم إكمال العملية بالأرقام الصحيحة.'
+    + '\nإلغاء = تراجع بلا أي حفظ، والبيانات تفضل زي ما هي لحد ما تتصحح بجرد صريح أو استرجاع نسخة سليمة.'
+  );
 }
 
 /** آخر سعر شراء معروف من استلامات باقية (الأحدث تاريخًا ثم إنشاءً) */
@@ -438,6 +645,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // فشل الحفظ كان بيتكتب في الكونسول بس. دلوقتي بيوصل للمستخدم مرة واحدة
   // برسالة واضحة، وبيفضل ظاهر كتحذير تخزين لحد ما حفظ بعده ينجح.
   const saveFailureAlerted = useRef(false);
+  // PDF-11: تحذير الاقتراب من سقف الحجم مرة واحدة في الجلسة عند أول
+  // فاتورة جديدة — مش مخفي في الإعدادات بس، ومش إزعاج مع كل فاتورة.
+  const ceilingWarnedRef = useRef(false);
   useEffect(() => {
     onSaveFailure((failure) => {
       setStorageWarning(failure.message);
@@ -451,6 +661,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // R18: الاستيراد الناجح بيوصل للمتجر فورًا — مفيش reload ولا حالة قديمة في الذاكرة
   useEffect(() => {
     onDataImported((imported) => {
+      // E1037: محل جديد بالاستيراد — مفاتيح/نوافذ تكرار المحل القديم
+      // ما تحجبش عمليات مشروعة في الجديد (السجل المحفوظ يسافر مع
+      // البيانات نفسها ويفضل حارسه).
+      usedInvoiceRequestIds.clear();
+      usedReturnRequestIds.clear();
+      // مسح ذاكرة الجلسة للاستيراد بس — الحفظ العادي عمره ما يمسحها
+      const dupWindow = recentWritesRef.current; dupWindow.clear();
+      const dupForms = usedFormRequestIdsRef.current; dupForms.clear();
       dataRef.current = imported;
       setData({ ...imported });
       // B3/M-057: الاستيراد ممكن يبدّل حالة الترخيص/التجربة — إعادة حساب فورية
@@ -600,30 +818,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!isCapacitorNative()) return;
     if (!storageReady) return;
     const today = localDateString();
-    if (!shouldRunMobileBackup(dataRef.current.settings, today)) return;
+    if (!shouldRunMobileBackup(dataRef.current.settings, today,
+      dataRef.current.settings?.profitPassword || undefined)) return;
     let cancelled = false;
     (async () => {
       // Band B/U-06: النسخة اليومية شاملة حرفياً ومشفرة بكلمة سر
       // البرنامج وقابلة للنقل — وبلا كلمة سر بتترفض بلا ملف صريح.
+      // PDF-15: الفحص قبل بناء الحمولة (بناء نسخة كاملة عشان تترفض
+      // هدر ذاكرة)، والحمولة على أجزاء (PDF-12) لا نص كامل.
+      const profitHash = dataRef.current.settings?.profitPassword || undefined;
       const { ensureDocumentsPermission } = await import('../lib/documentsPermission');
       await ensureDocumentsPermission().catch(() => false);
       const result = await autoBackupMobileIfNeeded(
-        JSON.stringify(await buildCompleteBackupAsync(dataRef.current)), today,
-        dataRef.current.settings?.profitPassword || undefined);
+            await exportBackupFileParts('plain-json', { data: dataRef.current }), today, profitHash);
       if (!cancelled && result.ok) {
-        updateSettings({ lastMobileBackupDate: today });
+        const plainWarningAlreadyShown = Boolean(dataRef.current.settings?.dailyBackupPlainWarningShown);
+        updateSettings({ lastMobileBackupDate: today, lastMobileBackupPasswordHash: profitHash || '',
+          ...(result.plainWithoutPassword ? { dailyBackupPlainWarningShown: true } : {}) });
+        if (result.plainWithoutPassword && !plainWarningAlreadyShown) {
+          appAlert(result.message || 'النسخة اليومية اتحفظت عادية من غير كلمة مرور.');
+        }
       } else if (!cancelled && !result.ok) {
-        // تنبيه واحد في اليوم بس — مش مع كل فتح/عملية (PDF-15)
+        // تنبيه واحد في اليوم لكل حالة كلمة — تغيّر الكلمة حالة جديدة
+        const alertKey = today + '|' + (profitHash ? 'pw' + profitHash.slice(-8) : 'nopw');
         let lastAlert = '';
         try { lastAlert = localStorage.getItem('agri-auto-backup-alert-date') || ''; } catch { /* ignore */ }
-        if (lastAlert !== today) {
-          try { localStorage.setItem('agri-auto-backup-alert-date', today); } catch { /* ignore */ }
+        if (lastAlert !== alertKey) {
+          try { localStorage.setItem('agri-auto-backup-alert-date', alertKey); } catch { /* ignore */ }
           appAlert(result.message || 'النسخة اليومية ما اتحفظتش — راجع إذن التخزين ومساحة الجهاز.');
         }
       }
     })();
     return () => { cancelled = true; };
-  }, [storageReady, dataRef.current.settings?.mobileAutoBackupEnabled, dataRef.current.settings?.lastMobileBackupDate]);
+  }, [storageReady, dataRef.current.settings?.mobileAutoBackupEnabled, dataRef.current.settings?.lastMobileBackupDate, dataRef.current.settings?.lastMobileBackupPasswordHash, dataRef.current.settings?.profitPassword]);
 
   /**
    * نداءان في نفس اللحظة كانوا بيبنوا على نفس اللقطة، فالكتابة التانية بتمسح
@@ -632,17 +859,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    * newData، والباقي بيتاخد من الحالة الحالية.
    */
   let lastSaveAlertAt = 0;
-  /** نسخة عميقة — الطبقات بتتعدّل في مكانها، فالنسخة السطحية بتحمل تعديلات لاحقة */
-  const deepClone = <T,>(v: T): T => {
-    try {
-      return (typeof (globalThis as any).structuredClone === 'function'
-        ? (globalThis as any).structuredClone(v)
-        : JSON.parse(JSON.stringify(v))) as T;
-    } catch {
-      return JSON.parse(JSON.stringify(v)) as T;
-    }
-  };
-  const persist = (newData: AppData, options?: { allowEmpty?: boolean; allowWhenLocked?: boolean }): boolean => {
+  const persist = (newData: AppData, options?: { allowEmpty?: boolean; allowWhenLocked?: boolean; allowCeilingGrowth?: boolean }): boolean => {
     // قفل الترخيص في طبقة البيانات لا الشاشة (PDF-19): منتهي = لا كتابة
     // بيانات محل، والإعدادات/الترخيص/التدقيق بس تعدّي (صفحة التفعيل).
     if (!options?.allowWhenLocked && !isLicenseValid()) {
@@ -654,14 +871,51 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     }
-    // R13: لقطة **عميقة** قبل أي كتابة. لو الحفظ فشل، الذاكرة والكاش بترجع
-    // بالكامل — مفيش «هتتحفظ بعدين» ومفيش فرق بين الذاكرة والقرص.
-    const snapshot = deepClone(dataRef.current);
+    // R13 + بند 6: لقطة التراجع هي الحالة المختومة نفسها بالمرجع —
+    // أقسامها مجمّدة من الحفظة اللي فاتت وعمليات المتجر تبني قوائم/
+    // صفوفاً جديدة (نسخ عند الكتابة)، فلا تعديل في المكان يلوّثها،
+    // ولا نسخ عميق للمحل كله في كل حفظة. لو الحفظ فشل، الذاكرة
+    // والكاش بترجع لها بالكامل — مفيش «هتتحفظ بعدين».
+    const snapshot = dataRef.current;
     const latest = dataRef.current;
     const merged: AppData = { ...latest };
     for (const key of Object.keys(newData) as (keyof AppData)[]) {
       if ((newData as any)[key] !== (data as any)[key]) {
         (merged as any)[key] = (newData as any)[key];
+      }
+    }
+    // E1029 (بند 11): بوابة النمو في المتجر على كل باب حفظ — الوضع
+    // الآمن كان بيقفل فاتورة جديدة بس، والمصروف والتحصيل وتعديل
+    // كمية فاتورة كانوا بيكبّروا البيانات فوق السقف. هنا: نمو عند
+    // السقف يترفض برسالة تسمي الأرشفة قبل أي كتابة، ونمو عند
+    // التحذير يؤكَّد مرة واحدة في الجلسة (نفس علم تحذير الفاتورة)،
+    // والحذف والأرشفة والتصحيح بلا نمو يعدّوا. saveData وراها
+    // نفس البوابة لأي كتابة برّه المتجر.
+    if (!options?.allowCeilingGrowth) {
+      const prevCeiling = getDataCeilingState(latest);
+      if (prevCeiling.level !== 'ok') {
+        const growth = measureDataGrowth(latest, merged);
+        if (growth.grows) {
+          const nextCeiling = prevCeiling.level === 'safe' ? prevCeiling : getDataCeilingState(merged);
+          if (prevCeiling.level === 'safe' || nextCeiling.level === 'safe') {
+            appAlert('⛔ ' + (nextCeiling.level === 'safe' ? nextCeiling : prevCeiling).message
+              + '\n\nالتغيير ده ما اتسجلش. اعمل أرشفة للسنوات القديمة من «الإعدادات ← أرشفة السنوات القديمة» وبعدها سجّله.');
+            return false;
+          }
+          if (!ceilingWarnedRef.current) {
+            if (!appConfirm('⚠️ ' + prevCeiling.message + '\n\nتكمل التسجيل ده؟')) return false;
+            ceilingWarnedRef.current = true;
+          }
+        }
+      } else {
+        // قفزة واحدة من «تمام» لفوق السقف (شعار ضخم مثلًا) ما تعدّيش
+        // بلا كلمة: نفس رفض الوضع الآمن وطريق الأرشفة/تصغير الصور.
+        const nextCeiling = getDataCeilingState(merged);
+        if (nextCeiling.level === 'safe' && measureDataGrowth(latest, merged).grows) {
+          appAlert('⛔ ' + nextCeiling.message
+            + '\n\nالتغيير ده ما اتسجلش. أرشف سنوات قديمة من «الإعدادات ← أرشفة السنوات القديمة» أو صغّر الصور/الشعار وبعدها سجّله.');
+          return false;
+        }
       }
     }
     // D-12: الكتابة من البرنامج بتحمل أحدث إصدار (النسخة الأقدم بترفض في storage)
@@ -685,7 +939,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const nowMs = Date.now();
       if (nowMs - lastSaveAlertAt > 60000) {
         lastSaveAlertAt = nowMs;
-        appAlert('تعذّر حفظ البيانات على الجهاز (مساحة ممتلئة أو تخزين مقفول). التغيير ما اتحفظش ورجعنا لآخر حالة محفوظة — فضّي مساحة وعيد العملية.');
+        // PDF-11: سبب الرفض الحقيقي (وضع آمن/قفل/نسخة أحدث) مش «مساحة
+        // ممتلئة» العامة — الرسالة المضللة كانت بتخفي طريق الحل.
+        const reason = getLastSaveFailure()?.message;
+        appAlert(reason
+          ? 'تعذّر الحفظ: ' + reason + '\nالتغيير ما اتحفظش ورجعنا لآخر حالة محفوظة.'
+          : 'تعذّر حفظ البيانات على الجهاز (مساحة ممتلئة أو تخزين مقفول). التغيير ما اتحفظش ورجعنا لآخر حالة محفوظة — فضّي مساحة وعيد العملية.');
       }
     }
     return saved;
@@ -720,7 +979,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     // B5/U-055: تاريخ افتتاحي بالسلاش كان بيقع صامتًا لتاريخ النهارده
     const openingDate = normalizeDateStr((c as any).openingBalanceDate) || localDateString();
-    if (!dateInRange(openingDate)) { appAlert(dateRangeMessage('تاريخ الرصيد الافتتاحي', openingDate)); return false; }
+    if (!requireDate(openingDate, 'تاريخ الرصيد الافتتاحي')) return false;
     // A-18: active بيتحسب من status في مكان واحد — مفيش حقلين يتناقضوا
     const customer: Customer = {
       ...c,
@@ -855,10 +1114,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (before && (updates as any).openingBalanceDate
       && String((updates as any).openingBalanceDate).slice(0, 10) !== String((before as any).openingBalanceDate || '').slice(0, 10)) {
       const nextDate = String((updates as any).openingBalanceDate).slice(0, 10);
-      if (!isValidDateString(nextDate) || !dateInRange(nextDate)) {
-        appAlert(dateRangeMessage('تاريخ الرصيد الافتتاحي', nextDate));
-        return false;
-      }
+      if (!requireDate(nextDate, 'تاريخ الرصيد الافتتاحي', { unchangedFrom: (before as any).openingBalanceDate })) return false;
       const docCount = (dataRef.current.invoices || []).filter((i: any) => i.customerId === id).length
         + (dataRef.current.collections || []).filter((c2: any) => c2.customerId === id).length
         + (dataRef.current.returns || []).filter((r: any) => r.customerId === id).length
@@ -967,6 +1223,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   /** إيقاف عميل: مايظهرش في فواتير جديدة، وحسابه يفضل */
   const setCustomerActive = (id: string, active: boolean) => {
+    const curCust: any = dataRef.current.customers.find(c => c.id === id);
+    if (curCust && (curCust.status ? curCust.status === 'active' : curCust.active !== false) === active) return true;
     // الحقلين بيتحركوا مع بعض: active (E106) و status (الحقل القديم) — عشان
     // مفيش مكان في البرنامج يشوف حالة ويشوف التانية عكسها.
     const savedActive = persist({ ...data, customers: dataRef.current.customers.map(c => c.id === id ? { ...c, active, status: active ? 'active' : 'inactive' } as any : c) });
@@ -1140,6 +1398,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   /** إيقاف مندوب */
   const setRepresentativeActive = (id: string, active: boolean) => {
+    const curRep: any = dataRef.current.representatives.find(r => r.id === id);
+    if (curRep && (curRep.active !== false) === active) return true;
     return persist({ ...data, representatives: dataRef.current.representatives.map(r => r.id === id ? { ...r, active } : r) });
   };
 
@@ -1215,7 +1475,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // وحدات وهمية في التقييم وفي أي بيع بعدها. الطبقات تتظبط على الرصيد
         // النهائي (نفس trimPhantomLayers اللي الاستلام والجرد بيستخدموها).
         const trimmedAdjust = trimPhantomLayers(layers, id, Math.max(0, target), dataRef.current);
-        if (trimmedAdjust.unknownQty > 0.00001 && !confirmTrimUnknown([`${before.name}: ${Math.round(trimmedAdjust.unknownQty * 100) / 100} وحدة`])) return false;
+        if (trimmedAdjust.qty > 0.00001 && !confirmTrimUnknown([trimNote(before.name, trimmedAdjust)])) return false;
         layers = layers.filter(l => l.quantity > 0.00001);
       }
     }
@@ -1347,6 +1607,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   /** إيقاف صنف: يختفي من فواتير جديدة، وكل تاريخه يفضل */
   const setProductActive = (id: string, active: boolean) => {
+    const curProd: any = dataRef.current.products.find(p => p.id === id);
+    if (curProd && (curProd.active !== false) === active) return true;
     if (!persist({ ...data, products: dataRef.current.products.map(p => p.id === id ? { ...p, active } : p) })) return false;
     addAudit(active ? 'activate' : 'deactivate', 'product', id, dataRef.current.products.find(p => p.id === id)?.name || id);
     return true;
@@ -1422,6 +1684,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       || (dataRef.current.invoices || []).some((i: any) => i.requestId === options.requestId))) {
       appAlert('الفاتورة دي اتسجلت بالفعل — الطلب ده اتنفّذ قبل كده، ومفيش فاتورة تانية اتسجلت. راجع قايمة الفواتير.');
       return false;
+    }
+    // PDF-11 (قاعدة اليقين أو التأكد): الوضع الآمن مفروض في **المتجر**
+    // قبل أي تأكيد نقص/تكلفة — البيع ما يكملش صامت فوق السقف، وما يقفش
+    // في نص الشغل برسالة مساحة مضللة: الرسالة بتسمي الطريق (أرشفة من
+    // الإعدادات) والقراءة والتصدير والأرشفة فضلين شغالين. التحذير قبل
+    // السقف بكتير بيظهر مرة في الجلسة عند أول فاتورة، بمتابعة صريحة.
+    {
+      const ceiling = getDataCeilingState(dataRef.current);
+      if (ceiling.level === 'safe') {
+        appAlert('⛔ ' + ceiling.message + '\n\nالفاتورة دي ما اتسجلتش. اعمل أرشفة للسنوات القديمة من «الإعدادات ← أرشفة السنوات القديمة» وبعدها سجّلها.');
+        return false;
+      }
+      if (ceiling.level === 'warn' && !ceilingWarnedRef.current) {
+        if (!appConfirm('⚠️ ' + ceiling.message + '\n\nتكمل تسجيل الفاتورة دي؟')) return false;
+        ceilingWarnedRef.current = true;
+      }
     }
     // R31 (A-06): التاريخ في المتجر — تاريخ فاضي أو «2026-13-01» مايتحفظش من أي مسار
     const invoiceDate = requireDate(inv.date, 'الفاتورة');
@@ -1715,7 +1993,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       dataRef.current = stateBeforeInvoice;
       setData({ ...stateBeforeInvoice });
       if (options?.requestId) usedInvoiceRequestIds.delete(options.requestId);
-      appAlert('الفاتورة ما اتحفظتش على الجهاز (مساحة ممتلئة أو تخزين مقفول). لسه على الشاشة — فضّي مساحة واحفظ تاني.');
+      const reason = getLastSaveFailure()?.message;
+      appAlert(reason
+        ? 'الفاتورة ما اتحفظتش: ' + reason + '\nلسه على الشاشة — عالج السبب واحفظ تاني.'
+        : 'الفاتورة ما اتحفظتش على الجهاز (مساحة ممتلئة أو تخزين مقفول). لسه على الشاشة — فضّي مساحة واحفظ تاني.');
       return false;
     }
     if (options?.requestId) usedInvoiceRequestIds.add(options.requestId);
@@ -1881,7 +2162,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return true;
   };
 
-  const updateInvoice = (id: string, updates: Partial<Invoice>, opts?: { paidNow?: number; paidDate?: string }) => {
+  const updateInvoice = (id: string, updates: Partial<Invoice>, opts?: { paidNow?: number; paidDate?: string; requestId?: string }) => {
     // B5/U-058: updates قد تحمل id/number/createdAt فتُنسخ فوق الفاتورة
     // ({...old,...updates}) — الهوية والرقم ثابتان، لا يُعدَّلان من أي باب.
     updates = { ...updates } as any;
@@ -2403,8 +2684,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimNotes: string[] = [];
       for (const pid of touchedProducts) {
         const finalStock = products.find(p => p.id === pid)?.currentStock ?? 0;
-        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, finalStock), dataRef.current);
-        if (trimmed.unknownQty > 0.00001) trimNotes.push(`${products.find(p => p.id === pid)?.name || pid}: ${Math.round(trimmed.unknownQty * 100) / 100} وحدة`);
+        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, finalStock) + layerSurplusBefore(dataRef.current, pid), dataRef.current);
+        if (trimmed.qty > 0.00001) trimNotes.push(trimNote(products.find(p => p.id === pid)?.name || pid, trimmed));
       }
       if (!confirmTrimUnknown(trimNotes)) return false;
     }
@@ -2579,8 +2860,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       for (const pid of new Set(invoice.items.map(i => i.productId))) {
         const p = products.find(x => x.id === pid);
         if (!p) continue;
-        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, Number(p.currentStock) || 0), dataRef.current);
-        if (trimmed.unknownQty > 0.00001) trimNotes.push(`${p.name}: ${Math.round(trimmed.unknownQty * 100) / 100} وحدة`);
+        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, Number(p.currentStock) || 0) + layerSurplusBefore(dataRef.current, pid), dataRef.current);
+        if (trimmed.qty > 0.00001) trimNotes.push(trimNote(p.name, trimmed));
       }
       if (!confirmTrimUnknown(trimNotes)) return false;
     }
@@ -2977,7 +3258,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const addExpense = (e: Omit<Expense, 'id' | 'createdAt'>): boolean => {
     const v = validateExpense(e);
     if (!v.ok) { appAlert(v.error); return false; }
-    const row: Expense = { id: generateId(), ...v.value, createdAt: new Date().toISOString() };
+    if (!requireDate(v.value.date, 'المصروف')) return false;
+    const row: Expense = { id: generateId(), ...v.value, ...((e as any).requestId ? { requestId: String((e as any).requestId) } : {}), createdAt: new Date().toISOString() };
     const saved = persist({ ...dataRef.current, expenses: [...(dataRef.current.expenses || []), row] });
     if (saved) auditChecked('create', 'expense', row.id,
       `مصروف ${row.category} ${row.amount}`, { amount: row.amount, direction: 'out', effectDate: row.date });
@@ -2989,6 +3271,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!target) return false;
     const v = validateExpense(e);
     if (!v.ok) { appAlert(v.error); return false; }
+    if (!requireDate(v.value.date, 'المصروف', { unchangedFrom: target.date })) return false;
     const expenses = (dataRef.current.expenses || []).map(x => x.id === id ? { ...x, ...v.value } : x);
     const saved = persist({ ...dataRef.current, expenses });
     if (saved) auditChecked('update', 'expense', id,
@@ -3036,8 +3319,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const effectiveNeed = recordedRestored
         ? Math.min(need.qty, Number(recordedRestored[productId]) || 0)
         : need.qty;
-      if (effectiveNeed > 0.00001 && available < effectiveNeed - 0.00001) {
-        appAlert(`لا يمكن ${verb} المرتجع: المخزون الحالي للصنف "${need.name}" هو ${available} أقل من المطلوب ${effectiveNeed} (مجموع سطور المرتجع) — جزء من البضاعة المرتجعة اتباع بعد المرتجع.`);
+      if (effectiveNeed > 0.00001 && available < effectiveNeed - 0.00001
+        && !returnWithdrawalCovered(state, ret, productId, need.qty, effectiveNeed, available)) {
+        appAlert(`لا يمكن ${verb} المرتجع: المخزون الحالي للصنف "${need.name}" هو ${available} أقل من المطلوب ${effectiveNeed} (مجموع سطور المرتجع) وطبقة المرتجع/الفائض ما يغطوش الفرق — جزء من البضاعة المرتجعة اتباع بعد المرتجع أو فيه تناقض رصيد/طبقات محتاج جرد صريح قبل التصحيح.`);
         return null;
       }
       const remainingRet = (state.inventoryLayers || [])
@@ -3381,7 +3665,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       : null;
     const refundRaw = Number(r.refundAmount ?? 0);
     if (Number.isFinite(refundRaw) && refundRaw > total + 0.005) {
-      appAlert(`المبلغ المسترد (${refundRaw}) أكبر من إجمالي المرتجع (${total}). صحّح المبلغ أولاً.`);
+      const invDiscount = invoice ? Number((invoice as any).discount) || 0 : 0;
+      const discountNote = invDiscount > 0
+        ? ` الفاتورة عليها خصم ${invDiscount}، فإجمالي المرتجع الصح بعد الخصم ${total} والفرق ${Math.round((refundRaw - total) * 100) / 100}.`
+        : '';
+      appAlert(`المبلغ المسترد (${refundRaw}) أكبر من إجمالي المرتجع (${total}).${discountNote} صحّح المبلغ أولاً.`);
       return false;
     }
     if (!Number.isFinite(refundRaw) || refundRaw < 0) {
@@ -3450,8 +3738,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // وتقييم 0 صح) ثم مرتجع العميل للـ3 ⇒ الرصيد 0 والطبقات 3×60 = تقييم 180
       // لبضاعة مش على الرف، والبيعة اللي بعدها تاخد تكلفة مخترعة. بنطابق الطبقات
       // بالرصيد الفعلي بعد كل مرتجع (نفس trimPhantomLayers بتاعة الاستلام والجرد).
-      const trimmedRet = trimPhantomLayers(layers, item.productId, Math.max(0, newStock), dataRef.current);
-      if (trimmedRet.unknownQty > 0.00001) returnTrimNotes.push(`${item.productName}: ${Math.round(trimmedRet.unknownQty * 100) / 100} وحدة`);
+      const trimmedRet = trimPhantomLayers(layers, item.productId, Math.max(0, newStock) + layerSurplusBefore(dataRef.current, item.productId), dataRef.current);
+      if (trimmedRet.qty > 0.00001) returnTrimNotes.push(trimNote(item.productName, trimmedRet));
       movements.push({
         id: generateId(),
         createdAt: new Date().toISOString(),
@@ -3579,8 +3867,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const effectiveNeed = recordedRestored
           ? Math.min(need.qty, Number(recordedRestored[productId]) || 0)
           : need.qty;
-        if (effectiveNeed > 0.00001 && available < effectiveNeed - 0.00001) {
-          appAlert(`لا يمكن إلغاء المرتجع: المخزون الحالي للصنف "${need.name}" هو ${available} أقل من المطلوب ${effectiveNeed} (مجموع سطور المرتجع).`);
+        if (effectiveNeed > 0.00001 && available < effectiveNeed - 0.00001
+          && !returnWithdrawalCovered(dataRef.current, ret, productId, need.qty, effectiveNeed, available)) {
+          appAlert(`لا يمكن إلغاء المرتجع: المخزون الحالي للصنف "${need.name}" هو ${available} أقل من المطلوب ${effectiveNeed} (مجموع سطور المرتجع) وطبقة المرتجع/الفائض ما يغطوش الفرق — جزء من البضاعة المرتجعة اتباع بعد المرتجع أو فيه تناقض رصيد/طبقات محتاج جرد صريح قبل التصحيح.`);
           return false;
         }
       }
@@ -3851,6 +4140,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // AGP-115: تجميع الطبقات المجهولة اللي اتظبطت (اتشالت من التقييم) عشان تتقال
     const phantomUnknownNote: string[] = [];
     let phantomUnknownQty = 0;
+    const surplusNotedProducts = new Set<string>();
     // C-09 (R38): تاريخ فاضي كان بيتحفظ `""`، و`""` بيتقدّم على **كل** تاريخ في
     // ترتيب FIFO ⇒ طبقة بتتسحب قبل الأقدم الحقيقي والتكلفة تطلع غلط. التاريخ
     // لازم يكون صالح، زي الفاتورة والتحصيل والمرتجع.
@@ -4020,10 +4310,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // AGP-115 (r53): الظبط كان بياكل الطبقات **بصامت**. ٥@٦٠ + ٣@مجهولة على
       // رصيد ٥، واستلام روتيني ١@٧٠ ⇒ الطبقة المجهولة اتقصّت لصفر، و`hasUnknown`
       // بقى false، والتقييم ٣٧٠ لـ٦ وحدات بلا أي كلمة. الظبط بيقول اللي حصل.
-      const trimmed = trimPhantomLayers(layers, item.productId, Math.max(0, newStock), dataRef.current);
-      if (trimmed && trimmed.unknownQty > 0.00001) {
-        phantomUnknownNote.push(`${item.productName}: ${Math.round(trimmed.unknownQty * 100) / 100} وحدة`);
-        phantomUnknownQty += trimmed.unknownQty;
+      const trimmed = trimPhantomLayers(layers, item.productId, Math.max(0, newStock) + layerSurplusBefore(dataRef.current, item.productId), dataRef.current);
+      if (trimmed && trimmed.qty > 0.00001) {
+        phantomUnknownNote.push(trimNote(item.productName, trimmed));
+        phantomUnknownQty += trimmed.qty;
+      }
+      // E1037 (قاعدة اليقين أو التأكد): فائض طبقات حقيقي فوق الرصيد
+      // ما بيتبتلعش في الاستلام (E1029) — بس ما بيعدّيش صامتًا كمان:
+      // تأكيد قبل الحفظ يسمّيه بتركيبه (معروف بقيمته/مجهول)، والإلغاء
+      // تراجع كامل، والتدقيق بيسجّله. الجرد الصريح هو اللي يظبطه.
+      if (!surplusNotedProducts.has(item.productId)
+        && layerSurplusBefore(dataRef.current, item.productId) > 0.00001) {
+        surplusNotedProducts.add(item.productId);
+        const stockBefore = Number((dataRef.current.products || [])
+          .find((x: any) => x.id === item.productId)?.currentStock) || 0;
+        const excess = trimPhantomLayers(
+          (dataRef.current.inventoryLayers || []).map((l: any) => ({ ...l })),
+          item.productId, Math.max(0, stockBefore), dataRef.current);
+        if (excess.qty > 0.00001) {
+          phantomUnknownNote.push(
+            `فائض طبقات فوق الرصيد هيبقى معلنًا زي ما هو — ${trimNote(item.productName, excess)}`);
+          phantomUnknownQty += excess.qty;
+        }
       }
       movements.push({
         id: generateId(),
@@ -4038,8 +4346,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
     });
 
-    // B4/U-093: تنبيه القص قبل الحفظ — الإلغاء تراجع كامل بلا استلام
-    if (phantomUnknownQty > 0.00001 && !confirmTrimUnknown(phantomUnknownNote)) return false;
+    // B4/U-093+E1037: تنبيه القص/الفائض قبل الحفظ — الإلغاء تراجع كامل
+    if (phantomUnknownQty > 0.00001 && !appConfirm(
+      `تنبيه قبل الحفظ: طبقات أكبر من الرصيد (${phantomUnknownNote.join(' · ')}).\n`
+      + 'الشبحية (مصدرها محذوف) هتتقص، والفائض الحقيقي هيفضل معلنًا لحد ما يتظبط بجرد صريح.\n\nموافق = حفظ · إلغاء = تراجع بلا أي حفظ.')) return false;
     // دفعة مربوطة بنفس الفاتورة إن وُجد مبلغ مسدد
     if (paidAmount > 0) {
       payments.push({
@@ -4191,6 +4501,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const deleteStockReceipt = (id: string, options?: { silent?: boolean }): boolean => {
     const receipt = (dataRef.current.stockReceipts || []).find(r => r.id === id);
     if (!receipt) return false;
+    // E1031 (بند 3أ): طبقة استلام مفقودة بتناقض حتمي لا تُفسَّر
+    // استهلاكًا — شفاء مسمّى من السجل أو رفض مسمّى بطريق تصحيح.
+    const healIdentities = [...new Set(receipt.items.map((i: any) => i.productId))]
+      .map(pid => receiptLayerIdentity(dataRef.current, receipt, pid));
+    const missingIdentities = healIdentities.filter(i => i.missingQty > 0.00001);
+    let healedData: any = dataRef.current;
+    let healNote = '';
+    if (missingIdentities.length) {
+      const consumedExplained = missingIdentities.filter(i => i.maxConsumedQty > 0.00001);
+      if (consumedExplained.length) {
+        const names = consumedExplained.map(i =>
+          `${i.name} (اتباعت ${Math.round(i.maxConsumedQty * 100) / 100}، وطبقة الاستلام مفقودة ${Math.round(i.missingQty * 100) / 100})`).join(' · ');
+        appAlert(`لا يمكن حذف الاستلام: بضاعة منه اتباعت بالفعل — ${names}. عدّل الاستلام الأول لشفاء هوية طبقته المفقودة من سجله، وبعدها الحذف يفضل مرفوضًا بالمستهلك الصادق.`);
+        return false;
+      }
+      if (options?.silent) {
+        appAlert('لا يمكن حذف الاستلام بصمت: طبقة الاستلام مفقودة في بيانات قديمة متناقضة — افتح الاستلام وعدّله أو احذفه من الشاشة عشان الشفاء يتأكد صراحة، أو صحّح بجرد صريح/استرجاع نسخة سليمة.');
+        return false;
+      }
+      if (!confirmReceiptHeal(missingIdentities)) return false;
+      healedData = { ...dataRef.current,
+        inventoryLayers: [...(dataRef.current.inventoryLayers || []),
+          ...receiptHealLayers(dataRef.current, receipt, missingIdentities)] };
+      healNote = ' | طبقة الاستلام المفقودة اتشفت من سجله قبل الحذف';
+    }
     // M-019: فحص الاستهلاك/المخزون قبل التأكيد — كان التأكيد يظهر الأول
     // («سيتم خصم الكميات») وبعده العملية تتمنع.
 
@@ -4200,7 +4535,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     {
       const consumed = new Map<string, number>();
       for (const pid of new Set(receipt.items.map((i: any) => i.productId))) {
-        const used = consumedFromReceipt(dataRef.current, receipt, pid);
+        const used = consumedFromReceipt(healedData, receipt, pid);
         if (used > 0.00001) consumed.set(pid, used);
       }
       if (consumed.size) {
@@ -4218,8 +4553,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       for (const [pid, need] of needBy) {
         const product = dataRef.current.products.find(p => p.id === pid);
         if (product && product.currentStock < need - 0.00001) {
-          appAlert(`لا يمكن الحذف: مخزون "${product.name}" غير كافٍ (المتاح ${product.currentStock} والمطلوب مجمّعًا ${need}).`);
-          return false;
+          // E1030 (بند 3): فوق فائض طبقات الرصيد وحده مش مقياس وجود
+          // بضاعة الاستلام — بيع 1 من فائض 10×60 ثم استلام 1 وتعديله
+          // ترك رصيد 0 وطبقات 10 (9 فائض + 1 استلام)، والحذف كان
+          // يترفض رغم إن طبقة الاستلام نفسها سليمة على الرف. الحذف
+          // عكسٌ لهوية الاستلام: يعدّي لو طبقته الباقية تغطي كميته
+          // والفائض القائم يغطي عجز الرصيد، ويرجع بالحالة لما قبل
+          // الاستلام بالحرف (رصيد −1 وطبقات 9). غير كده الرفض زي ما هو.
+          const ownRemaining = (healedData.inventoryLayers || [])
+            .filter((l: any) => (l.receiptId === receipt.id || l.originReceiptId === receipt.id) && l.productId === pid)
+            .reduce((sum: number, l: any) => sum + (Number(l.quantity) || 0), 0);
+          const surplus = layerSurplusBefore(healedData, pid);
+          const identityIntact = ownRemaining >= need - 0.00001
+            && surplus >= need - product.currentStock - 0.00001;
+          if (!identityIntact) {
+            appAlert(`لا يمكن الحذف: مخزون "${product.name}" غير كافٍ (المتاح ${product.currentStock} والمطلوب مجمّعًا ${need}).`);
+            return false;
+          }
         }
       }
     }
@@ -4289,7 +4639,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // U-020: حذف استلام فشل حفظه كان بيعلن نجاح وبيكتب تدقيق حذف
     if (!savedReceiptDelete) return false;
     addAudit('delete', 'stockReceipt', id,
-      receipt.representativeName + (linkedPayments.length
+      receipt.representativeName + healNote + (linkedPayments.length
         ? ` — اتمسحت ${linkedPayments.length} دفعة مرتبطة بمبلغ ${linkedPaymentsTotal}` : ''),
       linkedPaymentsTotal > 0
         ? { amount: linkedPaymentsTotal, party: receipt.representativeName, direction: 'out' as const, effectDate: receipt.date }
@@ -4388,6 +4738,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...(costZeroKnown ? { costZeroKnown: true } : {}) };
     });
     const totalValue = itemsWithCost.reduce((sum, i) => sum + i.quantity * i.unitCost, 0);
+    // E1029 (فئة بند 17): صفر مكتوب جديد في تعديل استلام كان بيحوّل
+    // تكلفة معروفة لمجهولة بلا تأكيد. الفراغ هنا «سيب القديم» فمش
+    // داخل، والصفر اللي كان مجهولًا أصلًا ما يتسألش كل تعديل.
+    {
+      const newlyZero = (s.items || []).filter((item: any) => {
+        if (item.unitCost == null || Number(item.unitCost) !== 0 || item.costZeroKnown === true) return false;
+        if (!(Number(item.quantity) > 0)) return false;
+        const prev: any = (old.items || []).find(oi => oi.productId === item.productId);
+        return prev && (Number(prev.unitCost) > 0 || prev.costZeroKnown === true);
+      });
+      if (newlyZero.length && !appConfirm(
+        `⚠️ تعديل استلام بتكلفة صفر مكتوب\n\nالأصناف: ${newlyZero.map((i: any) => i.productName || i.productId).join('، ')}\n\nالتكلفة المعروفة هتتحول **غير معروفة** (الصفر المكتوب مش هدية مؤكدة)، والربح عليها هيتحسب «غير معروف». هل تريد المتابعة؟`)) {
+        return false;
+      }
+    }
+
+    // E1031 (بند 3أ): هوية طبقة مفقودة بتناقض حتمي تُشفى من سجل
+    // الاستلام بتأكيد مسمّى قبل أي حساب — الإلغاء لا يحفظ، وبلا
+    // شفاء كان التعديل ينجح صامتًا بقيمة ناقصة (600 لا 870).
+    const healIdentities = [...new Set(old.items.map((i: any) => i.productId))]
+      .map(pid => receiptLayerIdentity(dataRef.current, old, pid));
+    const missingIdentities = healIdentities.filter(i => i.missingQty > 0.00001);
+    let healedData: any = dataRef.current;
+    let healNote = '';
+    if (missingIdentities.length) {
+      if (!confirmReceiptHeal(missingIdentities)) return false;
+      healedData = { ...dataRef.current,
+        inventoryLayers: [...(dataRef.current.inventoryLayers || []),
+          ...receiptHealLayers(dataRef.current, old, missingIdentities)] };
+      healNote = ' | طبقة الاستلام المفقودة اتشفت من سجله';
+    }
 
     // الحكم على الرصيد **النهائي** بعد عكس القديم وتطبيق الجديد.
     // قرار المالك (١١ ديسمبر، منقول للهاتف ١٣ ديسمبر): الرصيد السالب حالة مسموحة من بيع
@@ -4423,13 +4804,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // (العيب المقيس: تعديل الاستلام كان بيصلّح الكمية والحركة وبيسيب الطبقة القديمة.)
     // الحساب: الطبقة القديمة بتتشال، واللي اتباع منها بالفعل بيفضل بتكلفته في الفاتورة،
     // والطبقة الجديدة بتاخد الباقي على الرف بتكلفتها الجديدة.
-    const layers = (dataRef.current.inventoryLayers || []).map(l => ({ ...l }));
+    const layers: InventoryLayer[] = (healedData.inventoryLayers || []).map((l: any) => ({ ...l }));
     // B4/U-060: المستهلك مجمّع لكل صنف (لا لكل سطر على كامل المتبقي):
     // سطرا 5+5 ومتبقٍّ 6 ⇒ مستهلك 4. وكامل الاستهلاك بلا طبقات من الشرائح.
     const consumedByProduct = new Map<string, number>();
     const grossConsumedByProduct = new Map<string, number>();
     for (const pid of new Set(old.items.map((i: any) => i.productId))) {
-      consumedByProduct.set(pid, consumedFromReceipt(dataRef.current, old, pid));
+      consumedByProduct.set(pid, consumedFromReceipt(healedData, old, pid));
       const totalQty = old.items.filter((i: any) => i.productId === pid)
         .reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0);
       const remainingOwn = layers.filter(l => l.receiptId === old.id && l.productId === pid)
@@ -4451,11 +4832,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const shelfLeftByProduct = new Map<string, number>();
     for (const [productId] of newByProduct) {
       const consumed = grossConsumedByProduct.get(productId) || 0;
-      const finalStock = Number(stockMap[productId] ?? 0);
-      const otherLayersQty = rebuiltLayers.filter(l => l.productId === productId)
-        .reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+      // E1030 (بند 3): «مكان الرف» كان الرصيد النهائي ناقص طبقات
+      // الغير، ففائض طبقات قائم (رصيد 0 وطبقات 10×60) ابتلع طبقة
+      // الاستلام المعدَّل كلها صامتًا (تعديل تكلفة 3×70←80 مسح 3×80
+      // وبقيت الطبقات 10 لا 13). هوية الطبقة هي الحقيقة: باقي
+      // الاستلام على الرف = كميته الجديدة ناقص ما استُهلك منه
+      // فعلًا، وطبقات الغير (الفائض) تفضل زي ما هي — القص العرضي
+      // آخر العملية هدفه الرصيد + الفائض القائم فلا يمس أيًّا منهما.
       shelfLeftByProduct.set(productId, Math.max(0,
-        Math.min(newByProduct.get(productId)!.qty - consumed, finalStock - otherLayersQty)));
+        newByProduct.get(productId)!.qty - consumed));
     }
     itemsWithCost.forEach((item, itemIdx) => {
       const productId = item.productId;
@@ -4759,8 +5144,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimNotes: string[] = [];
       for (const pid of new Set([...old.items.map(i => i.productId), ...itemsWithCost.map(i => i.productId)])) {
         const finalStock = products.find(pr => pr.id === pid)?.currentStock ?? 0;
-        const trimmed = trimPhantomLayers(rebuiltLayers, pid, Math.max(0, finalStock), dataRef.current);
-        if (trimmed.unknownQty > 0.00001) trimNotes.push(`${products.find(pr => pr.id === pid)?.name || pid}: ${Math.round(trimmed.unknownQty * 100) / 100} وحدة`);
+        const trimmed = trimPhantomLayers(rebuiltLayers, pid, Math.max(0, finalStock) + layerSurplusBefore(healedData, pid), healedData);
+        if (trimmed.qty > 0.00001) trimNotes.push(trimNote(products.find(pr => pr.id === pid)?.name || pid, trimmed));
       }
       if (!confirmTrimUnknown(trimNotes)) return false;
     }
@@ -4924,7 +5309,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (overpaidAuditGap > 0.005) {
       addAudit('update', 'stockReceipt', id, `فرق دفع زيادة ${overpaidAuditGap} — ما اقصّش بصامت`);
     }
-    addAudit('update', 'stockReceipt', id, s.representativeName + ' | طبقات التكلفة اتظبطت على الكمية الجديدة' + fifoReplayNote);
+    addAudit('update', 'stockReceipt', id, s.representativeName + ' | طبقات التكلفة اتظبطت على الكمية الجديدة' + fifoReplayNote + healNote);
     return true;
   };
 
@@ -5011,6 +5396,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } else {
       next.entryMode = 'manual';
     }
+    // E1033: حفظ مسودة متطابق (ضغطة مزدوجة) بلا أثر — لا حفظ ولا سطر
+    // تدقيق مكرر. أي اختلاف فعلي بيتحفظ عادي.
+    if (JSON.stringify(next) === JSON.stringify(doc)) return { ok: true };
     persist({ ...base, openingStockDocs: openingDocs(base).map(d => (d.id === id ? next : d)) });
     addAudit('update', 'openingStock', id, next.number);
     return { ok: true };
@@ -5141,10 +5529,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimNotes: string[] = [];
       for (const pid of new Set(approvedLines.map(l => l.productId))) {
         const newStock = products.find(p => p.id === pid)?.currentStock ?? 0;
-        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, newStock), base);
-        if (trimmed.unknownQty > 0.00001) trimNotes.push(`${products.find(p => p.id === pid)?.name || pid}: ${Math.round(trimmed.unknownQty * 100) / 100} وحدة`);
+        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, newStock) + layerSurplusBefore(base, pid), base);
+        if (trimmed.qty > 0.00001) trimNotes.push(trimNote(products.find(p => p.id === pid)?.name || pid, trimmed));
       }
-      if (!confirmTrimUnknown(trimNotes)) return { ok: false, errors: ['الاعتماد اتلغى قبل الحفظ — قص طبقات مجهولة'], warnings: check.warnings };
+      if (!confirmTrimUnknown(trimNotes)) return { ok: false, errors: ['الاعتماد اتلغى قبل الحفظ — قص طبقات زائدة'], warnings: check.warnings };
     }
 
     const totals = openingTotals(approvedLines);
@@ -5187,6 +5575,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!lines.length) errors.push('أضف صنفاً واحداً على الأقل في الدفعة الإضافية');
     lines.forEach((line, i) => { errors.push(...validateOpeningLine(line, i, base.products)); });
     if (errors.length) return { ok: false, errors };
+    // E1029 (فئة بند 17): دفعة إضافية بتكلفة فاضية/صفر غير مؤكد
+    // كانت تدخل طبقة مجهولة بلا أي تأكيد — نفس تأكيد الاستلام/الجرد.
+    {
+      const unknownLines = lines.filter(line => line.costKnown === false || line.unitCost == null
+        || (Number(line.unitCost) === 0 && line.costZeroKnown !== true));
+      if (unknownLines.length && !appConfirm(
+        `⚠️ دفعة إضافية بتكلفة غير مسجَّلة\n\nالأصناف: ${unknownLines.map(l => l.productName || l.productId).join('، ')}\n\nالكميات هتدخل المخزون بتكلفة **غير معروفة** (والصفر المكتوب مش هدية مؤكدة)، والربح عليها هيتحسب «غير معروف» لحد ما تسجّل التكلفة. هل تريد المتابعة؟`)) {
+        return { ok: false, errors: ['الدفعة الإضافية اتلغت قبل الحفظ — تكلفة غير مؤكدة'] };
+      }
+    }
 
     const date = meta.date && isValidDateString(meta.date) ? meta.date : localDateString();
     const now = new Date().toISOString();
@@ -5225,10 +5623,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimNotes: string[] = [];
       for (const pid of new Set(builtLines.map(l => l.productId))) {
         const newStock = products.find(p => p.id === pid)?.currentStock ?? 0;
-        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, newStock), base);
-        if (trimmed.unknownQty > 0.00001) trimNotes.push(`${products.find(p => p.id === pid)?.name || pid}: ${Math.round(trimmed.unknownQty * 100) / 100} وحدة`);
+        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, newStock) + layerSurplusBefore(base, pid), base);
+        if (trimmed.qty > 0.00001) trimNotes.push(trimNote(products.find(p => p.id === pid)?.name || pid, trimmed));
       }
-      if (!confirmTrimUnknown(trimNotes)) return { ok: false, errors: ['الدفعة اتلغت قبل الحفظ — قص طبقات مجهولة'] };
+      if (!confirmTrimUnknown(trimNotes)) return { ok: false, errors: ['الدفعة اتلغت قبل الحفظ — قص طبقات زائدة'] };
     }
 
     const after = valueLayers(layers);
@@ -5258,7 +5656,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
    */
   const addOpeningStocktake = (
     docId: string, rows: { productId: string; newQty: number; unitCost?: number | null; costZeroKnown?: boolean }[],
-    meta: { date?: string; createdBy?: string; notes?: string; requestId?: string } = {}
+    meta: { date?: string; createdBy?: string; notes?: string; requestId?: string; confirmUnknownIncrease?: boolean } = {}
   ): { ok: boolean; errors: string[] } => {
     const base = loadData();
     const doc = openingDocs(base).find(d => d.id === docId);
@@ -5288,6 +5686,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       if (row.unitCost != null && (!Number.isFinite(Number(row.unitCost)) || Number(row.unitCost) < 0)) {
         errors.push(`«${product.name}»: التكلفة لا تكون سالبة`);
+      }
+      // قاعدة اليقين أو التأكد + E1029 (بند 17): بوابة الزيادة بلا
+      // تكلفة في المتجر لا الشاشة فقط، والصفر المكتوب بلا علم هدية
+      // مؤكدة زي الفراغ بالحرف — كان بيعدّي بلا أي تأكيد ويتخزن
+      // مجهولًا. الصفر المعروف وحده هو costZeroKnown الصريح.
+      if (Number.isFinite(nq) && nq > (Number(product.currentStock) || 0) + 0.00001
+        && (row.unitCost == null || Number(row.unitCost) === 0)
+        && !row.costZeroKnown && !meta.confirmUnknownIncrease) {
+        errors.push(`«${product.name}»: زيادة جرد بتكلفة ${row.unitCost == null ? 'فاضية' : 'صفر مكتوب'} هتتسجل طبقة غير معروفة (الصفر المكتوب مش هدية مؤكدة) — اكتب التكلفة أو أكّد الزيادة صراحةً`);
       }
     }
     if (errors.length) return { ok: false, errors };
@@ -5415,7 +5822,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
     }
 
-    if (phantomUnknownTrimmed > 0.00001 && !confirmTrimUnknown([`${Math.round(phantomUnknownTrimmed * 100) / 100} وحدة`])) {
+    if (phantomQtyTrimmed > 0.00001 && !confirmTrimUnknown([trimNote('تسوية الجرد', { qty: phantomQtyTrimmed, value: phantomValueTrimmed, unknownQty: phantomUnknownTrimmed })])) {
       return { ok: false, errors: ['تسوية الجرد اتلغت قبل الحفظ — قص طبقات زائدة'] };
     }
     const after = valueLayers(layers);
@@ -5901,8 +6308,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimNotes: string[] = [];
       for (const pid of new Set((ret.items || []).map((i: any) => i.productId))) {
         const finalStock = products.find(p => p.id === pid)?.currentStock ?? 0;
-        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, finalStock), state);
-        if (trimmed.unknownQty > 0.00001) trimNotes.push(`${products.find(p => p.id === pid)?.name || pid}: ${Math.round(trimmed.unknownQty * 100) / 100} وحدة`);
+        const trimmed = trimPhantomLayers(layers, pid, Math.max(0, finalStock) + layerSurplusBefore(state, pid), state);
+        if (trimmed.qty > 0.00001) trimNotes.push(trimNote(products.find(p => p.id === pid)?.name || pid, trimmed));
       }
       if (!confirmTrimUnknown(trimNotes)) return null;
     }
@@ -6002,7 +6409,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       license: keepLicense,
       trialStart: keepTrial,
       // مدة تجربة الجهاز مش بيانات محل
-      trialPeriodDays: (dataRef.current as any).trialPeriodDays
+      trialPeriodDays: (dataRef.current as any).trialPeriodDays,
+      // E1033-Residual: شواهد منع التكرار (مفاتيح وبصمات بس، بلا بيانات
+      // محل) تفضل بعد المسح — إعادة نفس نموذج قديم ما تبعثش صفًا في محل فاضي
+      requestLedger: (dataRef.current as any).requestLedger || []
     };
     const empty: any = {};
     for (const key of Object.keys(dataRef.current as any)) {
@@ -6047,6 +6457,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const updateSettings = (s: Partial<CompanySettings>) => {
+    const cur: any = dataRef.current.settings;
+    if (Object.entries(s).every(([k, v]) => JSON.stringify(cur?.[k]) === JSON.stringify(v))) return true;
     return persist({ ...data, settings: { ...dataRef.current.settings, ...s } });
   };
 
@@ -6267,7 +6679,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       amount: result.audit.amount,
       ...(result.audit.effectDate ? { effectDate: result.audit.effectDate } : {})
     }, ...(next.auditLogs || [])];
-    const ok = persist(next);
+    const ok = persist(next, { allowCeilingGrowth: true });
     return ok ? { ok: true, message: result.message } : { ok: false, message: 'تعذّر حفظ التصحيح على الجهاز — ما اتغيّرش حاجة، جرّب تاني.' };
   };
 
@@ -6323,65 +6735,376 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch { /* التدقيق مش حرج */ }
   };
 
-  const guarded = <T extends (...args: any[]) => any,>(name: string, fn: T, opts: { stateScoped?: boolean } = {}): T => {
+  /**
+   * E1033 (مقيس): ثلاث ثغرات كانت بتعدّي الضغطة المكررة —
+   * ١) الذاكرة كانت بتحتفظ بآخر كتابة بس (وكل persist بيمسحها): تسلسل
+   *    أ-ب-أ داخل النافذة بيسجّل أ مرتين (مصروف ٣٠+٤٠+٣٠=١٠٠، تحصيل
+   *    ١٠٠+٤٠+١٠٠=٢٤٠). دلوقتي كل كتابة ناجحة بتفضل في النافذة لحد ما
+   *    تنتهي، ومفيش كتابة وسيطة بتمسح ذاكرة غيرها.
+   * ٢) التعديلات كانت مربوطة ببصمة الحالة (savedAt) فتاني ضغطة متطابقة
+   *    بتعدّي دايمًا لأن الحفظ غيّر البصمة: «مسدد الآن» ٥٠ في تعديل
+   *    فاتورة اتسجل تحصيلين ١٠٠. الإلغاء/الرفض أصلًا ما بيتسجلش في
+   *    الذاكرة (تحت)، فإعادة المحاولة بعد إلغاء تحذير بتعدّي من غير
+   *    بصمة حالة — البصمة اتشالت.
+   * ٣) مفتاح نموذج (requestId) على الإضافة: نفس النموذج = سجل واحد
+   *    للأبد (جلسة + محفوظ على السجل نفسه فيعدّي إعادة التشغيل
+   *    والتصدير/الاستيراد)، ونموذج جديد بمفتاح جديد بنفس المبلغ
+   *    بيتسجل فورًا — الدفعات المتساوية المقصودة عادية بقرار المالك،
+   *    والتمييز بالمفتاح مش بالمبلغ ولا بالوقت.
+   *
+   * E1033-Residual (مراجعة عدائية، قاعدة اليقين أو التأكد): البقايا كانت —
+   * تعديل يدهس/يمسح مفتاح إنشاء الصف فيبعث النموذج بعد إعادة الفتح،
+   * «مسدد الآن» بلا مفتاح محفوظ، تعديل متطابق يتعاد بعد النافذة/الفتح
+   * بسطور تدقيق وحركات مخزون، حذف ثم إعادة نفس المفتاح يبعث الصف،
+   * مفتاح واحد لنوعين يتحجب غلط، وبصمة شكلية تعدّي بترتيب مفاتيح/
+   * مبلغ نصي/خيارات مكافئة، وإضافات متجر بلا مفتاح (فاتورة/مرتجع/
+   * أول مدة/دفعة) تتكرر. الإصلاح الجذري هنا في أعمق طبقة:
+   *  - `creationRequestId` ثابت على الصف، الحارس بيختمه عند الإنشاء
+   *    وبيستعيده بعد أي تعديل مهما عمل مسار التعديل، ومفتاح نموذج
+   *    التعديل عمره ما يبقى مفتاح إنشاء.
+   *  - سجل منع تكرار محفوظ (`requestLedger`، يسافر في التصدير الشامل
+   *    ويندمج بالاتحاد عند الاستيراد): شاهد إنشاء لكل مفتاح نموذج
+   *    بنطاق نوعه (حذف/أرشفة الصف ما يبعثوش)، مفتاح كل نموذج تعديل،
+   *    آخر بصمة تعديل قانونية لكل هدف (إعادة المتطابق بلا مفتاح جديد
+   *    محجوبة للأبد، وتصحيح متناوب أ-ب-أ أو نموذج جديد بمفتاح جديد
+   *    يعدّي)، وشاهد حذف لكل هدف.
+   *  - بلا مفتاح: نافذة قصيرة ببصمة قانونية (duplicateWrite) — نموذج
+   *    جديد متساوٍ بمفتاح جديد مقصود ويعدّي فورًا.
+   *  - النطاق دايمًا بالنوع/الفعل والهدف: نفس المفتاح لعميل ومصروف
+   *    أو إنشاء وتعديل ما يتحجبش غلط.
+   */
+  const usedFormRequestIdsRef = useRef(new Set<string>());
+  const ACTION_META: Record<string, { kind: 'create' | 'edit' | 'delete'; section?: string; entity: string }> = {
+    addCustomer: { kind: 'create', section: 'customers', entity: 'customer' },
+    updateCustomer: { kind: 'edit', section: 'customers', entity: 'customer' },
+    deleteCustomer: { kind: 'delete', section: 'customers', entity: 'customer' },
+    addRepresentative: { kind: 'create', section: 'representatives', entity: 'representative' },
+    updateRepresentative: { kind: 'edit', section: 'representatives', entity: 'representative' },
+    deleteRepresentative: { kind: 'delete', section: 'representatives', entity: 'representative' },
+    addProduct: { kind: 'create', section: 'products', entity: 'product' },
+    updateProduct: { kind: 'edit', section: 'products', entity: 'product' },
+    deleteProduct: { kind: 'delete', section: 'products', entity: 'product' },
+    addInvoice: { kind: 'create', section: 'invoices', entity: 'invoice' },
+    updateInvoice: { kind: 'edit', section: 'invoices', entity: 'invoice' },
+    deleteInvoice: { kind: 'delete', section: 'invoices', entity: 'invoice' },
+    addCollection: { kind: 'create', section: 'collections', entity: 'collection' },
+    deleteCollection: { kind: 'delete', section: 'collections', entity: 'collection' },
+    addCustomerSettlement: { kind: 'create', section: 'customerSettlements', entity: 'customerSettlement' },
+    updateCustomerSettlement: { kind: 'edit', section: 'customerSettlements', entity: 'customerSettlement' },
+    deleteCustomerSettlement: { kind: 'delete', section: 'customerSettlements', entity: 'customerSettlement' },
+    addExpense: { kind: 'create', section: 'expenses', entity: 'expense' },
+    updateExpense: { kind: 'edit', section: 'expenses', entity: 'expense' },
+    deleteExpense: { kind: 'delete', section: 'expenses', entity: 'expense' },
+    addReturn: { kind: 'create', section: 'returns', entity: 'return' },
+    updateReturn: { kind: 'edit', section: 'returns', entity: 'return' },
+    deleteReturn: { kind: 'delete', section: 'returns', entity: 'return' },
+    cancelReturn: { kind: 'edit', section: 'returns', entity: 'return' },
+    resolveCancelledReturnCash: { kind: 'edit', section: 'returns', entity: 'return' },
+    addStockReceipt: { kind: 'create', section: 'stockReceipts', entity: 'stockReceipt' },
+    updateStockReceipt: { kind: 'edit', section: 'stockReceipts', entity: 'stockReceipt' },
+    deleteStockReceipt: { kind: 'delete', section: 'stockReceipts', entity: 'stockReceipt' },
+    addPayment: { kind: 'create', section: 'payments', entity: 'payment' },
+    updatePayment: { kind: 'edit', section: 'payments', entity: 'payment' },
+    deletePayment: { kind: 'delete', section: 'payments', entity: 'payment' },
+    addRepresentativeReturn: { kind: 'create', section: 'representativeReturns', entity: 'representativeReturn' },
+    updateRepresentativeReturn: { kind: 'edit', section: 'representativeReturns', entity: 'representativeReturn' },
+    deleteRepresentativeReturn: { kind: 'delete', section: 'representativeReturns', entity: 'representativeReturn' },
+    createOpeningDoc: { kind: 'create', section: 'openingStockDocs', entity: 'openingDoc' },
+    updateOpeningDoc: { kind: 'edit', section: 'openingStockDocs', entity: 'openingDoc' },
+    deleteOpeningDoc: { kind: 'delete', section: 'openingStockDocs', entity: 'openingDoc' },
+    cancelOpeningDoc: { kind: 'edit', section: 'openingStockDocs', entity: 'openingDoc' },
+    approveOpeningDoc: { kind: 'edit', section: 'openingStockDocs', entity: 'openingDoc' },
+    addOpeningExtraLot: { kind: 'create', entity: 'openingAdjustment' },
+    addOpeningStocktake: { kind: 'create', entity: 'openingAdjustment' },
+    correctUnknownCost: { kind: 'edit', entity: 'unknownCost' }
+  };
+  const OBJECT_RESULT_ACTIONS = new Set(['updateOpeningDoc', 'deleteOpeningDoc', 'cancelOpeningDoc',
+    'approveOpeningDoc', 'addOpeningExtraLot', 'addOpeningStocktake', 'correctUnknownCost']);
+  const DUPLICATE_MESSAGE = 'العملية دي اتسجلت مرة واحدة بالفعل — التانية ما اتسجلتش عشان مايتكررش نفس القيد. لو قاصد تسجلها تاني، افتح نموذج جديد وسجّلها منه.';
+  const guarded = <T extends (...args: any[]) => any,>(name: string, fn: T): T => {
     return ((...args: any[]) => {
-      let payload: string;
-      try { payload = JSON.stringify(args); } catch { payload = String(args); }
-      // R38 (مقاس): تعديل بنفس الوسائط بعد ما الحالة اتغيّرت **مش تكرار**.
-      // كان بيتبلع ويرجّع نتيجة الضغطة القديمة: الموظف يدوس «حفظ» ⇒ «إلغاء» على
-      // تحذير ⇒ يدوس «حفظ» تاني ويأكّد ⇒ مفيش حاجة بتحصل ورسالة «اتسجلت مرة
-      // واحدة بالفعل» — يعني التعديل مقفول دقيقة كاملة. التعديلات بقى معاها
-      // بصمة حالة (savedAt) في المفتاح؛ الإضافة بتفضل زي ما هي (دوسة مزدوجة
-      // على «إضافة» لازم تتلغي).
-      const stateTag = opts.stateScoped ? '|' + String((dataRef.current as any)?.savedAt || '') : '';
-      const key = name + '|' + payload + stateTag;
+      const meta = ACTION_META[name] || { kind: 'edit' as const, entity: name };
+      // مفتاح النموذج: آخر وسيط شايله (خيارات) أو الحمولة نفسها
+      let requestId = '';
+      for (let i = args.length - 1; i >= 0 && !requestId; i--) {
+        const a = args[i];
+        if (a && typeof a === 'object' && !Array.isArray(a)) {
+          const v = a.requestId ?? a.creationRequestId;
+          if (typeof v === 'string' && v) requestId = v;
+        }
+      }
+      const targetId = meta.kind === 'create' && meta.entity !== 'openingAdjustment'
+        ? '' : String(args[0] ?? '');
+      const fingerprint = payloadFingerprint(args);
+      const dataNow: any = dataRef.current;
+      const ledger: any[] = Array.isArray(dataNow.requestLedger) ? dataNow.requestLedger : [];
+      const ledgerHas = (k: string) => ledger.some(e => e && e.k === k);
+      const rowsOf = (section?: string): any[] =>
+        section && Array.isArray(dataNow[section]) ? dataNow[section] : [];
+      const creationKeyOf = (row: any) => String(row?.creationRequestId || row?.requestId || '');
+      const createLedgerKey = requestId
+        ? (meta.entity === 'openingAdjustment'
+          ? `c|openingAdjustment:${targetId}|${requestId}`
+          : `c|${meta.entity}|${requestId}`) : '';
+      const editLedgerKey = requestId ? `e|${name}|${targetId}|${requestId}` : '';
+      const duplicateResult = (prevResult?: any) => {
+        if (name === 'createOpeningDoc') {
+          const existing = rowsOf('openingStockDocs').find((d: any) =>
+            requestId && creationKeyOf(d) === requestId);
+          if (existing) return existing;
+          if (prevResult && typeof prevResult === 'object' && prevResult.id) return prevResult;
+          appAlert(DUPLICATE_MESSAGE);
+          return { id: '', number: '', date: '', createdBy: '', status: 'cancelled',
+            entryMode: 'manual', lines: [], adjustments: [], notes: '', createdAt: '' };
+        }
+        if (OBJECT_RESULT_ACTIONS.has(name)) {
+          // حفظ مسودة/إلغاء متطابق: لا أثر ثانٍ وبلا خطأ يعطّل الاعتماد
+          if (name === 'updateOpeningDoc' || name === 'cancelOpeningDoc') {
+            return { ok: true, duplicate: true, errors: [] };
+          }
+          return { ok: false, duplicate: true, error: DUPLICATE_MESSAGE,
+            errors: [DUPLICATE_MESSAGE], message: DUPLICATE_MESSAGE };
+        }
+        appAlert(DUPLICATE_MESSAGE);
+        if (name === 'addInvoice' || name === 'addReturn') return false;
+        return DUPLICATE_WRITE;
+      };
+      // ── فحوص قبل التنفيذ ──────────────────────────────────────────
+      if (requestId && meta.kind === 'create') {
+        if (usedFormRequestIdsRef.current.has(createLedgerKey) || ledgerHas(createLedgerKey)) {
+          return duplicateResult();
+        }
+        // محفوظ على صف قائم من نفس النوع بس — نفس المفتاح لنوع تاني حر
+        if (meta.entity === 'openingAdjustment') {
+          const doc = rowsOf('openingStockDocs').find((d: any) => d.id === targetId);
+          if ((doc?.adjustments || []).some((a: any) => creationKeyOf(a) === requestId)) {
+            return duplicateResult();
+          }
+        } else if (rowsOf(meta.section).some((r: any) => creationKeyOf(r) === requestId)) {
+          usedFormRequestIdsRef.current.add(createLedgerKey);
+          return duplicateResult();
+        }
+      }
+      if (requestId && meta.kind !== 'create'
+        && (usedFormRequestIdsRef.current.has(editLedgerKey) || ledgerHas(editLedgerKey))) {
+        return duplicateResult();
+      }
+      if (meta.kind === 'delete' && targetId && ledgerHas(`d|${name}|${targetId}`)
+        && !rowsOf(meta.section).some((r: any) => r.id === targetId)) {
+        return duplicateResult();
+      }
+      // تعديل متطابق لآخر تعديل ناجح على نفس الهدف بلا مفتاح نموذج
+      // جديد = إعادة تشغيل، محجوبة بعد النافذة وإعادة الفتح والاستيراد.
+      // مفتاح جديد = نموذج جديد مقصود حتى لو القيم متطابقة.
+      // E1037: انتقال حالة (اعتماد/إلغاء/حسم) إعادة ندائه مش ضغطة
+      // مكررة — الدالة نفسها بترفض برسالة مسماة («تم الاعتماد
+      // مسبقًا»)، وحجبها برسالة التكرار بيخفي السبب الحقيقي.
+      const STATE_TRANSITIONS = new Set(['approveOpeningDoc', 'cancelOpeningDoc']);
+      if (meta.kind === 'edit' && !requestId && targetId && !STATE_TRANSITIONS.has(name)) {
+        const last = ledger.find(e => e && e.k === `l|${name}|${targetId}`);
+        if (last && last.f === fingerprint) {
+          // E1037: البصمة وحدها ما تحجبش لو الصف الحالي لسه ما
+          // يعكسش التعديل (استرجاع نسخة أقدم/محل مستورد): التعديل
+          // وقتها مش إعادة تشغيل، هو الشغل نفسه لسه ما اتعملش.
+          // الحجب بس لما الصف يساوي الحمولة فعلًا.
+          const row = meta.section
+            ? rowsOf(meta.section).find((r: any) => r.id === targetId) : undefined;
+          const payload = args[1];
+          let alreadyApplied = true;
+          // «مسدد الآن» أثر جانبي نقدي: تطابق البصمة يحجب دائمًا
+          if (name === 'updateInvoice' && Number((args[2] as any)?.paidNow) > 0) {
+            alreadyApplied = true;
+          } else if (row && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+            const fields = Object.entries(payload).filter(([k, v]) =>
+              v !== undefined && k !== 'requestId' && k !== 'creationRequestId');
+            // بنود الصف/الحمولة شايلة حقول مشتقة (تكلفة/شرائح/إجمالي
+            // بند) مش في الطرف التاني — المقارنة على تقاطع مفاتيح
+            // البنود بس، وإلا إعادة التعديل تعدّي كأنها شغل جديد.
+            const itemKeys = (v: any) => new Set((Array.isArray(v) ? v : [])
+              .flatMap((it: any) => it && typeof it === 'object' ? Object.keys(it) : []));
+            const commonItemKeys = (a: any, b: any) => {
+              const ka = itemKeys(a); const kb = itemKeys(b);
+              return new Set([...ka].filter(k => kb.has(k)));
+            };
+            const stripDerived = (v: any, keep: Set<string>) => Array.isArray(v)
+              ? v.map((it: any) => it && typeof it === 'object'
+                ? Object.fromEntries(Object.entries(it).filter(([k]) => keep.has(k)))
+                : it)
+              : v;
+            alreadyApplied = fields.length === 0 || fields.every(([k, v]) => {
+              const keep = commonItemKeys(v, row[k]);
+              return payloadFingerprint([{ [k]: stripDerived(v, keep) }])
+                === payloadFingerprint([{ [k]: stripDerived(row[k], keep) }]);
+            });
+          }
+          if (alreadyApplied) return duplicateResult();
+        }
+      }
+      // E1037: اختصار «تعديل بلا تغيير عن الصف» اتشال — نفس الحمولة
+      // ممكن تكون شفاء طبقات تالفة أو قصًّا بتأكيد (E1031)، وحجبها
+      // كتكرار كان بيمنع الإصلاح وبيخفي التأكيد. التكرار الحقيقي
+      // بيحكمه سجل آخر-تعديل بالبصمة فوق ومفتاح النموذج.
+      // «مسدد الآن» بلا مفتاح نموذج وفيه تحصيل بنفس المبلغ والتاريخ على
+      // نفس الفاتورة من تعديل سابق: يقين أو تأكد — تأكيد صريح بالرقمين،
+      // والإلغاء ما يسجّلش. بمفتاح جديد مقصود يعدّي بلا سؤال.
+      if (name === 'updateInvoice' && !requestId && Number((args[2] as any)?.paidNow) > 0) {
+        const paidNow = Number((args[2] as any).paidNow);
+        const paidDate = String((args[2] as any)?.paidDate || '');
+        const existingPaid = rowsOf('collections').some((c: any) =>
+          c.invoiceId === targetId && c.source === 'paidNow'
+          && Math.abs((Number(c.amount) || 0) - paidNow) < 0.005
+          && (!paidDate || String(c.date || '').slice(0, 10) === paidDate.slice(0, 10)));
+        if (existingPaid && !appConfirm(
+          `فيه «مسدد الآن» بمبلغ ${paidNow} متسجل قبل كده على الفاتورة دي${paidDate ? ` بتاريخ ${paidDate}` : ''}.\nتسجيله تاني هيعمل تحصيلًا تانيًا بنفس المبلغ. متأكد إن دي دفعة جديدة؟`)) {
+          return false;
+        }
+      }
+      // نافذة قصيرة للنداءات بلا مفتاح — بمفتاح جديد متساوٍ مقصود يعدّي
       const now = Date.now();
       const map = recentWritesRef.current;
-      const prev = map.get(key);
-      if (prev && now - prev.at < DUPLICATE_WRITE_WINDOW_MS) {
-        // الحجب ده كان صامت: كتابتين متطابقتين في نفس الثانية (تحصيلان متساويان
-        // فعلاً) كانت التانية بتتبلع من غير أي كلمة، فالمستخدم يفتكرها اتسجلت.
-        // دلوقتي بيقول صريح إن التانية ما اتسجلتش وإزاي يسجّلها لو كان قاصد.
-        appAlert('العملية دي اتسجلت مرة واحدة بالفعل من ثانية — التانية ما اتسجلتش عشان مايتكررش نفس القيد. لو قاصد تسجلها تاني، استنى لحظة واضغط تاني.');
-        // M-006: حالة مميزة — مش نجاح الأولى. الشاشة تفضل مفتوحة
-        // بمدخلاتها، وبلا رسالة فشل تانية فوق تنبيه الحجب.
-        if (prev.result && typeof prev.result === 'object') {
-          return { ok: false, duplicate: true, message: '' };
-        }
-        return DUPLICATE_WRITE;
+      for (const [k, v] of map) { if (now - v.at >= DUPLICATE_WRITE_WINDOW_MS) map.delete(k); }
+      const windowKey = name + '|' + fingerprint;
+      // النافذة للإنشاء بلا مفتاح بس: التعديل بيحكمه سجل آخر-تعديل
+      // فوق، ونافذة عليه كانت هتحجب تصحيحًا متناوبًا أ-ب-أ مقصودًا
+      if (!requestId && meta.kind === 'create') {
+        const prev = map.get(windowKey);
+        if (prev) return duplicateResult(prev.result);
       }
+      // ── لقطات قبل: هدف التعديل/الحذف وصفوف القسم والتحصيلات ──────
+      const beforeRow = meta.section && targetId
+        ? rowsOf(meta.section).find((r: any) => r.id === targetId) : undefined;
+      const beforeCreationKey = beforeRow ? creationKeyOf(beforeRow) : '';
+      const beforeIds = meta.section
+        ? new Set(rowsOf(meta.section).map((r: any) => r.id)) : new Set<string>();
+      const beforeCollectionIds = new Set(rowsOf('collections').map((r: any) => r.id));
+      const beforeAdjustmentIds = meta.entity === 'openingAdjustment'
+        ? new Set(((rowsOf('openingStockDocs').find((d: any) => d.id === targetId)?.adjustments) || [])
+          .map((a: any) => a.id)) : new Set<string>();
       const result = fn(...args);
       // B5/U-086: الرفض/الإلغاء مش كتابة — كان أي نتيجة ليست false (ومنها
       // undefined من إلغاء) بتتخزّن فتحجب إعادة المحاولة برسالة «اتسجلت».
       const succeeded = result !== false && result !== undefined && result !== null
+        && result !== DUPLICATE_WRITE
         && !(typeof result === 'object' && (result as any).ok === false);
-      if (succeeded) map.set(key, { at: now, result });
-      if (map.size > 200) {
-        for (const [k, v] of map) { if (now - v.at > DUPLICATE_WRITE_WINDOW_MS) map.delete(k); }
+      if (!succeeded) return result;
+      map.set(windowKey, { at: now, result });
+      if (createLedgerKey && meta.kind === 'create') usedFormRequestIdsRef.current.add(createLedgerKey);
+      if (editLedgerKey && meta.kind !== 'create') usedFormRequestIdsRef.current.add(editLedgerKey);
+      // ── سجل محفوظ + ختم/استعادة مفتاح الإنشاء في حفظة واحدة ──────
+      const entries: any[] = [...((dataRef.current as any).requestLedger || [])];
+      let ledgerChanged = false;
+      const upsert = (k: string, f: string) => {
+        const idx = entries.findIndex(e => e && e.k === k);
+        if (idx >= 0) {
+          if (entries[idx].f !== f) { entries[idx] = { k, f, at: new Date().toISOString() }; ledgerChanged = true; }
+        } else {
+          entries.push({ k, f, at: new Date().toISOString() });
+          ledgerChanged = true;
+        }
+      };
+      if (meta.kind === 'create' && createLedgerKey) upsert(createLedgerKey, fingerprint);
+      if (meta.kind === 'edit' && targetId) {
+        upsert(`l|${name}|${targetId}`, fingerprint);
+        if (editLedgerKey) upsert(editLedgerKey, fingerprint);
+      }
+      if (meta.kind === 'delete' && targetId) {
+        upsert(`d|${name}|${targetId}`, fingerprint);
+        if (editLedgerKey) upsert(editLedgerKey, fingerprint);
+        // شاهد إنشاء الصف المحذوف يفضل حتى لو كان قديمًا بلا سجل
+        if (beforeCreationKey) upsert(`c|${meta.entity}|${beforeCreationKey}`, fingerprint);
+      }
+      // حد نمو صريح: أقدم شواهد الإنشاء/التعديل تتشال فوق السقف،
+      // وآخر-تعديل وشواهد الحذف ما تتلمسش. صف قائم شايل مفتاحه أصلًا.
+      if (entries.length > 30000) {
+        let excess = entries.length - 25000;
+        for (let i = 0; i < entries.length && excess > 0;) {
+          const k = String(entries[i]?.k || '');
+          if (k.startsWith('c|') || k.startsWith('e|')) { entries.splice(i, 1); excess--; ledgerChanged = true; }
+          else i++;
+        }
+      }
+      const next: any = { ...dataRef.current, requestLedger: entries };
+      let rowsChanged = false;
+      const stampRows = (section: string, mapRow: (r: any) => any) => {
+        const rows = Array.isArray(next[section]) ? next[section] : [];
+        let changed = false;
+        const mapped = rows.map((r: any) => {
+          const m = mapRow(r);
+          if (m !== r) changed = true;
+          return m;
+        });
+        if (changed) { next[section] = mapped; rowsChanged = true; }
+      };
+      if (meta.kind === 'create' && requestId && meta.section) {
+        stampRows(meta.section, (r: any) => (!beforeIds.has(r.id)
+          && (r.creationRequestId !== requestId || r.requestId !== requestId)
+          ? { ...r, requestId, creationRequestId: requestId } : r));
+      }
+      if (meta.kind === 'create' && requestId && meta.entity === 'openingAdjustment') {
+        stampRows('openingStockDocs', (d: any) => {
+          if (d.id !== targetId) return d;
+          let changed = false;
+          const adjustments = (d.adjustments || []).map((a: any) =>
+            (!beforeAdjustmentIds.has(a.id) && a.creationRequestId !== requestId
+              ? (changed = true, { ...a, requestId, creationRequestId: requestId }) : a));
+          return changed ? { ...d, adjustments } : d;
+        });
+      }
+      if (meta.kind === 'edit' && meta.section && targetId) {
+        // مفتاح الإنشاء ثابت: يستعاد لو مسار التعديل دهسه/مسحه،
+        // ومفتاح نموذج التعديل يتشال من الصف لو اتختم عليه غلط
+        stampRows(meta.section, (r: any) => {
+          if (r.id !== targetId) return r;
+          if (beforeCreationKey) {
+            return (r.creationRequestId !== beforeCreationKey || r.requestId !== beforeCreationKey)
+              ? { ...r, requestId: beforeCreationKey, creationRequestId: beforeCreationKey } : r;
+          }
+          if (r.requestId || r.creationRequestId) {
+            const copy = { ...r };
+            delete copy.requestId;
+            delete copy.creationRequestId;
+            return copy;
+          }
+          return r;
+        });
+      }
+      if (name === 'updateInvoice') {
+        // «مسدد الآن»: التحصيل المولّد شايل مفتاح نموذج التعديل،
+        // والسجل فوق بيحجب إعادة نفس النموذج/البصمة للأبد
+        const paidNow = Number((args[2] as any)?.paidNow) || 0;
+        if (paidNow > 0) {
+          stampRows('collections', (r: any) => (!beforeCollectionIds.has(r.id) && !r.sourceRequestId
+            ? { ...r, sourceRequestId: requestId || fingerprint } : r));
+        }
+      }
+      if (ledgerChanged || rowsChanged) {
+        const savedLedger = persist(next as AppData, { allowCeilingGrowth: true });
+        if (!savedLedger) {
+          appAlert('العملية اتحفظت، لكن سجل منع التكرار ما اتكتبش على الجهاز — ما تعيدش العملية عشان ما تتكررش، وراجع مساحة التخزين.');
+        }
       }
       return result;
     }) as T;
   };
-
   return (
     <AppContext.Provider value={{
       data, refresh,
-      addCustomer: guarded('addCustomer', addCustomer), updateCustomer: guarded('updateCustomer', updateCustomer, { stateScoped: true }), deleteCustomer: guarded('deleteCustomer', deleteCustomer), setCustomerActive: guarded('setCustomerActive', setCustomerActive),
-      addRepresentative: guarded('addRepresentative', addRepresentative), updateRepresentative: guarded('updateRepresentative', updateRepresentative, { stateScoped: true }), deleteRepresentative: guarded('deleteRepresentative', deleteRepresentative), setRepresentativeActive: guarded('setRepresentativeActive', setRepresentativeActive),
-      addProduct: guarded('addProduct', addProduct), updateProduct: guarded('updateProduct', updateProduct, { stateScoped: true }), deleteProduct: guarded('deleteProduct', deleteProduct), setProductActive: guarded('setProductActive', setProductActive),
+      addCustomer: guarded('addCustomer', addCustomer), updateCustomer: guarded('updateCustomer', updateCustomer), deleteCustomer: guarded('deleteCustomer', deleteCustomer), setCustomerActive,
+      addRepresentative: guarded('addRepresentative', addRepresentative), updateRepresentative: guarded('updateRepresentative', updateRepresentative), deleteRepresentative: guarded('deleteRepresentative', deleteRepresentative), setRepresentativeActive,
+      addProduct: guarded('addProduct', addProduct), updateProduct: guarded('updateProduct', updateProduct), deleteProduct: guarded('deleteProduct', deleteProduct), setProductActive,
       recordIntegritySignal,
-      addInvoice, updateInvoice: guarded('updateInvoice', updateInvoice, { stateScoped: true }), deleteInvoice: guarded('deleteInvoice', deleteInvoice),
+      addInvoice: guarded('addInvoice', addInvoice), updateInvoice: guarded('updateInvoice', updateInvoice), deleteInvoice: guarded('deleteInvoice', deleteInvoice),
       addCollection: guarded('addCollection', addCollection), deleteCollection: guarded('deleteCollection', deleteCollection),
-      addCustomerSettlement: guarded('addCustomerSettlement', addCustomerSettlement), updateCustomerSettlement: guarded('updateCustomerSettlement', updateCustomerSettlement, { stateScoped: true }), deleteCustomerSettlement: guarded('deleteCustomerSettlement', deleteCustomerSettlement),
+      addCustomerSettlement: guarded('addCustomerSettlement', addCustomerSettlement), updateCustomerSettlement: guarded('updateCustomerSettlement', updateCustomerSettlement), deleteCustomerSettlement: guarded('deleteCustomerSettlement', deleteCustomerSettlement),
       addExpense: guarded('addExpense', addExpense), updateExpense: guarded('updateExpense', updateExpense), deleteExpense: guarded('deleteExpense', deleteExpense),
-      addReturn, updateReturn: guarded('updateReturn', updateReturn, { stateScoped: true }), deleteReturn: guarded('deleteReturn', deleteReturn), cancelReturn: guarded('cancelReturn', cancelReturn), resolveCancelledReturnCash: guarded('resolveCancelledReturnCash', resolveCancelledReturnCash),
-      addStockReceipt: guarded('addStockReceipt', addStockReceipt), deleteStockReceipt: guarded('deleteStockReceipt', deleteStockReceipt), updateStockReceipt: guarded('updateStockReceipt', updateStockReceipt, { stateScoped: true }), addPayment: guarded('addPayment', addPayment), deletePayment: guarded('deletePayment', deletePayment), updatePayment: guarded('updatePayment', updatePayment, { stateScoped: true }),
-      createOpeningDoc, updateOpeningDoc, deleteOpeningDoc, approveOpeningDoc, previewOpeningDoc, cancelOpeningDoc,
-      safetyBackups: listSafetyBackups, restoreSafetyBackup: restoreSafetyBackupDb,
-      addOpeningExtraLot, addOpeningStocktake,
-      addRepresentativeReturn: guarded('addRepresentativeReturn', addRepresentativeReturn), updateRepresentativeReturn: guarded('updateRepresentativeReturn', updateRepresentativeReturn, { stateScoped: true }), deleteRepresentativeReturn: guarded('deleteRepresentativeReturn', deleteRepresentativeReturn),
-      updateSettings: guarded('updateSettings', updateSettings, { stateScoped: true }), clearAllData,
-      trialDaysLeft, licenseValid, activateLicense, activateLicenseSecure, deactivateLicense, issueLicenseTransfer, redeemLicenseTransfer, correctUnknownCost: guarded('correctUnknownCost', correctUnknownCost, { stateScoped: true }), recordProfitAudit,
+      addReturn: guarded('addReturn', addReturn), updateReturn: guarded('updateReturn', updateReturn), deleteReturn: guarded('deleteReturn', deleteReturn), cancelReturn: guarded('cancelReturn', cancelReturn), resolveCancelledReturnCash: guarded('resolveCancelledReturnCash', resolveCancelledReturnCash),
+      addStockReceipt: guarded('addStockReceipt', addStockReceipt), deleteStockReceipt: guarded('deleteStockReceipt', deleteStockReceipt), updateStockReceipt: guarded('updateStockReceipt', updateStockReceipt), addPayment: guarded('addPayment', addPayment), deletePayment: guarded('deletePayment', deletePayment), updatePayment: guarded('updatePayment', updatePayment),
+      createOpeningDoc: guarded('createOpeningDoc', createOpeningDoc), updateOpeningDoc: guarded('updateOpeningDoc', updateOpeningDoc), deleteOpeningDoc: guarded('deleteOpeningDoc', deleteOpeningDoc), approveOpeningDoc: guarded('approveOpeningDoc', approveOpeningDoc), previewOpeningDoc, cancelOpeningDoc: guarded('cancelOpeningDoc', cancelOpeningDoc),
+      safetyBackups: listSafetyBackups, restoreSafetyBackup: (key: string, opts?: any) => runOnceInFlight('restore-safety-backup', () => restoreSafetyBackupDb(key, opts), [key, opts]),
+      addOpeningExtraLot: guarded('addOpeningExtraLot', addOpeningExtraLot), addOpeningStocktake: guarded('addOpeningStocktake', addOpeningStocktake),
+      addRepresentativeReturn: guarded('addRepresentativeReturn', addRepresentativeReturn), updateRepresentativeReturn: guarded('updateRepresentativeReturn', updateRepresentativeReturn), deleteRepresentativeReturn: guarded('deleteRepresentativeReturn', deleteRepresentativeReturn),
+      updateSettings, clearAllData: (password: string, confirmWord?: string) => runOnceInFlight('clear-all-data', () => clearAllData(password, confirmWord), [password, confirmWord]),
+      trialDaysLeft, licenseValid, activateLicense, activateLicenseSecure: (code: string, machineId: string, opts?: any) => runOnceInFlight('activate-license', () => activateLicenseSecure(code, machineId, opts), [code, machineId, opts]), deactivateLicense, issueLicenseTransfer: () => runOnceInFlight('issue-license-transfer', () => issueLicenseTransfer(), []), redeemLicenseTransfer: (token: string, code: string, machineId: string) => runOnceInFlight('redeem-license-transfer', () => redeemLicenseTransfer(token, code, machineId), [token, code, machineId]), correctUnknownCost: guarded('correctUnknownCost', correctUnknownCost), recordProfitAudit,
       storageReady, storageLoadFailed, storageRescueKind, storageWarning, integrityNotice, dismissIntegrityNotice: () => { dismissIntegrityNoticeDb(); setIntegrityNotice(null); },
       dateMigrationNotice, dismissDateMigrationNotice: () => setDateMigrationNotice(null), continueOnLocalCopy, retryLoadFromDatabase, storageMode,
       darkMode, toggleDarkMode

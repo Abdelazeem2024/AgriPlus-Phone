@@ -26,6 +26,19 @@ export function migrateLegacyReceiptPayments<T extends {
       .reduce((s, p) => s + (Number(p.amount) || 0), 0));
     const gap = round2(paidAmount - linkedSum);
     if (!(gap > 0.005)) continue;
+    // E1037 (يقين أو تأكد): دفعة نقدية غير مربوطة بنفس المندوب
+    // والمبلغ والتاريخ ممكن تكون هي مدفوع الاستلام نفسه — خلق صف
+    // ترحيل فوقها بيضاعف المدفوع في رصيد المندوب. الغموض ما
+    // يتحسمش صامتًا: ما نخلقش صفًا، ورصيد المندوب شايل الدفعة
+    // الموجودة أصلًا، والربط الصريح بتأكيد (resolvePaymentReceipt)
+    // هو اللي يحسمها عند تعديل الدفعة.
+    const ambiguous = payments.some(pay => pay
+      && !pay.receiptId && !pay.stockReceiptId
+      && (!pay.kind || pay.kind === 'cash')
+      && String(pay.representativeId || '') === String(rec.representativeId || '')
+      && Math.abs((Number(pay.amount) || 0) - gap) < 0.005
+      && String(pay.date || '').slice(0, 10) === String(rec.date || '').slice(0, 10));
+    if (ambiguous) continue;
     payments.push({
       id: legacyId,
       receiptId: rec.id,

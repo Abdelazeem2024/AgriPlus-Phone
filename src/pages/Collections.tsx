@@ -26,6 +26,10 @@ export default function Collections() {
   // R28: اختيار صريح — توزيع تلقائي على الفواتير، ولا دفعة مقدمة (رصيد دائن)
   const [mode, setMode] = useState<'auto' | 'advance' | 'invoice'>('auto');
   const [invoiceId, setInvoiceId] = useState('');
+  // E1033: مفتاح نموذج الإضافة — يتولّد عند فتح النموذج ولا يتجدد بعد النجاح،
+  // فالضغطة التانية المُنتظرة بنفس المفتاح ما تسجّلش سجلًا تانيًا.
+  const [formRequestId, setFormRequestId] = useState(() => crypto.randomUUID());
+
 
   const list = data.collections
     .filter(c => matchesSearch(search, c.customerName, c.notes))
@@ -65,7 +69,7 @@ export default function Collections() {
         + '\n\nتحب تكمل؟')) return;
     }
     const saved = addCollection(
-      { customerId, customerName: customer.name, amount, date, notes, ...(mode === 'invoice' ? { invoiceId } : {}) } as any,
+      { customerId, customerName: customer.name, amount, date, notes, requestId: formRequestId, ...(mode === 'invoice' ? { invoiceId } : {}) } as any,
       { asAdvance: mode === 'advance' });
     if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShow(false);
@@ -82,7 +86,7 @@ export default function Collections() {
           <h2 className="text-2xl font-bold">التحصيلات</h2>
           <p className="text-sm text-slate-500">{data.collections.length} تحصيل — الإجمالي {formatCurrency(data.collections.reduce((s, c) => s + c.amount, 0))}</p>
         </div>
-        <button onClick={() => setShow(true)} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
+        <button onClick={() => { setFormRequestId(crypto.randomUUID()); setShow(true); }} className="flex items-center gap-2 bg-secondary text-white px-4 py-2.5 rounded-xl font-medium hover:bg-emerald-600">
           <Plus className="w-4 h-4" /> تسجيل تحصيل
         </button>
       </div>

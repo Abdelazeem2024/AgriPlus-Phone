@@ -1,15 +1,15 @@
 {
   "license.cjs": "134e0ca9f6d460ac545053717348d0e0cfee9df341b19c9aa1697d711b59368a",
-  "main.cjs": "863af8dfc9c55c898ec4b2458301aeb53932aa10543f82b9e1b93de43aa89b62",
+  "main.cjs": "bd9d835b2f26ba7956b2557dda08bd433e3cb7bced70706400746840dd620682",
   "db.cjs": "e5784db4eed799c2b8bacd2a35f072a473380ca315058fedb2d15b6718b6ce1e",
-  "preload.cjs": "882a3bf802ca5a3307597efd6def714dd5c0d3daf7800547c60f41644f350ae3",
+  "preload.cjs": "ebca8c957a48f0cbb22f96699b016a817ccf171683f1e2760e493094aa78c134",
   "electron/aiVoice.cjs": "ecb035e7920f07143bb36aa356c01813b394d3e69ceaf2826cce2b95837d4daf",
   "electron/backup.cjs": "48dd63cd70a590cbd70c18ceb8baca4e02b196d82253e8b986c8bbfd1369c4a6",
   "electron/backupVerify.cjs": "e563f685eddb21667e3e95a3fe826191e29c7348f4b79eb807765763bbb4f966",
   "electron/db.cjs": "e5784db4eed799c2b8bacd2a35f072a473380ca315058fedb2d15b6718b6ce1e",
   "electron/integrity.cjs": "16a92d1c187aa064fb3c9bdccfbfc8f2d4f3812e7cac45108dafec6270e0f136",
   "electron/license.cjs": "134e0ca9f6d460ac545053717348d0e0cfee9df341b19c9aa1697d711b59368a",
-  "electron/main.cjs": "863af8dfc9c55c898ec4b2458301aeb53932aa10543f82b9e1b93de43aa89b62",
-  "electron/preload.cjs": "882a3bf802ca5a3307597efd6def714dd5c0d3daf7800547c60f41644f350ae3",
+  "electron/main.cjs": "bd9d835b2f26ba7956b2557dda08bd433e3cb7bced70706400746840dd620682",
+  "electron/preload.cjs": "ebca8c957a48f0cbb22f96699b016a817ccf171683f1e2760e493094aa78c134",
   "electron/security.cjs": "3f9a455f937ea55ccb23f2f37c6bd43048e8dfd9f01b702f2fd574536b174d6c"
 }

@@ -6,7 +6,7 @@
  */
 import type { Expense } from '../types';
 import type { ProfitSummary } from './profit';
-import { moneyOverLimit, moneyLimitMessage } from './limits';
+import { moneyOverLimit, moneyLimitMessage, dateInRange, dateRangeMessage } from './limits';
 
 export const EXPENSE_CATEGORIES = [
   'إيجار', 'مرتبات', 'كهرباء ومياه', 'نقل وشحن', 'صيانة', 'دعاية', 'أخرى'
@@ -21,7 +21,11 @@ export function validateExpense(input: {
   const category = String(input.category ?? '').trim();
   if (!category) return { ok: false, error: 'اختر تصنيف المصروف.' };
   if (category.length > 60) return { ok: false, error: 'تصنيف المصروف طويل.' };
-  const amount = Number(input.amount);
+  const amount = typeof input.amount === 'string'
+    ? Number(input.amount.replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x660))
+        .replace(/[\u06F0-\u06F9]/g, d => String(d.charCodeAt(0) - 0x6F0))
+        .replace(/٬/g, '').replace(/٫/g, '.').trim())
+    : Number(input.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
     return { ok: false, error: 'مبلغ المصروف لازم يكون أكبر من صفر.' };
   }
@@ -36,6 +40,7 @@ export function validateExpense(input: {
     || dt.getUTCMonth() !== +dm[2] - 1 || dt.getUTCDate() !== +dm[3]) {
     return { ok: false, error: 'تاريخ المصروف غير صالح.' };
   }
+  if (!dateInRange(date)) return { ok: false, error: dateRangeMessage('تاريخ المصروف', date) };
   const note = String(input.note ?? '').trim();
   if (note.length > 500) return { ok: false, error: 'ملاحظة المصروف طويلة.' };
   return { ok: true, value: { category, amount: round2(amount), date, note } };

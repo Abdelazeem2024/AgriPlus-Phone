@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveFileDialog: (options) => ipcRenderer.invoke('save-file-dialog', options),
   openFileDialog: (options) => ipcRenderer.invoke('open-file-dialog', options),
   writeFile: (filePath, data) => ipcRenderer.invoke('write-file', filePath, data),
+  appendFile: (filePath, data) => ipcRenderer.invoke('append-file', filePath, data),
+  deleteFile: (filePath) => ipcRenderer.invoke('delete-file', filePath),
   readFile: (filePath) => ipcRenderer.invoke('read-file', filePath),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
 

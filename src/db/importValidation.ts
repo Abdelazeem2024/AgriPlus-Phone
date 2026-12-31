@@ -41,6 +41,7 @@ export const IMPORT_SECTION_LABELS_AR: Record<string, string> = {
   stockMovements: 'حركات المخزون', inventoryLayers: 'طبقات المخزون',
   openingStockDocs: 'مستندات أول المدة', representativeReturns: 'مرتجعات المندوبين',
   auditLogs: 'سجل التعديلات', expenses: 'المصروفات', customerSettlements: 'تسويات العملاء',
+  requestLedger: 'سجل منع التكرار',
   settings: 'الإعدادات', license: 'الترخيص', deviceState: 'حالة الجهاز'
 };
 export const sectionLabelAr = (key: string): string => IMPORT_SECTION_LABELS_AR[key] || 'قسم بيانات';
@@ -406,7 +407,7 @@ export function validateImportData(input: any): ImportProblem[] {
   input = normalizeImportAliases(input);
   const anySection = ['customers', 'products', 'invoices', 'representatives', 'collections',
     'returns', 'stockReceipts', 'payments', 'expenses', 'representativeReturns',
-    'openingStockDocs', 'inventoryLayers', 'stockMovements', 'auditLogs', 'customerSettlements']
+    'openingStockDocs', 'inventoryLayers', 'stockMovements', 'auditLogs', 'customerSettlements', 'requestLedger']
     .some(k => Array.isArray(input[k]));
   if (!anySection) {
     return [{ path: '(الملف)', message: 'الملف لا يحتوي أي قسم بيانات' }];
@@ -418,7 +419,7 @@ export function validateImportData(input: any): ImportProblem[] {
   const SECTION_KEYS = ['customers', 'products', 'invoices', 'representatives',
     'collections', 'returns', 'stockReceipts', 'payments', 'stockMovements',
     'inventoryLayers', 'openingStockDocs', 'representativeReturns',
-    'auditLogs', 'expenses', 'customerSettlements'];
+    'auditLogs', 'expenses', 'customerSettlements', 'requestLedger'];
   const d: any = { ...remapped };
   for (const key of SECTION_KEYS) {
     if (d[key] !== undefined && !Array.isArray(d[key])) {
@@ -829,7 +830,7 @@ export function validateImportData(input: any): ImportProblem[] {
   // والقاعدة الاتنين، وبيتخزن كصف فاضي وسط البيانات — نفس الكذبة بحجم أصغر.
   for (const section of ['customers', 'products', 'invoices', 'returns', 'collections',
     'payments', 'stockReceipts', 'representativeReturns', 'stockMovements', 'inventoryLayers', 'auditLogs',
-    'openingStockDocs', 'expenses', 'customerSettlements']) {
+    'openingStockDocs', 'expenses', 'customerSettlements', 'requestLedger']) {
     (d[section] || []).forEach((row: any, i: number) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) {
         problems.push({ path: `${section}[${i}]`, message: `${sectionLabelAr(section)}: سطر رقم ${i + 1} فاضي (مش كائن بيانات)` });
@@ -842,7 +843,7 @@ export function validateImportData(input: any): ImportProblem[] {
     const label = rowName(doc, i, 'بضاعة أول المدة');
     if (doc?.lines !== undefined && !Array.isArray(doc.lines)) {
       problems.push({ path: `${path}.lines`, message: `${label}: سطور أول المدة في الملف مش قائمة — شكل السطور تالف، مرفوض` });
-    } else if ((!Array.isArray(doc?.lines) || doc.lines.length === 0) && doc?.status !== 'draft') {
+    } else if ((!Array.isArray(doc?.lines) || doc.lines.length === 0) && doc?.status !== 'draft' && doc?.status !== 'cancelled') {
       // مسودة أول مدة فارغة لا تمنع استيراد النسخة الشاملة (عيب حرج PDF-1)؛
       // المعتمد بلا سطور يفضل مرفوضًا لأنه حرّك مخزونًا بلا أصل.
       problems.push({ path: `${path}.lines`, message: `${label} بلا سطور — مفيش صنف واحد فيها` });

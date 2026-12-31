@@ -15,7 +15,7 @@
  * بس الباقي يتطبق. أرقام الفواتير: أرضية العدّاد بتتحفظ قبل الشيل.
  */
 import { customerBalance } from './statement';
-import { invoiceSeqFloorByDay } from './utils';
+import { invoiceSeqFloorByDay, generateId } from './utils';
 
 export interface ArchivePlan {
   cutoff: string;
@@ -47,6 +47,10 @@ export function planArchive(data: any, cutoff: string): ArchivePlan {
     return !archivedInvoiceIds.has(String(row.invoiceId));
   };
   const remaining: any = { ...data };
+  // E1029: الباقي بيانات مشتقة جديدة مش ملف مصدّر — بصمة ما قبل
+  // الحذف عليه كانت بتخلي الاستيراد يرفض الأرشفة نفسها كـ«ملف
+  // معدّل». بتتشال هنا وبتتختم من جديد عند الحفظ.
+  delete remaining.integrityHash;
   const counts: Record<string, number> = {};
   const strip = (key: string, keep: (row: any) => boolean) => {
     const rows: any[] = Array.isArray(data[key]) ? data[key] : [];
@@ -99,4 +103,337 @@ export function planArchive(data: any, cutoff: string): ArchivePlan {
   }
   const totalRemoved = Object.values(counts).reduce((a, b) => a + b, 0);
   return { cutoff, remaining, counts, totalRemoved };
+}
+
+/** قرار المالك 2026-12-31: أرشفة اختيارية للفواتير المسددة كاملة فقط
+ * بعد ثلاث سنوات. بيانات العميل لا تُحذف أبدًا، والملف قابل للاسترجاع
+ * بالدمج لا بالاستبدال. */
+import { buildInvoicePaymentIndex } from './invoicePayments';
+import { computeIntegrityHash, canonicalJson } from './dataIntegrity';
+export const PAID_INVOICE_ARCHIVE_FORMAT = 'agri-plus-paid-invoice-archive';
+export interface PaidInvoiceArchivePlan extends ArchivePlan {
+  archive: any; invoiceIds: string[];
+  /** E1038/D3: مصروفات الفترة اتأرشفت مع الفواتير (فترة مقفولة كاملة) */
+  expensesArchived: boolean;
+  /** مصروفات قديمة فضلت لأن لسه فيه فواتير/مرتجعات قديمة باقية */
+  oldExpensesKept: number;
+}
+export function paidInvoiceArchiveCutoff(today = new Date()): string {
+  // E1035: 29 فبراير − 3 سنين كان بيتدحرج لـ1 مارس، فيأرشف فاتورة
+  // 1 مارس قبل ما تكمل ثلاث سنوات بيوم. اليوم يتقص لآخر يوم في الشهر.
+  const year = today.getFullYear() - 3, month = today.getMonth();
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  const day = Math.min(today.getDate(), lastDay);
+  return `${year}-${String(month+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+}
+const archiveAuditEntry = (action: string, cutoff: string, details: string, amount: number) => ({
+  id: generateId(), action, entity: 'paidInvoiceArchive', entityId: String(cutoff || ''),
+  details, timestamp: new Date().toISOString(), amount,
+  direction: 'out' as const, effectDate: String(cutoff || '').slice(0, 10)
+});
+export function planPaidInvoiceArchive(data:any, cutoff=paidInvoiceArchiveCutoff()): PaidInvoiceArchivePlan {
+  const index = buildInvoicePaymentIndex(data.collections||[], data.returns||[], data.customerSettlements||[]);
+  // E1035 (مقيس): فاتورة 2022 اتسددت بتحصيل/تسوية أمس كانت بتتأرشف
+  // ويتشال معاها كاش الفترة الحالية من الخزينة والكشف والتقارير —
+  // الرصيد ثابت لكن فلوس اليوم بتختفي. أي حركة مربوطة أحدث من القطع
+  // (تحصيل/تسوية/مرتجع ملغي/حركة مخزون) تمنع أرشفة فاتورتها.
+  const activeReturnInvoices = new Set<string>();
+  // E1038/D1 (مقيس): مرتجع ملغي عليه كاش مستحق للعميل (أو علم مراجعة
+  // كاش) مربوط بفاتورة قديمة مسددة: الفاتورة كانت تتأرشف والمرتجع
+  // يتشال معاها فيختفي دين الكاش من الرصيد، وفحص الرصيد يرفض
+  // أرشفة المحل كله (300 ← 0). الصح: الفاتورة دي ومرتجعها يفضلوا،
+  // وباقي الفواتير تتأرشف عادي.
+  const cancelledCashInvoices = new Set<string>();
+  const recentLinkedInvoices = new Set<string>();
+  const noteLinked = (rows:any[], ref:(r:any)=>string) => {
+    for (const r of rows || []) {
+      const id = ref(r); if (!id) continue;
+      const d = dateOf(r);
+      if (!d || d > cutoff) recentLinkedInvoices.add(id);
+    }
+  };
+  for (const r of data.returns || []) {
+    if (!r?.invoiceId) continue;
+    if (!r.cancelledAt) activeReturnInvoices.add(String(r.invoiceId));
+    else if ((Number(r.cashRefundOutstanding) || 0) > 0.005
+      || r.cashRefundReviewNeeded === true) {
+      cancelledCashInvoices.add(String(r.invoiceId));
+    }
+  }
+  noteLinked(data.collections, (r:any)=>String(r?.invoiceId||''));
+  noteLinked(data.customerSettlements, (r:any)=>String(r?.invoiceId||''));
+  noteLinked(data.returns, (r:any)=>String(r?.invoiceId||''));
+  noteLinked(data.stockMovements, (m:any)=>String(m?.reference||'').replace(/-REV$/,''));
+  const eligible = (data.invoices||[]).filter((inv:any)=>{
+    const date=dateOf(inv); const total=Number(inv?.total)||0;
+    // E1038/D6: القطع شامل (date<=cutoff) مقصود — فاتورة تاريخها يوم
+    // القطع بالظبط مر عليها ثلاث سنوات كاملة («مر عليها ثلاث سنوات»).
+    // وإجمالي صفر (هدية/تصحيح) يتأرشف لو مفيش باقي ولا زيادة، بدل ما
+    // يفضل للأبد؛ السالب لا.
+    return !!date && date<=cutoff && total>=0 && Number.isFinite(total) && !inv.cancelledAt
+      && !activeReturnInvoices.has(String(inv.id))
+      && !cancelledCashInvoices.has(String(inv.id))
+      && !recentLinkedInvoices.has(String(inv.id))
+      && (!inv.updatedAt || String(inv.updatedAt).slice(0,10)<=cutoff)
+      && index.remaining(inv)<=0.005 && index.overpaid(inv)<=0.005;
+  });
+  const ids=new Set(eligible.map((x:any)=>String(x.id)));
+  const linked=(key:string)=>(data[key]||[]).filter((r:any)=>ids.has(String(r?.invoiceId||'')));
+  // E1038/D3 (محاكاة): مصروفات الفترة القديمة لو فضلت بعد خروج
+  // مبيعاتها، ربح السنة المؤرشفة يبان خسارة وهمية. ولو اتشالت ولسه
+  // فيه فواتير قديمة باقية (غير مسددة) الربح يبان أكبر من الحقيقي.
+  // الأقل خطأً: المصروفات تتأرشف مع الفترة بس لما الفترة تقفل كاملة
+  // (مفيش فاتورة/مرتجع قديم باقي)، وغير كده تفضل مع تحذير صريح.
+  const oldRemaining = (rows:any[], totalOf:(r:any)=>number) => (rows||[]).some((r:any)=>
+    !r?.cancelledAt && dateOf(r) && dateOf(r)<=cutoff && totalOf(r)>0.005
+    && !ids.has(String(r?.id||'')) && !ids.has(String(r?.invoiceId||'')));
+  const periodClosed = eligible.length > 0
+    && !oldRemaining(data.invoices, (r:any)=>Number(r?.total)||0)
+    && !oldRemaining(data.returns, (r:any)=>Number(r?.total)||0);
+  const oldExpenses=(data.expenses||[]).filter((r:any)=>dateOf(r) && dateOf(r)<=cutoff);
+  const archivedExpenses = periodClosed ? oldExpenses : [];
+  const archive:any={format:PAID_INVOICE_ARCHIVE_FORMAT,version:1,createdAt:new Date().toISOString(),cutoff,
+    invoices:eligible,collections:linked('collections'),returns:linked('returns'),
+    customerSettlements:linked('customerSettlements'),
+    stockMovements:(data.stockMovements||[]).filter((m:any)=>ids.has(String(m.reference||'').replace(/-REV$/,''))),
+    expenses:archivedExpenses,
+    counts:{},totals:{},
+    customers:(data.customers||[]).filter((c:any)=>eligible.some((i:any)=>String(i.customerId)===String(c.id)))};
+  const remaining={...data}; delete remaining.integrityHash;
+  const counts:Record<string,number>={};
+  for(const key of ['invoices','collections','returns','customerSettlements','stockMovements','expenses']){
+    const rows=data[key]||[]; const remove=new Set((archive[key]||[]).map((r:any)=>String(r.id)));
+    remaining[key]=rows.filter((r:any)=>!remove.has(String(r.id))); counts[key]=rows.length-remaining[key].length;
+  }
+  // العملاء وكل الأقسام الأخرى كما هي حرفيًا.
+  remaining.customers=(data.customers||[]).map((c:any)=>({...c}));
+  for(const customer of remaining.customers){
+    const before=customerBalance(String(customer.id),data), after=customerBalance(String(customer.id),remaining);
+    if(Math.abs(before-after)>0.01) throw new Error(`الأرشفة اترفضت: رصيد العميل «${customer.name||customer.id}» كان هيتغيّر من ${before} إلى ${after}. لم يتم حذف أي حاجة.`);
+  }
+  const floor=invoiceSeqFloorByDay([...(data.invoices||[]).map((i:any)=>String(i?.number||''))]);
+  const counters={...((data.settings?.invoiceSeq||{}) as Record<string,number>)};
+  for(const [day,seq] of Object.entries(floor)) counters[day]=Math.max(Number(counters[day])||0,seq);
+  remaining.settings={...(data.settings||{}),invoiceSeq:counters};
+  archive.counts={...counts}; archive.totals={sales:eligible.reduce((a:any,i:any)=>a+(Number(i.total)||0),0),
+    collections:archive.collections.reduce((a:any,r:any)=>a+(Number(r.amount)||0),0),
+    expenses:archivedExpenses.reduce((a:any,r:any)=>a+(Number(r.amount)||0),0)};
+  // E1038/D5: snapshot أرصدة العملاء اتشالت — كانت بتتحسب ومحدش
+  // بيقرأها، ونسخة بايتة توحي بتحقق مش موجود. ملفات قديمة فيها
+  // snapshot بتتقرأ عادي وبتتجاهل في الدمج.
+  archive.integrityHash=computeIntegrityHash({...archive,integrityHash:''});
+  // بند 11 من المواصفة: سطر تدقيق في الباقي عن عملية الأرشفة نفسها
+  if (eligible.length) {
+    remaining.auditLogs=[archiveAuditEntry('paid_invoice_archive', cutoff,
+      `أرشفة ${eligible.length} فاتورة مسددة قبل ${cutoff} بإجمالي ${archive.totals.sales}`
+      + (archivedExpenses.length ? ` ومصروفات فترة ${archivedExpenses.length} بإجمالي ${archive.totals.expenses}` : ''),
+      archive.totals.sales), ...(data.auditLogs||[])];
+  }
+  return {cutoff,remaining,counts,totalRemoved:Object.values(counts).reduce((a,b)=>a+b,0),archive,
+    invoiceIds:[...ids] as string[],expensesArchived:periodClosed && archivedExpenses.length>0,
+    // E1038b: مصروف بلا تاريخ ما يتأرشفش أبدًا (تاريخه مجهول) فلازم
+    // يتحسب في تحذير «اللي فضل» حتى لو الفترة مقفولة، وإلا ربح
+    // الفترة يبان ناقصه بلا تنبيه.
+    oldExpensesKept:(data.expenses||[]).filter((r:any)=>
+      !archivedExpenses.some((e:any)=>String(e.id)===String(r.id))
+      && (!dateOf(r)||dateOf(r)<=cutoff)).length};
+}
+/**
+ * E1038/D2: التحقق من ملف الأرشيف **المكتوب** قبل حذف أي فاتورة:
+ * إعادة تحليل النص، ومطابقة الأعداد والإجماليات وأول/آخر رقم فاتورة
+ * والبصمة مع الخطة. فشل أي مطابقة = لا حذف، ورسالة مسمّاة.
+ */
+export function verifyPaidInvoiceArchiveParsed(parsed:any, expected:any): {ok:boolean;message?:string} {
+  const fail=(message:string)=>({ok:false,message});
+  if(!isPaidInvoiceArchive(parsed)) return fail('ملف الأرشيف المكتوب مش مقروء كأرشيف فواتير مسددة');
+  for(const key of ['invoices','collections','returns','customerSettlements','stockMovements','expenses']){
+    const got=Array.isArray(parsed[key])?parsed[key].length:0;
+    const want=Array.isArray(expected?.[key])?expected[key].length:0;
+    if(got!==want) return fail(`عدد ${key} في الملف المكتوب ${got} والمفروض ${want}`);
+  }
+  const sales=(parsed.invoices||[]).reduce((a:any,i:any)=>a+(Number(i.total)||0),0);
+  const coll=(parsed.collections||[]).reduce((a:any,r:any)=>a+(Number(r.amount)||0),0);
+  if(Math.abs(sales-(Number(expected?.totals?.sales)||0))>0.005)
+    return fail(`إجمالي مبيعات الملف المكتوب ${sales} والمفروض ${expected?.totals?.sales}`);
+  if(Math.abs(coll-(Number(expected?.totals?.collections)||0))>0.005)
+    return fail(`إجمالي تحصيلات الملف المكتوب ${coll} والمفروض ${expected?.totals?.collections}`);
+  const nums=(rows:any[])=>rows.map((i:any)=>String(i?.number||''));
+  const gotNums=nums(parsed.invoices||[]), wantNums=nums(expected?.invoices||[]);
+  if(gotNums[0]!==wantNums[0]||gotNums[gotNums.length-1]!==wantNums[wantNums.length-1])
+    return fail('أول/آخر رقم فاتورة في الملف المكتوب مش مطابق للخطة');
+  if(!parsed.integrityHash||parsed.integrityHash!==expected?.integrityHash
+    ||parsed.integrityHash!==computeIntegrityHash({...parsed,integrityHash:''}))
+    return fail('بصمة ملف الأرشيف المكتوب مش مطابقة');
+  return {ok:true};
+}
+export function verifyPaidInvoiceArchiveText(text:string, expected:any): {ok:boolean;message?:string} {
+  let parsed:any;
+  try{ parsed=JSON.parse(text); }
+  catch{ return {ok:false,message:'ملف الأرشيف المكتوب مش JSON سليم (كتابة ناقصة؟)'}; }
+  return verifyPaidInvoiceArchiveParsed(parsed, expected);
+}
+export function isPaidInvoiceArchive(value:any):boolean{return value?.format===PAID_INVOICE_ARCHIVE_FORMAT&&value?.version===1&&Array.isArray(value.invoices)}
+export function mergePaidInvoiceArchive(data:any, archive:any){
+  if(!isPaidInvoiceArchive(archive)) throw new Error('ملف الأرشيف غير معروف أو تالف — لم يتم تغيير أي حاجة.');
+  if(!archive.integrityHash || archive.integrityHash!==computeIntegrityHash({...archive,integrityHash:''}))
+    throw new Error('ملف الأرشيف بلا بصمة أو معدّل أو تالف — لم يتم تغيير أي حاجة.');
+  // ملف قديم بلا قسم مصروفات (قبل E1038) بيندمج عادي بمصروفات فاضية،
+  // وsnapshot قديمة بتتجاهل (D5).
+  const archExpenses=Array.isArray(archive.expenses)?archive.expenses:[];
+  for(const key of ['invoices','collections','returns','customerSettlements','stockMovements'])
+    if(Number(archive.counts?.[key])!==(archive[key]||[]).length) throw new Error('ملف الأرشيف تالف: عدد '+key+' لا يطابق محتواه. لم يتم تغيير أي حاجة.');
+  if(Array.isArray(archive.expenses)&&Number(archive.counts?.expenses)!==archExpenses.length)
+    throw new Error('ملف الأرشيف تالف: عدد expenses لا يطابق محتواه. لم يتم تغيير أي حاجة.');
+  // E1038b: مصروف بمبلغ سالب/غير رقمي أو إجمالي مصروفات مش مطابق
+  // كان بيندمج ويلوّث الربح — رفض كامل مسمّى بلا تغيير.
+  if(Array.isArray(archive.expenses)){
+    let expSum=0;
+    for(const r of archExpenses){
+      const amount=Number(r?.amount);
+      if(!Number.isFinite(amount)||amount<0)
+        throw new Error('ملف الأرشيف تالف: مصروف بمبلغ غير صالح. لم يتم تغيير أي حاجة.');
+      expSum+=amount;
+    }
+    if(Math.abs(expSum-(Number(archive.totals?.expenses)||0))>0.005)
+      throw new Error('ملف الأرشيف تالف: إجمالي المصروفات لا يطابق محتواه. لم يتم تغيير أي حاجة.');
+  }
+  const sales=(archive.invoices||[]).reduce((a:any,i:any)=>a+(Number(i.total)||0),0);
+  const coll=(archive.collections||[]).reduce((a:any,r:any)=>a+(Number(r.amount)||0),0);
+  if(Math.abs(sales-(Number(archive.totals?.sales)||0))>0.005||Math.abs(coll-(Number(archive.totals?.collections)||0))>0.005)
+    throw new Error('ملف الأرشيف تالف: إجمالياته لا تطابق محتواه. لم يتم تغيير أي حاجة.');
+  // E1035: دمج يتيم كان بيعدّي هنا وينفجر بعدين في الاستيراد أو
+  // يعيش فاتورة بلا عميل/تحصيل بلا فاتورة. الرفض هنا صريح وبلا تغيير:
+  // كل مرجع لازم يوجد في الحالي أو في الأرشيف نفسه، والمبالغ سليمة.
+  const knownCustomers=new Set([...(data.customers||[]),...(archive.customers||[])].map((c:any)=>String(c?.id||'')));
+  const knownInvoices=new Set([...(data.invoices||[]),...(archive.invoices||[])].map((i:any)=>String(i?.id||'')));
+  for(const inv of archive.invoices||[]){
+    // E1038/D6: إجمالي صفر صالح (هدية/تصحيح) — السالب بس المرفوض
+    if(!knownCustomers.has(String(inv?.customerId||''))||!(Number(inv?.total)>=0)||!Number.isFinite(Number(inv?.total)))
+      throw new Error('ملف الأرشيف تالف: فاتورة بلا عميل معروف أو بإجمالي غير صالح. لم يتم تغيير أي حاجة.');
+  }
+  for(const key of ['collections','customerSettlements','returns']){
+    for(const r of archive[key]||[]){
+      const amount=Number(key==='returns'?r?.total:r?.amount);
+      if(!knownInvoices.has(String(r?.invoiceId||''))
+        ||(r?.customerId&&!knownCustomers.has(String(r.customerId)))
+        ||!Number.isFinite(amount)||amount<0)
+        throw new Error('ملف الأرشيف تالف: سجل مربوط بفاتورة/عميل غير موجود أو بمبلغ غير صالح. لم يتم تغيير أي حاجة.');
+    }
+  }
+  for(const key of ['customers','invoices','collections','returns','customerSettlements','stockMovements']){
+    if(!Array.isArray(archive[key])) throw new Error('ملف الأرشيف تالف: قسم '+key+' غير صالح. لم يتم تغيير أي حاجة.');
+    const seen=new Set<string>(); for(const r of archive[key]){ if(seen.has(String(r?.id))) throw new Error('ملف الأرشيف تالف: سجل مكرر داخل الملف. لم يتم تغيير أي حاجة.'); seen.add(String(r?.id)); }
+  }
+  { const seen=new Set<string>(); for(const r of archExpenses){ if(seen.has(String(r?.id))) throw new Error('ملف الأرشيف تالف: سجل مكرر داخل الملف. لم يتم تغيير أي حاجة.'); seen.add(String(r?.id)); } }
+  const archNums=new Set<string>(); for(const inv of archive.invoices){const num=String(inv.number||'').trim(); if(num&&archNums.has(num)) throw new Error('ملف الأرشيف تالف: رقم فاتورة مكرر داخل الملف. لم يتم تغيير أي حاجة.'); if(num)archNums.add(num);}
+  // E1038/D4 (مقيس): فاتورة واحدة مكررة برقمها كانت بترفض استرجاع
+  // الأرشيف كله. دلوقتي المكرر بيعدّي (يتخطى) ويتحسب، والباقي
+  // يندمج: فاتورة مكررة برقم/بصمة أو بنفس المعرّف بصورة مختلفة
+  // بتتخطى هي ومربوطاتها، وتحصيل/تسوية/مرتجع مكرر بصمته بيتخطى
+  // لوحده. التلف البنيوي فوق (بصمة/أعداد/يتيم/مبلغ) لسه رفض كامل.
+  const skippedCounts:Record<string,number>={};
+  const skip=(key:string)=>{skippedCounts[key]=(skippedCounts[key]||0)+1;};
+  const currentById=(key:string)=>new Map((data[key]||[]).map((r:any)=>[String(r.id),r]));
+  // E1038b (توأم مقيس): تحصيلان متساويان 500+500 في نفس اليوم
+  // وواحد منهم أُعيد إدخاله بمعرّف مختلف — مطابقة البصمة كمجموعة
+  // كانت بتخطّي الاثنين والرصيد يبقى 500 بدل 0. المطابقة دلوقتي
+  // متعددة العدد: نتخطى على قد مرات وجود البصمة في الحالي بس
+  // (من غير الصفوف اللي معرّفها في الأرشيف أصلًا)، والزايد يندمج.
+  const budgetOf=(rows:any[],archiveRows:any[],keyOf:(r:any)=>string|null)=>{
+    const archiveIds=new Set((archiveRows||[]).map((r:any)=>String(r?.id||'')));
+    const budget=new Map<string,number>();
+    for(const r of rows||[]){
+      if(archiveIds.has(String(r?.id||''))) continue;
+      const k=keyOf(r); if(k==null) continue;
+      budget.set(k,(budget.get(k)||0)+1);
+    }
+    return budget;
+  };
+  const spend=(budget:Map<string,number>,k:string)=>{
+    const left=budget.get(k)||0;
+    if(left<=0) return false;
+    budget.set(k,left-1); return true;
+  };
+  const fp=(i:any)=>[i.customerId,String(i.date||'').slice(0,10),i.total,(i.items||[]).length].join('|');
+  const numberBudget=budgetOf(data.invoices,archive.invoices,
+    (i:any)=>String(i?.number||'').trim()||null);
+  const fpBudget=budgetOf(data.invoices,archive.invoices,
+    (i:any)=>i?.number?null:fp(i));
+  const curInvoices=currentById('invoices');
+  const skippedInvoiceIds=new Set<string>();
+  for(const inv of archive.invoices||[]){
+    const old=curInvoices.get(String(inv.id));
+    if(old){ if(canonicalJson(old)!==canonicalJson(inv)){skippedInvoiceIds.add(String(inv.id));skip('invoices');} continue; }
+    if((inv.number&&spend(numberBudget,String(inv.number).trim()))
+      ||(!inv.number&&spend(fpBudget,fp(inv)))){
+      skippedInvoiceIds.add(String(inv.id));skip('invoices');
+    }
+  }
+  // E1038b: سجل مربوط بلا customerId (ملف قديم) بيتملى من عميل
+  // فاتورته المربوطة — حتمي وبيتحسب في النتيجة. عميل مختلف عن عميل
+  // الفاتورة بيتحفظ حرفيًا زي ما هو: رفضه كان هيخلي أرشيفًا سليمًا
+  // غير قابل للاسترجاع، والبيانات الأصلية أمانة.
+  const invoiceCustomer=new Map([...(data.invoices||[]),...(archive.invoices||[])]
+    .map((i:any)=>[String(i?.id||''),String(i?.customerId||'')]));
+  let filledCustomerIds=0;
+  const fillCustomer=(rows:any[])=>(rows||[]).map((r:any)=>{
+    if(r?.customerId||!r?.invoiceId) return r;
+    const cid=invoiceCustomer.get(String(r.invoiceId));
+    if(!cid) return r;
+    filledCustomerIds++;
+    return {...r,customerId:cid};
+  });
+  archive={...archive,collections:fillCustomer(archive.collections),
+    customerSettlements:fillCustomer(archive.customerSettlements),
+    returns:fillCustomer(archive.returns)};
+  const collFp=(r:any)=>[r.customerId,r.invoiceId,r.amount,String(r.date||'').slice(0,10)].join('|');
+  const retFp=(r:any)=>[r.customerId,r.invoiceId,r.total,String(r.date||'').slice(0,10)].join('|');
+  const fingerprintDups=new Set<string>();
+  const markFingerprintDups=(key:string,fpOf:(r:any)=>string)=>{
+    const budget=budgetOf(data[key],archive[key],fpOf);
+    const cur=currentById(key);
+    for(const r of archive[key]||[]){
+      if(!cur.has(String(r.id))&&spend(budget,fpOf(r))) fingerprintDups.add(key+':'+String(r.id));
+    }
+  };
+  markFingerprintDups('collections',collFp);
+  markFingerprintDups('customerSettlements',collFp);
+  markFingerprintDups('returns',retFp);
+  const out={...data}; delete out.integrityHash; const counts:Record<string,number>={};
+  const sections:Record<string,any[]>={customers:archive.customers,invoices:archive.invoices,
+    collections:archive.collections,returns:archive.returns,
+    customerSettlements:archive.customerSettlements,stockMovements:archive.stockMovements,
+    expenses:archExpenses};
+  let addedSales=0;
+  for(const key of Object.keys(sections)){
+    const current=[...(data[key]||[])]; const byId=new Map(current.map((r:any)=>[String(r.id),r])); let added=0;
+    for(const row of sections[key]||[]){
+      if(!row?.id) throw new Error(`ملف الأرشيف تالف: سجل بلا معرّف في ${key}. لم يتم تغيير أي حاجة.`);
+      const linkedInvoice=key==='stockMovements'
+        ? String(row.reference||'').replace(/-REV$/,'') : String(row.invoiceId||'');
+      if(key!=='invoices'&&key!=='customers'&&key!=='expenses'&&skippedInvoiceIds.has(linkedInvoice)){skip(key);continue;}
+      if(key==='invoices'&&skippedInvoiceIds.has(String(row.id))) continue;
+      if(fingerprintDups.has(key+':'+String(row.id))){skip(key);continue;}
+      const old=byId.get(String(row.id));
+      if(old){
+        // العميل الحالي يفضل زي ما هو دايمًا؛ غيره بنفس المعرّف
+        // بصورة مختلفة بيتخطى ويتحسب بدل رفض الكل (D4)
+        if(key!=='customers'&&canonicalJson(old)!==canonicalJson(row)) skip(key);
+      }
+      else {current.push(row);byId.set(String(row.id),row);added++;
+        if(key==='invoices') addedSales+=Number(row.total)||0;}
+    }
+    out[key]=current;counts[key]=added;
+  }
+  const rejectedDuplicates=Object.values(skippedCounts).reduce((a,b)=>a+b,0);
+  const totalAdded=Object.values(counts).reduce((a,b)=>a+b,0);
+  // E1038b: استرجاع تانٍ بيضيف صفر — سطر تدقيق عنه ضوضاء بتكبر
+  // السجل بلا حدث. السطر بس لما حاجة اتضافت فعلًا.
+  if(totalAdded>0){
+    out.auditLogs=[archiveAuditEntry('paid_invoice_archive_restore', String(archive.cutoff||''),
+      `استرجاع أرشيف قبل ${archive.cutoff||''}: أُضيف ${counts.invoices||0} فاتورة بإجمالي ${addedSales}`
+      +(rejectedDuplicates?` وتخطّى ${rejectedDuplicates} سجل مكرر`:''),
+      addedSales), ...(data.auditLogs||[])];
+  }
+  return {data:out,counts,totalAdded,rejectedDuplicates,skippedCounts,filledCustomerIds};
 }

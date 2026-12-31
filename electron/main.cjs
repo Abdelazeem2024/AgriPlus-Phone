@@ -430,6 +430,28 @@ ipcMain.handle('write-file', async (_, filePath, data) => {
     return { success: false, error: err.message };
   }
 });
+ipcMain.handle('append-file', async (_, filePath, data) => {
+  if (!security.isAllowedPath(filePath, allowedRoots(), grantedPaths)) {
+    return { success: false, error: 'مسار غير مسموح' };
+  }
+  try {
+    fs.appendFileSync(filePath, data, 'utf8');
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+ipcMain.handle('delete-file', async (_, filePath) => {
+  if (!security.isAllowedPath(filePath, allowedRoots(), grantedPaths)) {
+    return { success: false, error: 'مسار غير مسموح' };
+  }
+  try {
+    fs.unlinkSync(filePath);
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
 ipcMain.handle('read-file', async (_, filePath) => {
   if (!security.isAllowedPath(filePath, allowedRoots(), grantedPaths)) {
     return { success: false, error: 'مسار غير مسموح' };

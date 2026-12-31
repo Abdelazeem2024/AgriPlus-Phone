@@ -24,6 +24,10 @@ export default function Expenses() {
     [data.expenses]
   );
   const [editing, setEditing] = useState<Expense | null>(null);
+  // E1033: مفتاح نموذج الإضافة — يتولّد عند فتح النموذج ولا يتجدد بعد النجاح،
+  // فالضغطة التانية المُنتظرة بنفس المفتاح ما تسجّلش سجلًا تانيًا.
+  const [formRequestId, setFormRequestId] = useState(() => crypto.randomUUID());
+
   const [category, setCategory] = useState<string>(EXPENSE_CATEGORIES[0]);
   const [amount, setAmount] = useState(0);
   const [date, setDate] = useState(localDateString());
@@ -52,6 +56,7 @@ export default function Expenses() {
   const byCategory = expensesByCategory(shown);
 
   const reset = () => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(null);
     setCategory(EXPENSE_CATEGORIES[0]);
     setAmount(0);
@@ -71,7 +76,7 @@ export default function Expenses() {
         return;
       }
     }
-    const input = { category: effectiveCategory, amount, date, note };
+    const input = { category: effectiveCategory, amount, date, note, requestId: formRequestId };
     const ok = editing ? updateExpense(editing.id, input) : addExpense(input);
     if (ok === true) {
       if (category === NEW_CATEGORY) {
@@ -103,6 +108,7 @@ export default function Expenses() {
   };
 
   const startEdit = (e: Expense) => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(e);
     setCategory(e.category);
     setAmount(e.amount);

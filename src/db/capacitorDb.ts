@@ -11,7 +11,7 @@ import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite, SQLiteConnection, type SQLiteDBConnection } from '@capacitor-community/sqlite';
 import { decideSave, SAVE_REFUSED_MESSAGE } from '../lib/saveBaseline';
 import { encryptTextAtRest, readStoredText, isEncryptedEnvelope, noteEncryptionUnavailable, clearEncryptionWarning } from '../lib/atRestCrypto';
-import { withIntegrity } from '../lib/dataIntegrity';
+import { withIntegrity, isDeepFrozen } from '../lib/dataIntegrity';
 
 /**
  * E975 (عيب ٢): فك blob القاعدة فشل (مفتاح Keystore ضاع/اتغيّر أو النص
@@ -70,6 +70,9 @@ let baselineFromSave = false;
  * لينا، وأي توكن تاني = كاتب تاني ⇒ رفض، مهما تطابق الوقت.
  */
 let sessionBaselineToken = '';
+/** E1035: آخر revision/token مكتوب أو محمّل — حمولة أقدم تُرفض */
+let lastWrittenRevision = 0;
+let lastWrittenToken = '';
 export function getSessionBaselineToken(): string { return sessionBaselineToken; }
 export function newWriteToken(): string {
   try {
@@ -195,7 +198,7 @@ export const SECTION_KEYS = [
   'customers', 'representatives', 'products', 'invoices', 'collections',
   'returns', 'stockReceipts', 'representativeReturns', 'payments',
   'stockMovements', 'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses',
-  'customerSettlements'
+  'customerSettlements', 'requestLedger'
 ] as const;
 const META_SECTION = '__meta__';
 
@@ -203,6 +206,10 @@ export interface DifferentialSaveStats {
   changedSections: string[];
   totalSections: number;
   bytesWritten: number;
+  /** بند 6: بايتات نصوص الأقسام اللي اتسلسلت فعلاً في الحفظة دي */
+  serializedBytes: number;
+  /** أقسام/كتل بصمتها من الكاش بالهوية بلا تسلسل */
+  cachedSections: number;
 }
 let lastDifferentialStats: DifferentialSaveStats | null = null;
 export function getLastDifferentialSaveStats(): DifferentialSaveStats | null {
@@ -236,6 +243,45 @@ async function readSectionRows(conn: any): Promise<any[] | null> {
       'SELECT section, json_blob, updated_at, write_token, section_hash FROM app_sections;');
     return Array.isArray(res?.values) ? res.values : [];
   } catch { return null; }
+}
+
+/**
+ * بند 6: بوابة الحفظ ومقارنة البصمات تحتاج البيانات الوصفية بس —
+ * سحب json_blob لكل قسم في كل حفظة كان بيقرأ المحل كله من SQLite
+ * عشان يكتب قسماً واحداً. التحميل وحده يقرأ النصوص.
+ */
+async function readSectionMetaRows(conn: any): Promise<any[] | null> {
+  try {
+    const res = await conn.query(
+      'SELECT section, updated_at, write_token, section_hash FROM app_sections;');
+    return Array.isArray(res?.values) ? res.values : [];
+  } catch { return null; }
+}
+
+/**
+ * بند 6: كاش بصمة كتلة/قسم بهوية صفوفه. الصفوف المختومة مجمّدة،
+ * فهوية الصف = محتواه؛ نفس الصفوف بنفس الترتيب ⇒ نفس النص ونفس
+ * البصمة بلا تسلسل. صف اتعدّل في مكانه قبل التجميد صفوفه جديدة
+ * الهوية أو القائمة جديدة، فيفشل التحقق ويتسلسل طازجاً.
+ */
+const sectionHashCache = new Map<string, { refs: any[]; hash: string }>();
+function rowsAllFrozen(rows: any[]): boolean {
+  for (const r of rows) if (r && typeof r === 'object' && !isDeepFrozen(r)) return false;
+  return true;
+}
+function cachedSectionHash(name: string, rows: any[]): string | null {
+  // صف غير مجمّد قد يتعدّل في مكانه بهوية ثابتة — لا كاش له أبداً
+  if (!rowsAllFrozen(rows)) return null;
+  const hit = sectionHashCache.get(name);
+  if (!hit || hit.refs.length !== rows.length) return null;
+  for (let i = 0; i < rows.length; i++) {
+    if (hit.refs[i] !== rows[i]) return null;
+  }
+  return hit.hash;
+}
+function rememberSectionHash(name: string, rows: any[], hash: string): void {
+  if (!rowsAllFrozen(rows)) { sectionHashCache.delete(name); return; }
+  sectionHashCache.set(name, { refs: [...rows], hash });
 }
 
 /** تحميل من الأقسام — null لو مفيش meta (قاعدة قديمة/فاضية) */
@@ -296,6 +342,8 @@ async function loadFromSections(conn: any): Promise<string | null> {
   if (!baselineFromSave || loadedBaseline > sessionBaselineSavedAt) {
     sessionBaselineSavedAt = loadedBaseline;
     sessionBaselineToken = String(data.writeToken || metaRow.write_token || '');
+    lastWrittenRevision = Number(data.revision) || 0;
+    lastWrittenToken = sessionBaselineToken;
     baselineFromSave = false;
   }
   return JSON.stringify(data);
@@ -335,10 +383,12 @@ export async function loadFromCapacitor(): Promise<string | null> {
     // يرجّعش الأساس لورا (U-009).
     let diskAt = 0;
     let diskToken = '';
+    let diskRevision = 0;
     try {
       const parsedBlob = JSON.parse(blob) || {};
       diskAt = Date.parse(parsedBlob.savedAt || '') || 0;
       diskToken = String(parsedBlob.writeToken || '');
+      diskRevision = Number(parsedBlob.revision) || 0;
     } catch { diskAt = 0; }
     const updatedAt = Date.parse(String(res.values[0].updated_at || '')) || 0;
     const loadedBaseline = Math.max(diskAt, updatedAt);
@@ -348,6 +398,8 @@ export async function loadFromCapacitor(): Promise<string | null> {
       // التوكن فاضي معروف — أول حفظة بتختم savedAt/توكن (تحت) وبتحدّث
       // الأساس، فالجلسة ما تتقفلش. ولو updated_at موجود فهو الأساس.
       sessionBaselineToken = diskToken;
+      lastWrittenRevision = diskRevision;
+      lastWrittenToken = diskToken;
       baselineFromSave = false;
     }
     return blob;
@@ -362,15 +414,52 @@ export async function saveToCapacitor(
   jsonStr: string,
   options?: { allowStaleWrite?: boolean }
 ): Promise<void> {
+  let parsed: any = null;
+  try { parsed = JSON.parse(jsonStr); } catch { parsed = null; }
+  return saveToCapacitorData(parsed, options, jsonStr);
+}
+
+/**
+ * بند 6: الحفظ بالكائن المختوم مباشرة — بلا تسلسل المحل كله نصاً ثم
+ * تحليله تاني هنا. النص الكامل لا يُبنى إلا في مسار الرجوع القديم
+ * (صف واحد) لو جدول الأقسام فشل.
+ */
+/**
+ * E1035 (مقيس بقاعدة SQLite حقيقية وتأخير meta): حفظتان متزامنتان
+ * على الأقسام كانتا بتتداخلان، وmeta الحفظة الأقدم لو وصلت أخيرًا
+ * بترجع بالبيانات لورا بصمت والحفظة الأحدث تضيع رغم نجاح الاثنين
+ * (مسار الهاتف المؤجل برّه قفل saveDataToSqlite). التسلسل هنا في
+ * أعمق طبقة بيغطي كل المستدعين: حفظة واحدة في المرة، بترتيب النداء.
+ * وحمولة أقدم revision من آخر مكتوب تُرفض صراحة (إلا استيراد/استرجاع
+ * متعمّد allowStaleWrite) بدل دهس الأحدث.
+ */
+let capacitorSaveTail: Promise<unknown> = Promise.resolve();
+export function saveToCapacitorData(
+  payloadInput: any,
+  options?: { allowStaleWrite?: boolean },
+  jsonStrInput?: string
+): Promise<void> {
+  const run = capacitorSaveTail.then(
+    () => saveToCapacitorDataInner(payloadInput, options, jsonStrInput));
+  capacitorSaveTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function saveToCapacitorDataInner(
+  payloadInput: any,
+  options?: { allowStaleWrite?: boolean },
+  jsonStrInput?: string
+): Promise<void> {
+  let jsonStr = jsonStrInput || '';
   const conn = await capacitorDbIo.getConnection();
   // B1/M-025: حمولة بلا savedAt (بيانات قديمة بعد ترقية، أو كتابة ترحيل/
   // فائز من التحميل) كانت بتتكتب بـupdated_at=دلوقتي والأساس يفضل صفر،
   // فالحفظة اللي بعدها تترفض والجلسة كلها تتقفل. دلوقتي الحمولة بتتختم
   // هنا (savedAt + توكن + إعادة بصمة لو كانت مختومة) والأساس بيتحدّث
   // بعد النجاح زي أي حفظة.
-  let payload: any = null;
-  try { payload = JSON.parse(jsonStr); } catch { payload = null; }
+  let payload: any = payloadInput;
   if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    if (Object.isFrozen(payload)) payload = { ...payload };
     let stamped = false;
     if (!(Date.parse(payload.savedAt || '') > 0)) {
       payload.savedAt = new Date().toISOString();
@@ -385,11 +474,43 @@ export async function saveToCapacitor(
       if (payload.integrityHash && payload.integrityHash !== 'unverified') {
         try { payload = withIntegrity(payload); } catch { /* الختم اختياري هنا */ }
       }
-      jsonStr = JSON.stringify(payload);
+      jsonStr = '';
     }
   }
   const mineSavedAt = payload ? (Date.parse(payload.savedAt || '') || 0) : 0;
   const mineToken = payload ? String(payload.writeToken || '') : '';
+  const mineRevision = payload ? (Number(payload.revision) || 0) : 0;
+  // E1035: حمولة أقدم من آخر مكتوب في الجلسة (لقطة مؤجلة وصلت بعد
+  // حفظة أحدث) ما تدهسش الأحدث — رفض صريح، والاستيراد المتعمّد بس يعدّي.
+  // E1037: نفس revision بتوكن جديد وأساس الجلسة هو آخر مكتوب =
+  // حفظة تسلسلية مشروعة من مستدعٍ ما زوّدش revision (مسار مباشر) —
+  // بتتختم للأمام هنا في أعمق طبقة بدل رفض يقفل الجلسة. نفس
+  // revision بأساس مختلف = كاتب تاني/لقطة قديمة وتترفض زي ما هي.
+  if (!options?.allowStaleWrite && mineRevision > 0 && lastWrittenRevision > 0
+    && mineRevision === lastWrittenRevision && mineToken !== lastWrittenToken
+    && sessionBaselineToken === lastWrittenToken && payload
+    && typeof payload === 'object') {
+    payload.revision = lastWrittenRevision + 1;
+    if (payload.integrityHash && payload.integrityHash !== 'unverified') {
+      try { payload = withIntegrity(payload); } catch { /* الختم اختياري هنا */ }
+    }
+    jsonStr = '';
+  }
+  const effectiveRevision = payload ? (Number(payload.revision) || 0) : mineRevision;
+  // إعادة كتابة حمولتنا الأخيرة نفسها (flush) بتوكنها: نجاح بلا دهس
+  if (!options?.allowStaleWrite && effectiveRevision > 0 && lastWrittenRevision > 0
+    && mineToken !== lastWrittenToken
+    && (effectiveRevision < lastWrittenRevision
+      || effectiveRevision === lastWrittenRevision)) {
+    throw new Error(SAVE_REFUSED_MESSAGE);
+  }
+  const noteWritten = () => {
+    // استبدال متعمّد (استيراد/استرجاع) هو الأساس الجديد حتى لو
+    // revisionه أقل — وإلا كل حفظة عادية بعده تُرفض للأبد.
+    if (options?.allowStaleWrite) lastWrittenRevision = effectiveRevision;
+    else if (effectiveRevision > 0) lastWrittenRevision = Math.max(lastWrittenRevision, effectiveRevision);
+    if (mineToken) lastWrittenToken = mineToken;
+  };
   // PH-05: ما نكتبش فوق نسخة أحدث على القرص. قبل كده أي كتابة من الذاكرة كانت
   // بتطمس ما كتبه جهاز/جلسة تانية، وكان ممكن تضيع آخر شغل.
   // U-002: الاستعادة/الاستيراد المتعمَّد (allowStaleWrite) بيعدّي البوابة دي
@@ -402,7 +523,7 @@ export async function saveToCapacitor(
     try {
       // Band B/U-08: لو الأقسام موجودة فـmeta هي القرص الحالي، والصف
       // القديم مرجع ترحيل قديم ما يتحسبش كاتباً تانياً.
-      const sectionRowsGate = await readSectionRows(conn);
+      const sectionRowsGate = await readSectionMetaRows(conn);
       const metaGate = sectionRowsGate?.find((r: any) => r.section === META_SECTION);
       if (metaGate) {
         const diskToken = String(metaGate.write_token || '');
@@ -410,6 +531,7 @@ export async function saveToCapacitor(
           sessionBaselineSavedAt = mineSavedAt;
           sessionBaselineToken = mineToken;
           baselineFromSave = true;
+          noteWritten();
           return;
         }
         if (diskToken && diskToken !== sessionBaselineToken) {
@@ -438,6 +560,7 @@ export async function saveToCapacitor(
           sessionBaselineSavedAt = mineSavedAt;
           sessionBaselineToken = mineToken;
           baselineFromSave = true;
+          noteWritten();
           return;
         }
         // B1/M-038: توكن قرص مختلف عن أساسنا = كاتب تاني كتب بعدنا،
@@ -461,7 +584,7 @@ export async function saveToCapacitor(
   // Band B/U-08: كتابة تفاضلية — الأقسام المتغيّرة بس تتشفّر وتتكتب.
   if (payload && typeof payload === 'object' && await ensureSectionsTable(conn)) {
     try {
-      const existing = await readSectionRows(conn) || [];
+      const existing = await readSectionMetaRows(conn) || [];
       const existingHash = new Map(existing.map((r: any) => [String(r.section), String(r.section_hash || '')]));
       const rest: any = {};
       for (const [k, v] of Object.entries(payload)) {
@@ -470,6 +593,8 @@ export async function saveToCapacitor(
       const writes: Array<{ section: string; stored: string; hash: string }> = [];
       const deletes: string[] = [];
       let bytesWritten = 0;
+      let serializedBytes = 0;
+      let cachedSections = 0;
       const shardCounts: Record<string, number> = {};
       const SHARD_ROWS = 2000;
       for (const key of SECTION_KEYS) {
@@ -487,11 +612,20 @@ export async function saveToCapacitor(
           const shards = Math.ceil(rowsArr.length / SHARD_ROWS);
           shardCounts[key] = shards;
           for (let i = 0; i < shards; i++) {
-            const plain = JSON.stringify(rowsArr.slice(i * SHARD_ROWS, (i + 1) * SHARD_ROWS));
+            const shardRows = rowsArr.slice(i * SHARD_ROWS, (i + 1) * SHARD_ROWS);
+            const name = `${key}@${i}`;
+            const knownHash = cachedSectionHash(name, shardRows);
+            if (knownHash && existingHash.get(name) === knownHash) {
+              cachedSections++;
+              continue;
+            }
+            const plain = JSON.stringify(shardRows);
+            serializedBytes += plain.length;
             const hash = sectionHash(plain);
-            if (existingHash.get(`${key}@${i}`) === hash) continue;
+            rememberSectionHash(name, shardRows, hash);
+            if (existingHash.get(name) === hash) continue;
             const stored = await encryptSection(plain);
-            writes.push({ section: `${key}@${i}`, stored, hash });
+            writes.push({ section: name, stored, hash });
             bytesWritten += stored.length;
           }
           if (existingHash.has(key)) deletes.push(key);
@@ -501,11 +635,18 @@ export async function saveToCapacitor(
           }
           continue;
         }
-        const plain = JSON.stringify(rowsArr);
-        const hash = sectionHash(plain);
         for (const name of existingHash.keys()) {
           if (new RegExp(`^${key}@\\d+$`).test(name)) deletes.push(name);
         }
+        const knownHash = cachedSectionHash(key, rowsArr);
+        if (knownHash && existingHash.get(key) === knownHash) {
+          cachedSections++;
+          continue;
+        }
+        const plain = JSON.stringify(rowsArr);
+        serializedBytes += plain.length;
+        const hash = sectionHash(plain);
+        rememberSectionHash(key, rowsArr, hash);
         if (existingHash.get(key) === hash) continue;
         const stored = await encryptSection(plain);
         writes.push({ section: key, stored, hash });
@@ -513,6 +654,7 @@ export async function saveToCapacitor(
       }
       if (Object.keys(shardCounts).length) rest.__sectionShards = shardCounts;
       const metaPlain = JSON.stringify({ rest });
+      serializedBytes += metaPlain.length;
       const metaHash = sectionHash(metaPlain);
       if (existingHash.get(META_SECTION) !== metaHash || writes.length) {
         const stored = await encryptSection(metaPlain);
@@ -549,24 +691,54 @@ export async function saveToCapacitor(
         }
         await commit();
       } catch (e) { await rollback(); throw e; }
+      // تحقق بعد الكتابة (مواصفة الحفظ التفاضلي S5): قراءة وصفية
+      // رخيصة بلا blobs — كل قسم مكتوب بصمته وتوكنه على القرص،
+      // وكل محذوف غائب. اختلاف = فشل حفظ صريح يوصل للمستخدم،
+      // لا نجاح صامت. الأساس يتبع القرص (توكننا) قبل الرمي حتى
+      // لا تُقفل الحفظات التالية، والذاكرة ترجع في persist.
+      try {
+        const backRows = await readSectionMetaRows(conn);
+        const back = new Map((backRows || []).map((r: any) => [String(r.section), r]));
+        for (const w of writes) {
+          const r: any = back.get(w.section);
+          if (!r || String(r.section_hash || '') !== w.hash
+            || String(r.write_token || '') !== mineToken) {
+            throw new Error('post-write-verify:' + w.section);
+          }
+        }
+        for (const name of deletes) {
+          if (back.has(name)) throw new Error('post-write-verify:delete:' + name);
+        }
+      } catch (e: any) {
+        sessionBaselineSavedAt = mineSavedAt;
+        sessionBaselineToken = mineToken;
+        baselineFromSave = true;
+        const err = new Error('الحفظ ما اتأكدش على قاعدة الهاتف (التحقق بعد الكتابة اختلف) — اقفل البرنامج وافتحه وراجع آخر عملية قبل ما تكمل شغل.');
+        (err as any).postWriteVerifyFailed = true;
+        throw err;
+      }
       lastDifferentialStats = {
         changedSections: writes.map(w => w.section),
         totalSections: SECTION_KEYS.length + 1,
-        bytesWritten
+        bytesWritten,
+        serializedBytes,
+        cachedSections
       };
       sessionBaselineSavedAt = mineSavedAt;
       sessionBaselineToken = mineToken;
       baselineFromSave = true;
+      noteWritten();
       undecryptableBlobOnDisk = false;
       return;
     } catch (e: any) {
-      if (isKeystoreDecryptError(e)) throw e;
+      if (isKeystoreDecryptError(e) || e?.postWriteVerifyFailed) throw e;
       // فشل الأقسام (بلجن/جدول): المسار القديم صف واحد تحت هو البديل،
       // والمعاملة رجّعت أي كتابة جزئية.
     }
   }
   // U-016: اللي بيتحط على القرص مشفّر بمفتاح Keystore لو متاح؛ لو مش متاح
   // (بلجن قديم/ويب) بنكتب صريحاً بدل ما نرفض الحفظ ونضيّع شغل المحل.
+  if (!jsonStr) jsonStr = JSON.stringify(payload);
   const storedJson = (await encryptTextAtRest(jsonStr).catch(() => null)) || jsonStr;
   let res: any;
   if (options?.allowStaleWrite) {
@@ -616,4 +788,5 @@ export async function saveToCapacitor(
     sessionBaselineToken = mineToken;
     baselineFromSave = true;
   }
+  noteWritten();
 }

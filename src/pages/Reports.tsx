@@ -7,12 +7,13 @@ import { totalExpenses, applyExpensesToProfit } from '../lib/expenses';
 import { movementsForExport } from '../lib/movements';
 import { formatCurrency, formatDate, localDateString } from '../lib/utils';
 import { Download, FileSpreadsheet, FileText } from 'lucide-react';
-import { exportToJSONAsync } from '../db/storage';
+import { exportToJSONAsyncParts } from '../db/storage';
 import { stockReportRows } from '../lib/stockValue';
-import { saveFileOnDevice } from '../lib/saveFile';
+import { saveFileOnDevice, saveFilePartsOnDevice } from '../lib/saveFile';
 import { appAlert } from '../lib/dialogs';
 import { profitGateLocked, useProfitGateLocked, PROFIT_LOCKED_LABEL } from '../lib/profitGate';
 import { buildExcelWorkbook, type ExcelSheetOptions } from '../lib/excelExport';
+import { tryBeginInFlight, endInFlight } from '../lib/duplicateWrite';
 
 // E40: نسخة SheetJS الرسمية (0.20.3) مضمَّنة في src/vendor — نسخة npm 0.18.5
 // وقفت عند ثغرات معروفة ومفيش لها إصلاح على npm.
@@ -64,9 +65,10 @@ export default function Reports() {
   // M-082: قفل كل زر تصدير لحد انتهاء البناء والمشاركة/الإلغاء
   const [exporting, setExporting] = useState<string | null>(null);
   const runExport = (key: string, fn: () => Promise<void> | void) => async () => {
-    if (exporting) return;
+    // E1033: علم الحالة وحده بيقرأ قديمًا في الضغطة المُنتظرة
+    if (!tryBeginInFlight('reports-export')) return;
     setExporting(key);
-    try { await fn(); } finally { setExporting(null); }
+    try { await fn(); } finally { setExporting(null); endInFlight('reports-export'); }
   };
 
   // useMemo مهم هنا فعلياً: totalCost تحديداً تحتوي reduce متداخلاً داخل
@@ -105,7 +107,7 @@ export default function Reports() {
     // PH-24/S2: مسار واحد للهاتف والكمبيوتر. E974: إلغاء المشاركة مش فشل،
     // وفشل إنشاء النسخة نفسها بيطلع تنبيه بدل ما الزر يصمت.
     try {
-      const res = await saveFileOnDevice(`نسخة-احتياطية-${localDateString()}.json`, await exportToJSONAsync());
+      const res = await saveFilePartsOnDevice(`نسخة-احتياطية-${localDateString()}.json`, await exportToJSONAsyncParts());
       if (!res.success && !res.canceled) appAlert('تعذّر تصدير النسخة: ' + (res.message || 'خطأ غير معروف'));
     } catch (e: any) {
       appAlert('تعذّر تصدير النسخة: ' + (e?.message || 'خطأ غير معروف'));

@@ -189,10 +189,25 @@ export interface StockShortage {
   available: number;
   /** المطلوب في المستند */
   required: number;
-  /** وحدات البيع اللي فوق المتاح الموجب — تكلفتها غير معروفة */
+  /** وحدات البيع اللي فوق المتاح الموجب */
   short: number;
   /** الرصيد بعد البيع (سالب) */
   resultingStock: number;
+  /**
+   * PDF-3 (قاعدة اليقين أو التأكد): حقيقة الطبقات وقت التحذير — نفس
+   * استهلاك FIFO اللي هيحصل فعلًا. رصيد 0 وطبقات فائض 10×60 وبيع 1:
+   * التحذير القديم قال «التكلفة غير معروفة» والبيع استهلك 60 معروفة.
+   * الرسالة لازم تطابق النتيجة: معروف/مجهول بالأرقام، وفائض الطبقات
+   * فوق الرصيد مسمّى (محتاج جرد) لا مخفي.
+   */
+  layerQty: number;
+  /** طبقات فوق الرصيد الموجب — تناقض رصيد/طبقات محتاج جرد */
+  surplusLayerQty: number;
+  /** من المطلوب: وحدات هتتغطى بطبقة معروفة التكلفة */
+  knownCoverQty: number;
+  knownCoverCost: number;
+  /** من المطلوب: وحدات تكلفتها غير معروفة فعلًا (طبقة مجهولة أو بلا طبقة) */
+  unknownCoverQty: number;
 }
 
 const num = (v: number) => Math.round(v * 1000) / 1000;
@@ -221,6 +236,22 @@ export function stockShortages(
       .reduce((sum, l) => sum + Number(l.quantity), 0) : 0;
     const available = (Number(product?.currentStock) || 0) - Math.min(Math.max(0, Number(product?.currentStock) || 0), futureQty);
     if (required > available + 0.00001) {
+      // PDF-3: محاكاة استهلاك FIFO نفسه (بلا تعديل) عشان التحذير يقول
+      // اللي هيحصل: طبقة فائض معروفة فوق رصيد صفر هتتستهلك فعلًا.
+      const consumable = sortLayersFifo((layers || []).filter(l => l.productId === productId
+        && Number(l.quantity) > 0
+        && !(/^\d{4}-\d{2}-\d{2}/.test(String(l.date || '')) && String(l.date) > asOf)));
+      const layerQty = consumable.reduce((s, l) => s + Number(l.quantity), 0);
+      let left = required, knownCoverQty = 0, knownCoverCost = 0, unknownCoverQty = 0;
+      for (const l of consumable) {
+        if (left <= 0.00001) break;
+        const take = Math.min(Number(l.quantity), left);
+        if (isKnownUnitCost(l.unitCost, (l as any).costZeroKnown, (l as any).costUnknown)) {
+          knownCoverQty += take; knownCoverCost += take * Number(l.unitCost);
+        } else unknownCoverQty += take;
+        left -= take;
+      }
+      if (left > 0.00001) unknownCoverQty += left;
       out.push({
         productId,
         productName: product?.name || '',
@@ -230,7 +261,12 @@ export function stockShortages(
         // وحدات مجهولة أكتر من اللي اتباعت. النقص = فوق المتاح الموجب (2)،
         // والرصيد بعد البيع (-5) بيتقال لوحده في التحذير.
         short: num(required - Math.max(0, available)),
-        resultingStock: num(available - required)
+        resultingStock: num(available - required),
+        layerQty: num(layerQty),
+        surplusLayerQty: num(Math.max(0, layerQty - Math.max(0, available))),
+        knownCoverQty: num(knownCoverQty),
+        knownCoverCost: Math.round(knownCoverCost * 100) / 100,
+        unknownCoverQty: num(unknownCoverQty)
       });
     }
   }
@@ -240,13 +276,24 @@ export function stockShortages(
 /** نص التحذير اللي بيتعرض للمستخدم قبل ما يكمّل، أو null لو مفيش نقص */
 export function stockShortageWarning(list: StockShortage[]): string | null {
   if (!list.length) return null;
-  const lines = list.map(
-    (s) => `«${s.productName}»: المتاح ${s.available}، المطلوب ${s.required}، الفرق ${s.short} — الرصيد بعد البيع ${s.resultingStock}`
-  );
+  const lines = list.map((s) => {
+    let line = `«${s.productName}»: المتاح ${s.available}، المطلوب ${s.required}، الفرق ${s.short} — الرصيد بعد البيع ${s.resultingStock}`;
+    // PDF-3: الرسالة تطابق الاستهلاك الفعلي بالأرقام — فائض طبقات معروف
+    // فوق الرصيد مش «تكلفة غير معروفة»، والمجهول الحقيقي بس بيتسمى مجهول.
+    if (s.surplusLayerQty > 0.00001) {
+      line += `\n  طبقات التكلفة ${s.layerQty} وحدة، منها فائض ${s.surplusLayerQty} فوق الرصيد — تناقض رصيد/طبقات محتاج جرد.`;
+    }
+    if (s.knownCoverQty > 0.00001) {
+      line += `\n  هيتخصم من الطبقات: ${s.knownCoverQty} وحدة بتكلفة معروفة ${s.knownCoverCost} جنيه.`;
+    }
+    if (s.unknownCoverQty > 0.00001) {
+      line += `\n  ${s.unknownCoverQty} وحدة تكلفتها غير معروفة (مفيش طبقة معروفة تغطيها)، فربحها هيظهر «غير معروف» مش صفر.`;
+    }
+    return line;
+  });
   return (
     `البيع أكتر من المخزون:\n${lines.join('\n')}\n\n` +
     'مسموح، والمخزون هينزل تحت الصفر ويفضل ظاهر «رصيد سالب — محتاج جرد».\n' +
-    'وحدات الفرق تكلفتها غير معروفة (مفيش طبقة استلام تغطيها)، فربحها هيظهر «غير معروف» مش صفر.\n' +
     'لو المخزون ناقص فعلاً: اعمل فاتورة شراء للصنف، أو سجّل بضاعة أول المدة من صفحة المشتريات.\n\n' +
     'تحب تكمل؟'
   );

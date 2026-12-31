@@ -17,13 +17,22 @@
  * الحقيقية برّه الجهاز. النسخة اليومية للاسترجاع على نفس الجهاز بس.
  */
 import { keystoreEncrypt, keystoreDecrypt } from './keystoreBridge';
-import { withIntegrity } from './dataIntegrity';
+import { withIntegrityLegacy } from './dataIntegrity';
+import { stringifyJsonParts, JSON_PART_MAX_CHARS } from './jsonParts';
+import { boundParts } from './chunkedLocalBackup';
 
 export const ENCRYPTED_ENVELOPE_PREFIX = 'AGRIENC1.';
+/** E1029 (بند 12): ظرف مشفّر على أجزاء — كل سطر جزء مستقل بمفتاح
+ * الجهاز، فلا النص الصريح ولا المشفّر بيقعد كاملًا واحدًا في الذاكرة
+ * أو في نداء كتابة واحد. AGRIENC1 القديم لسه بيتفك زي ما هو. */
+export const ENCRYPTED_PARTS_PREFIX = 'AGRIENC2.';
 
 export function isEncryptedEnvelope(text: unknown): boolean {
-  return typeof text === 'string' && text.startsWith(ENCRYPTED_ENVELOPE_PREFIX)
-    && text.length > ENCRYPTED_ENVELOPE_PREFIX.length;
+  return typeof text === 'string'
+    && ((text.startsWith(ENCRYPTED_ENVELOPE_PREFIX)
+      && text.length > ENCRYPTED_ENVELOPE_PREFIX.length)
+      || (text.startsWith(ENCRYPTED_PARTS_PREFIX)
+        && text.length > ENCRYPTED_PARTS_PREFIX.length));
 }
 
 /**
@@ -64,9 +73,35 @@ export function getEncryptionWarning(): EncryptionWarning | null {
   } catch { return null; }
 }
 
+/**
+ * E1029: تشفير أجزاء نصية كل جزء لوحده — أجزاء صريحة صغيرة كفاية
+ * إن المشفّر base64 بتاعها يفضل تحت حد الجزء حتى لو عربي كله.
+ * أي جزء يفشل = null كله، مفيش نص صريح بديل من هنا.
+ */
+export async function encryptTextPartsAtRest(parts: string[]): Promise<string[] | null> {
+  const plainParts = boundParts(parts, 90000);
+  const out: string[] = [];
+  for (let i = 0; i < plainParts.length; i++) {
+    const ct = await keystoreEncrypt(plainParts[i]).catch(() => null);
+    if (!ct) return null;
+    out.push((i === 0 ? ENCRYPTED_PARTS_PREFIX : '\n') + ct);
+  }
+  return out;
+}
+
 /** يفك ظرفاً مشفّراً — null لو المفتاح مش على الجهاز ده أو النص معدَّل */
 export async function decryptTextAtRest(envelope: string): Promise<string | null> {
   if (!isEncryptedEnvelope(envelope)) return null;
+  if (envelope.startsWith(ENCRYPTED_PARTS_PREFIX)) {
+    const lines = envelope.slice(ENCRYPTED_PARTS_PREFIX.length).split('\n').filter(Boolean);
+    const plain: string[] = [];
+    for (const line of lines) {
+      const part = await keystoreDecrypt(line).catch(() => null);
+      if (part == null) return null;
+      plain.push(part);
+    }
+    return plain.join('');
+  }
   return keystoreDecrypt(envelope.slice(ENCRYPTED_ENVELOPE_PREFIX.length)).catch(() => null);
 }
 
@@ -84,7 +119,7 @@ export async function readStoredText(stored: string): Promise<string | null> {
  * حالة التفعيل نفسها (مفعّل/النوع/الانتهاء) بتفضل عشان الاسترجاع على نفس
  * الجهاز ما يقفلش المحل؛ الكود نفسه مش بيتنسخ داخلياً. */
 const SECRET_KEYS = new Set([
-  'licenseCode', 'pendingLicenseCode', 'appLockPinHash', 'profitPassword', 'profitRecoveryHash', 'inviteCode',
+  'licenseCode', 'pendingLicenseCode', 'appLockPinHash', 'profitPassword', 'profitRecoveryHash', 'inviteCode', 'lastMobileBackupPasswordHash',
   'inviteCodeLocal', 'deviceKey', 'agri-device-key'
 ]);
 
@@ -142,7 +177,7 @@ export function scrubInternalBackupJson(jsonStr: string): string {
     delete scrubbed.deviceState.inviteCodeLocal;
   }
   delete scrubbed.integrityHash;
-  return JSON.stringify(withIntegrity(scrubbed), null, 2);
+  return JSON.stringify(withIntegrityLegacy(scrubbed), null, 2);
 }
 
 /**
@@ -155,6 +190,33 @@ export function scrubInternalBackupJson(jsonStr: string): string {
  * لو المفتاح ضاع النسخة المشفّرة ما بتتفكش — نسخة الإنقاذ الحقيقية برّه
  * الجهاز هي تصدير المالك الشامل، وده موثّق في رسالة الإنقاذ.
  */
+/** تجريد أسرار كائن نسخة داخلية وختمه — بلا تحويله لنص كامل */
+export function scrubInternalBackupObject(data: any): any {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const scrubbed = scrubValue(data, collectSecretValues(data));
+  if (scrubbed.deviceState && typeof scrubbed.deviceState === 'object') {
+    delete scrubbed.deviceState.lockAttempts;
+    delete scrubbed.deviceState.profitAttempts;
+    delete scrubbed.deviceState.inviteCodeLocal;
+  }
+  delete scrubbed.integrityHash;
+  return withIntegrityLegacy(scrubbed);
+}
+
+/**
+ * E1029 (بند 12): حماية نسخة داخلية على أجزاء حقيقية — تجريد،
+ * تسلسل أجزاء، وتشفير كل جزء بمفتاح الجهاز لو متاح. بلا مفتاح:
+ * أجزاء مجرّدة صريحة بتحذير مسجل (نفس سياسة protectInternalBackupJson).
+ */
+export async function protectInternalBackupParts(data: any): Promise<string[]> {
+  const scrubbed = scrubInternalBackupObject(data);
+  const innerParts = stringifyJsonParts(scrubbed, JSON_PART_MAX_CHARS);
+  const encrypted = await encryptTextPartsAtRest(innerParts).catch(() => null);
+  if (encrypted) { clearEncryptionWarning(); return encrypted; }
+  noteEncryptionUnavailable('internal-backup');
+  return innerParts;
+}
+
 export async function protectInternalBackupJson(jsonStr: string): Promise<string> {
   const scrubbed = scrubInternalBackupJson(jsonStr);
   const encrypted = await encryptTextAtRest(scrubbed).catch(() => null);

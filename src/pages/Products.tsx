@@ -37,12 +37,16 @@ export default function Products() {
   const [editing, setEditing] = useState<Product | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [quickName, setQuickName] = useState('');
+  // E1033: مفتاح نموذج الإضافة — يتولّد عند فتح النموذج ولا يتجدد بعد النجاح،
+  // فالضغطة التانية المُنتظرة بنفس المفتاح ما تسجّلش سجلًا تانيًا.
+  const [formRequestId, setFormRequestId] = useState(() => crypto.randomUUID());
+  const [quickRequestId, setQuickRequestId] = useState(() => crypto.randomUUID());
   const [quickPrice, setQuickPrice] = useState(0);
   const quickAdd = () => {
     if (!quickName.trim()) { appAlert('أدخل اسم الصنف'); return; }
     if (!(quickPrice > 0)) { appAlert('أدخل سعر البيع'); return; }
-    const saved = addProduct({ ...emptyForm, name: quickName.trim(), salePrice: quickPrice });
-    if (saved === true) { setQuickName(''); setQuickPrice(0); }
+    const saved = addProduct({ ...emptyForm, name: quickName.trim(), salePrice: quickPrice, requestId: quickRequestId });
+    if (saved === true) { setQuickName(''); setQuickPrice(0); setQuickRequestId(crypto.randomUUID()); }
   };
 
   const filtered = data.products.filter(p =>
@@ -53,12 +57,14 @@ export default function Products() {
   const focusId = useFocusRecord(filtered.map(p => p.id), setVisibleCount);
 
   const openAdd = () => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(null);
     setForm(emptyForm);
     setShowForm(true);
   };
 
   const openEdit = (p: Product) => {
+    setFormRequestId(crypto.randomUUID());
     setEditing(p);
     setForm({
       name: p.name,
@@ -101,7 +107,7 @@ export default function Products() {
       appAlert('الحد الأدنى للمخزون مايكونش بالسالب');
       return;
     }
-    const saved = editing ? updateProduct(editing.id, form) : addProduct(form);
+    const saved = editing ? updateProduct(editing.id, { ...form, requestId: formRequestId } as any) : addProduct({ ...form, requestId: formRequestId });
     if (saved !== true) return; // M-006: duplicate يفضل النموذج مفتوحًا
     setShowForm(false);
   };
