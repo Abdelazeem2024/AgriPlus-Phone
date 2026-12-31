@@ -1,0 +1,14 @@
+# نهايات الأسطر ثابتة مهما كانت طريقة الرفع/الاستنساخ: بصمات السلامة وحراس
+# النصوص بتقارن بايت ببايت، وCRLF على ويندوز كان يقلبها حمراء بلا عيب منتج.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.keystore binary
+*.p12 binary
+*.apk binary

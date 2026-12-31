@@ -26,7 +26,15 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '../..');
-const read = (f: string) => fs.readFileSync(path.join(root, f), 'utf8');
+// ملف مخفي جديد (.gitattributes) سقط عند رفع الحزمة من الويب في CI 1.7.57
+// فانهار الحارس بـENOENT خام لا يسمّي السبب ولا الحل. أي ملف مفقود هنا
+// يفشل برسالة تسمّيه وتسمّي طريق رفعه، لا بخطأ نظام ملفات.
+const read = (f: string) => {
+  const p = path.join(root, f);
+  assert.ok(fs.existsSync(p),
+    `الملف «${f}» مفقود من المستودع — الملفات المخفية (التي تبدأ بنقطة) قد تسقط عند رفع الحزمة من الويب. ارفعه وحده بمساره الكامل «${f}» (إنشاء ملف جديد بهذا المسار في GitHub) ثم أعد البناء`);
+  return fs.readFileSync(p, 'utf8');
+};
 
 // ١) قنابل التاريخ
 const INJECTED_NOW = new Set(['e136-update-gate.ts']);
@@ -36,6 +44,11 @@ for (const f of fs.readdirSync(here).filter(x => /^e\d+.*\.ts$/.test(x))) {
   const bomb = text.match(/\b(?:future|FUTURE|futureDay)\s*=\s*'\d{4}-\d{2}-\d{2}/);
   assert.ok(!bomb, `${f}: تاريخ مستقبل ثابت «${bomb?.[0]}» — لازم نسبي لليوم وإلا يفرغ/يقلب أحمر مع مرور الوقت`);
 }
+
+// ١ب) جرد الملفات المخفية: كل ملف يبدأ بنقطة في الشجرة لازم يكون في
+// المستودع — سقوط أي واحد عند الرفع يفشل هنا باسمه وطريق رفعه.
+for (const hidden of ['.gitattributes', '.gitignore', '.nvmrc', '.oxlintrc.json',
+  'android/.gitignore', 'android/app/.gitignore']) read(hidden);
 
 // ٢) مسارات التشغيل
 const wf = read('.github/workflows/build-android.yml');
@@ -49,7 +62,7 @@ assert.ok(/TZ:\s*Africa\/Cairo/.test(wf), 'TZ القاهرة على خطوة ا�
 const manifest = JSON.parse(read('electron/integrity-manifest.json'));
 for (const [k, v] of Object.entries(manifest)) {
   const p = fs.existsSync(path.join(root, k)) ? k : 'electron/' + k;
-  const h = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, p))).digest('hex');
+  const h = crypto.createHash('sha256').update(read(p)).digest('hex');
   assert.strictEqual(h, v, `integrity-manifest: بصمة ${k} مطابقة للملف الحالي (شغّل npm run integrity:source)`);
 }
 

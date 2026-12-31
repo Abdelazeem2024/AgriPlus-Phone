@@ -62,6 +62,7 @@ e1035-final-adversarial-archive-differential.ts
 e1036-ci-parity-future-failures.ts
 e1037-red-guards-adjudication.ts
 e1038-archive-review-1756.ts
+e1039-hidden-file-drop-named.ts
 e104-deleted-invoice-movements.ts
 e105-product-delete-guard.ts
 e106-customer-delete-guard.ts
