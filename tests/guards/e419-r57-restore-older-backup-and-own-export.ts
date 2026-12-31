@@ -33,8 +33,8 @@ const storage: any = await import('../../src/db/storage');
 const integrity: any = await import('../../src/lib/dataIntegrity');
 
 // ── ١) التصدير نفسه: الأسرار بتتشال والبصمة سليمة على المحتوى المجرَّد ──
-const d1 = storage.loadData();
-d1.customers.push(cust('c2', 'حفظ أول'));
+// بند 6: المختوم مجمّد — الإضافة بنسخ-عند-الكتابة زي المتجر
+const d1 = { ...storage.loadData(), customers: [...storage.loadData().customers, cust('c2', 'حفظ أول')] };
 assert.strictEqual(await storage.saveData(d1), true, 'حفظ أول');
 const exported = storage.exportToJSON();
 const exp: any = JSON.parse(exported);
@@ -47,8 +47,7 @@ assert.strictEqual(integrity.verifyIntegrity(exp), 'ok',
 
 // ── ٢) عملية تانية بعد التصدير (إصدار أحدث على القرص) ──
 await new Promise(r => setTimeout(r, 15));
-const d2 = storage.loadData();
-d2.customers.push(cust('c3', 'حفظ تاني'));
+const d2 = { ...storage.loadData(), customers: [...storage.loadData().customers, cust('c3', 'حفظ تاني')] };
 assert.strictEqual(await storage.saveData(d2), true, 'حفظ تاني');
 const diskRev = storage.loadData().revision;
 assert.ok(diskRev > Number(exp.revision), `القرص أحدث من الملف المصدَّر (${diskRev} > ${exp.revision})`);

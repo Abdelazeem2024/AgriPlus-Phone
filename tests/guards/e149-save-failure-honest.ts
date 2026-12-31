@@ -60,7 +60,7 @@ await app.act(async () => {
   await new Promise(r => setTimeout(r, 40));
 });
 (W().JSON as any).stringify = realStringify;
-assert.ok(alerts.some(a => /تعذّر حفظ البيانات/.test(a)),
+assert.ok(alerts.some(a => /تعذّر الحفظ|تعذّر حفظ البيانات/.test(a)),
   'المتجر بيعرّف المستخدم إن الحفظ فشل، التنبيهات: ' + JSON.stringify(alerts.slice(0, 2)));
 await app.unmount();
 

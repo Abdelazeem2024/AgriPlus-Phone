@@ -23,7 +23,7 @@ assert.ok(/resolveImportedLicense/.test(storage), 'وترخيص الملف بي�
 
 // ── ٣) تعيين رقم سري بيفعّل القفل، والرقم المتعيَّن بيفتح القفل ──
 const settings = read('src/pages/Settings.tsx');
-assert.ok(/hashPin\(lockPin\)[\s\S]{0,80}appLockPinHash: h, biometricLockEnabled: true/.test(settings),
+assert.ok(/hashPin\(lockPin\)[\s\S]{0,120}appLockPinHash: \w+, biometricLockEnabled: true/.test(settings),
   'تعيين رقم سري بيفعّل القفل معاه');
 assert.ok(/تم تعيين الرقم السري البديل، والقفل بقى شغال/.test(settings),
   'والرسالة بتقول للمستخدم إن القفل بقى شغال');

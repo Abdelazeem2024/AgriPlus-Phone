@@ -25,7 +25,8 @@ assert.ok(/أكبر من الرصيد/.test(String(rows1[0].status)),
 
 // ── ٢) طبقة بتاريخ مستقبلي ──────────────────────────────────────────────
 const p2 = prod('p2', 5);
-const l2 = [{ id: 'f1', productId: 'p2', quantity: 5, unitCost: 60, date: '2027-06-01', createdAt: now }] as any;
+const futureDay = (() => { const d = new Date(); d.setDate(d.getDate() + 180); return d.toISOString().slice(0, 10); })(); // نسبي: الثابت كان يقلب أحمر بعد مروره
+const l2 = [{ id: 'f1', productId: 'p2', quantity: 5, unitCost: 60, date: futureDay, createdAt: now }] as any;
 const rows2 = stockReportRows([p2], l2);
 assert.strictEqual(rows2[0].value, 0,
   `طبقة بتاريخ مستقبلي مش على الرف — القيمة لازم تكون ٠ زي كارت الداشبورد، طلعت ${rows2[0].value}`);

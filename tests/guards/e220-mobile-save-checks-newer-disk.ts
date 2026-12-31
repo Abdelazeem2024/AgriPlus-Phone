@@ -14,8 +14,12 @@ import { readFileSync } from 'node:fs';
 import { decideSave, SAVE_REFUSED_MESSAGE } from '../../src/lib/saveBaseline';
 
 const src = readFileSync(new URL('../../src/db/capacitorDb.ts', import.meta.url), 'utf8');
-const start = src.indexOf('export async function saveToCapacitor');
+// بند 6: جسم الحفظ انتقل لـsaveToCapacitorData (كائن مختوم بلا نص كامل)
+// E1037: الحفظ بقى wrapper متسلسل + inner — الجسم الفعلي في inner
+const start = src.indexOf('async function saveToCapacitorDataInner');
 assert.ok(start >= 0, 'دالة الحفظ موجودة');
+assert.ok(/export function saveToCapacitorData[\s\S]{0,300}capacitorSaveTail\.then/.test(src),
+  'والغلاف بيسلسل الحفظات بترتيب النداء');
 const nextExport = src.indexOf('\nexport ', start + 10);
 const fn = src.slice(start, nextExport === -1 ? undefined : nextExport);
 assert.ok(/SELECT json_blob FROM app_data/.test(fn), 'بيقرا اللي على القرص قبل الكتابة');

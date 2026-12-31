@@ -75,6 +75,8 @@ assert.ok(ownerExport.includes('AGRI2.SECRETCODE'), 'تصدير المالك ا�
 const mobileExport: any = await import('../../src/lib/mobileExport');
 const files = new Map<string, string>();
 mobileExport.mobileBackupFs.writeFile = async (o: any) => { files.set(o.path, o.data); };
+mobileExport.mobileBackupFs.appendFile = async (o: any) => { files.set(o.path, (files.get(o.path) || '') + o.data); };
+mobileExport.mobileBackupFs.rename = async (o: any) => { files.set(o.to, files.get(o.from)); files.delete(o.from); };
 mobileExport.mobileBackupFs.readFile = async (o: any) => ({ data: files.get(o.path) });
 mobileExport.mobileBackupFs.readdir = async () => ({ files: [...files.keys()].map(name => ({ name: name.split('/').pop() })) });
 mobileExport.mobileBackupFs.deleteFile = async (o: any) => { files.delete(o.path); };

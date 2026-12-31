@@ -24,13 +24,15 @@ W().alert = (m: string) => { alerts.push(String(m)); };
 W().confirm = () => true;
 const app = await renderApp();
 const ctx: any = app.ctx();
+let retSeq = 0;
 const ret = async (quantity: number, refundAmount: number) => {
   alerts.length = 0;
   let ok: any = 'not-called';
   await app.act(async () => {
     ok = ctx.addReturn({ invoiceId: 'inv1', customerId: 'c1', customerName: 'عميل', date: '2026-12-05',
       items: [{ productId: 'p1', productName: 'صنف', quantity, unitPrice: 100, total: 100 * quantity, lineIndex: 0 }],
-      subtotal: 100 * quantity, total: 100 * quantity, refundAmount, notes: '' } as any);
+      subtotal: 100 * quantity, total: 100 * quantity, refundAmount, notes: '' } as any,
+      { requestId: 'e393-ret-' + (++retSeq) });
     await new Promise(r => setTimeout(r, 30));
   });
   return { ok, alerts: [...alerts] };

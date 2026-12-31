@@ -113,17 +113,24 @@ for (const mode of ['plain', 'encrypted', 'plain-json'] as const) {
     /كلمة سر/, 'مشفر بلا كلمة سر برنامج: رفض');
 }
 
-// ── U-24: تلقائي بلا كلمة سر = بلا ملف؛ فشل تشفير داخلي = تحذير مسجل ──
+// ── U-24 + قرار المالك 2026-12-31: تلقائي بلا كلمة سر = عادي كامل
+// مع تنبيه؛ وفشل تشفير داخلي = تحذير مسجل ──
 {
   const writes: string[] = [];
   const orig = { ...mobileExport.mobileBackupFs };
-  mobileExport.mobileBackupFs.writeFile = async (o: any) => { writes.push(o.path); };
-  mobileExport.mobileBackupFs.readFile = async () => ({ data: '' });
-  mobileExport.mobileBackupFs.readdir = async () => ({ files: [] });
-  mobileExport.mobileBackupFs.deleteFile = async () => {};
-  const refused = await mobileExport.autoBackupMobileIfNeeded('{}', '2026-12-29', undefined);
-  assert.strictEqual(refused.ok, false, 'تلقائي بلا كلمة سر مرفوض');
-  assert.strictEqual(writes.length, 0, 'ولا ملف صريح اتكتب');
+  const fsStore = new Map<string, string>();
+  mobileExport.mobileBackupFs.writeFile = async (o: any) => { writes.push(o.path); fsStore.set(o.path, String(o.data)); };
+  mobileExport.mobileBackupFs.appendFile = async (o: any) => { fsStore.set(o.path, (fsStore.get(o.path) || '') + String(o.data)); };
+  mobileExport.mobileBackupFs.rename = async (o: any) => { fsStore.set(o.to, fsStore.get(o.from) || ''); fsStore.delete(o.from); };
+  mobileExport.mobileBackupFs.readFile = async (o: any) => ({ data: fsStore.get(o.path) ?? '' });
+  mobileExport.mobileBackupFs.readdir = async () => ({ files: [...fsStore.keys()].map(name => ({ name: name.split('/').pop() })) });
+  mobileExport.mobileBackupFs.deleteFile = async (o: any) => { fsStore.delete(o.path); };
+  const plain = await mobileExport.autoBackupMobileIfNeeded('{}', '2026-12-29', undefined);
+  assert.strictEqual(plain.ok, true, 'تلقائي بلا كلمة سر: عادي بقرار المالك');
+  assert.strictEqual(plain.plainWithoutPassword, true, 'ومعلّم عادي');
+  assert.ok(String(plain.message).includes('من غير كلمة مرور'), 'وتنبيه صريح');
+  assert.ok([...fsStore.keys()].some(k => k.endsWith('backup-2026-12-29.json')),
+    'والملف النهائي اتكتب ذريًا');
   Object.assign(mobileExport.mobileBackupFs, orig);
   atRest.noteEncryptionUnavailable('guard');
   assert.ok(atRest.getEncryptionWarning()?.message.includes('Keystore'),

@@ -75,6 +75,10 @@ assert.deepStrictEqual(broad.map(r => `${r.tag}:${r.path}`), [],
 
 // ── ب) مسار كل موديول بيصدّر ملفاته لازم يبدأ بمجلد التطبيق ──────────────
 const expSrc = readFileSync('src/lib/mobileExport.ts', 'utf8');
+// E1037: المؤقت مشتق من اسم اليومية جوه AgriPlus-Backups بالحرف
+assert.ok(/const filename = `AgriPlus-Backups\//.test(expSrc)
+  && /const tempFilename = filename \+ '\.tmp'/.test(expSrc),
+  'مسار اليومية ومؤقتها جوه AgriPlus-Backups');
 const dirMatch = /export const EXPORT_DIR = '([^']+)'/.exec(expSrc);
 assert.ok(dirMatch, 'مجلد التصدير معرّف في mobileExport.ts (EXPORT_DIR)');
 const EXPORT_DIR_VALUE = dirMatch![1];
@@ -84,7 +88,7 @@ for (const file of ['src/lib/saveFile.ts', 'src/lib/pdf.ts', 'src/lib/mobileExpo
     const pm = /path:\s*([^,\n]+)/.exec(blk[1]);
     if (!pm) continue;
     const raw = pm[1].trim().replace(/`/g, '');
-    if (raw === 'filename') continue; // مسار متغيّر — بيتقاس سلوكيًا في (ج) لو نقطة الحقن موجودة
+    if (raw === 'filename' || raw === 'tempFilename') continue; // مسار متغيّر — بيتقاس سلوكيًا في (ج) لو نقطة الحقن موجودة
     const literal = raw.replace(/\$\{EXPORT_DIR\}/g, EXPORT_DIR_VALUE + '/').replace(/\$\{[^}]*\}/g, 'X');
     assert.ok(literal.startsWith(EXPORT_DIR_VALUE + '/') || literal.startsWith('shared/'),
       `مسار التصدير في ${file} لازم يبدأ بمجلد التطبيق (${EXPORT_DIR_VALUE}/ أو shared/) — طلع: ${literal}`);

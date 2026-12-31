@@ -61,8 +61,8 @@ await run('D', async ctx => {
   await ctx.addStockReceipt(receipt(5, 100));
   await ctx.addInvoice(sale(2));
   const inv = (savedData().invoices[0] as any).id;
-  await ctx.addReturn(custReturn(inv, 1, 0));
-  await ctx.addReturn(custReturn(inv, 1, 0));
+  await ctx.addReturn(custReturn(inv, 1, 0), { requestId: 'e360-d-ret-1' });
+  await ctx.addReturn(custReturn(inv, 1, 0), { requestId: 'e360-d-ret-2' });
   await fixCost(ctx, 120);
 });
 await run('E', async ctx => {

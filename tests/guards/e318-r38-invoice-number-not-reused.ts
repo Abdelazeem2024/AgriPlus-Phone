@@ -19,11 +19,14 @@ storage.restoreMemoryCache(null as any);
 const app = await renderApp();
 const store = app.ctx() as any;
 
+let mkSeq = 0;
 const mk = async (date = '2026-12-14') => {
   await app.act(async () => {
+    // E1037: كل فاتورة نموذج جديد بمفتاحه — المتطابقة المقصودة تعدّي
     store.addInvoice({ customerId: 'c1', customerName: 'عميل', date,
       items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 100, total: 100 }],
-      subtotal: 100, discount: 0, total: 100, notes: '' } as any);
+      subtotal: 100, discount: 0, total: 100, notes: '' } as any,
+      0, { requestId: 'e318-inv-' + (++mkSeq) });
   });
   const d: any = savedData();
   return d.invoices[d.invoices.length - 1];

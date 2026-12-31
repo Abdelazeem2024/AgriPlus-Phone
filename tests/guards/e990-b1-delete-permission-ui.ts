@@ -143,6 +143,6 @@ for (const page of ['Customers', 'Products', 'Collections', 'CustomerReturns',
   assert.ok(!backdrop.includes('onClick'), `M-045: خلفية ${page} ما تقفلش النموذج`);
 }
 const mobileExport = read('src/lib/mobileExport.ts');
-assert.ok(mobileExport.includes('encodeBackupEnvelope') && mobileExport.includes("kind: 'auto'"), 'Band B/U-06: اليومية شاملة مشفرة بكلمة سر البرنامج قبل الكتابة');
+assert.ok(mobileExport.includes('encodeBackupEnvelopeParts') && mobileExport.includes("kind: plain ? 'plain' : 'auto'"), 'Band B/U-06: اليومية شاملة مشفرة بكلمة سر البرنامج قبل الكتابة (وعادية معلنة بلا كلمة)');
 
 console.log('PASS e990 B1: حذف فاتورة/استلام يخلي النسخة قابلة للاسترجاع · إذن مستندات يطلب · تقليم قبل كتابة ما قبل التحديث · نصوص صادقة وخلفية ما تضيّعش إدخال');

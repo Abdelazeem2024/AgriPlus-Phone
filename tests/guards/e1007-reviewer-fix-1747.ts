@@ -104,22 +104,49 @@ await assertAutoSealed(await storage.exportBackupFile('auto', { data: seedData()
 {
   const writes = new Map<string, string>();
   const orig = { ...mobileExport.mobileBackupFs };
+  // محاكاة نظام ملفات كاملة بمعنى Capacitor: الكتابة الذرية الحالية
+  // (مؤقت + appendFile بالأجزاء + تحقق + rename للنهائي) لازم تتمثل
+  // كلها، وإلا وقعت append/rename على التنفيذ الحقيقي غير المتاح هنا.
   mobileExport.mobileBackupFs.writeFile = async (o: any) => { writes.set(o.path, o.data); };
-  mobileExport.mobileBackupFs.readFile = async (o: any) => ({ data: writes.get(o.path) || '' });
-  mobileExport.mobileBackupFs.readdir = async () => ({ files: [] });
-  mobileExport.mobileBackupFs.deleteFile = async () => {};
+  mobileExport.mobileBackupFs.appendFile = async (o: any) => {
+    writes.set(o.path, (writes.get(o.path) ?? '') + o.data);
+  };
+  mobileExport.mobileBackupFs.readFile = async (o: any) => {
+    if (!writes.has(o.path)) throw new Error(`readFile: ${o.path} غير موجود`);
+    return { data: writes.get(o.path) };
+  };
+  mobileExport.mobileBackupFs.readdir = async (o: any) => ({
+    files: [...writes.keys()]
+      .filter(p => p.startsWith(`${o.path}/`))
+      .map(p => ({ name: p.slice(o.path.length + 1) }))
+  });
+  mobileExport.mobileBackupFs.deleteFile = async (o: any) => {
+    if (!writes.delete(o.path)) throw new Error(`deleteFile: ${o.path} غير موجود`);
+  };
+  mobileExport.mobileBackupFs.rename = async (o: any) => {
+    if (!writes.has(o.from)) throw new Error(`rename: ${o.from} غير موجود`);
+    writes.set(o.to, writes.get(o.from)!);
+    writes.delete(o.from);
+  };
   const complete = JSON.stringify(await storage.buildCompleteBackupAsync(seedData()));
   const res = await mobileExport.autoBackupMobileIfNeeded(complete, '2026-12-29', profitHash);
   assert.strictEqual(res.ok, true, `يومية: اتعملت (${res.message || ''})`);
   assert.strictEqual(writes.size, 1, 'يومية: ملف واحد');
+  assert.ok(![...writes.keys()].some(p => p.endsWith('.tmp')),
+    'يومية: لا مؤقت باقي بعد إعادة التسمية للنهائي');
   await assertAutoSealed([...writes.values()][0], 'يومية');
-  // بلا كلمة / افتراضية: رفض وبلا أي ملف صريح
+  // بلا كلمة: عادية كاملة معلنة (قرار المالك 2026-12-31)؛
+  // افتراضية: رفض — كلمة معروفة ما تشفّرش أبدًا وبلا ملف
   writes.clear();
   const noPw = await mobileExport.autoBackupMobileIfNeeded(complete, '2026-12-30', undefined);
-  assert.strictEqual(noPw.ok, false, 'يومية بلا كلمة سر: رفض');
+  assert.strictEqual(noPw.ok, true, 'يومية بلا كلمة سر: عادية بقرار المالك');
+  assert.strictEqual(noPw.plainWithoutPassword, true, 'ومعلّمة عادية');
+  assert.ok(String(noPw.message).includes('من غير كلمة مرور'), 'وتنبيه صريح');
+  assert.strictEqual(writes.size, 1, 'يومية عادية: ملف واحد نهائي');
+  writes.clear();
   const defaultHash = await passwordLib.hashPassword('1234');
   const defPw = await mobileExport.autoBackupMobileIfNeeded(complete, '2026-12-30', defaultHash);
-  assert.strictEqual(defPw.ok, false, 'يومية بكلمة افتراضية: رفض زي الغياب');
+  assert.strictEqual(defPw.ok, false, 'يومية بكلمة افتراضية: رفض');
   assert.strictEqual(writes.size, 0, 'يومية مرفوضة: ولا ملف اتكتب');
   Object.assign(mobileExport.mobileBackupFs, orig);
 }

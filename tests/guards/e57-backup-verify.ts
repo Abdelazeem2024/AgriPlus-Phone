@@ -20,18 +20,26 @@ assert.strictEqual(verifyBackupJson('{"customers":[]}').ok, false, 'نسخة ب�
 
 const { mobileBackupFs, autoBackupMobileIfNeeded } = await import('../../src/lib/mobileExport');
 let stored = '';
-mobileBackupFs.writeFile = async (o: any) => { stored = String(o.data); return { uri: 'x' }; };
-mobileBackupFs.readFile = async () => ({ data: stored });
-mobileBackupFs.readdir = async () => ({ files: [] });
+const fsStore = new Map<string, string>();
+mobileBackupFs.writeFile = async (o: any) => { fsStore.set(o.path, String(o.data)); return { uri: 'x' }; };
+mobileBackupFs.appendFile = async (o: any) => { fsStore.set(o.path, (fsStore.get(o.path) || '') + String(o.data)); };
+mobileBackupFs.rename = async (o: any) => { stored = fsStore.get(o.from) || ''; fsStore.set(o.to, stored); fsStore.delete(o.from); };
+mobileBackupFs.deleteFile = async (o: any) => { fsStore.delete(o.path); };
+mobileBackupFs.readFile = async (o: any) => ({ data: fsStore.get(o.path) ?? stored });
+mobileBackupFs.readdir = async () => ({ files: [...fsStore.keys()].map(name => ({ name: name.split('/').pop() })) });
 
-// Band B/U-06+U-24: التلقائية مشفرة بكلمة سر البرنامج؛ بلا كلمة سر
-// رفض مسمى وبلا ملف، وبكلمة سر تنجح وتتقرأ راجعة وتتحقق سلامتها.
+// Band B/U-06+U-24 + قرار المالك 2026-12-31: بكلمة سر مشفرة بيها؛
+// بلا كلمة سر تُحفظ عادية كاملة مع تنبيه صريح، وبكلمة سر تنجح
+// وتتقرأ راجعة وتتحقق سلامتها.
 const { hashPassword } = await import('../../src/lib/password');
 const profitHash = await hashPassword('سر-المحل-12345');
 const noPw = await autoBackupMobileIfNeeded(valid, '2026-12-12', undefined);
-assert.strictEqual(noPw.ok, false, 'بلا كلمة سر برنامج: رفض');
-assert.ok(String(noPw.message).includes('كلمة سر'), 'رفض مسمى');
-assert.strictEqual(stored, '', 'ولا ملف صريح اتكتب');
+assert.strictEqual(noPw.ok, true, 'بلا كلمة سر: عادية بقرار المالك');
+assert.strictEqual(noPw.plainWithoutPassword, true, 'ومعلّمة عادية بلا كلمة');
+assert.ok(String(noPw.message).includes('من غير كلمة مرور'), 'وتنبيه صريح للعميل');
+const { decodeBackupEnvelope } = await import('../../src/lib/backupEnvelope');
+assert.ok(JSON.parse((await decodeBackupEnvelope(stored)).innerJson).customers[0].name === 'عميل',
+  'والعادية كاملة حرفيًا بعد فك الغلاف');
 const okRes = await autoBackupMobileIfNeeded(valid, '2026-12-12', profitHash);
 assert.strictEqual(okRes.ok, true, 'نسخة سليمة مشفرة تنجح');
 assert.ok(stored.includes('agri-plus-backup') && !stored.includes('عميل'), 'الملف غلاف مشفر مش صريح');

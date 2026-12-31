@@ -462,7 +462,7 @@ capDb.capacitorDbIo.getConnection = async () => ({
   assert.strictEqual(storage.loadData().customers[0].name, 'عميل قبل المسح',
     'Band B: بيانات قبل المسح رجعت فعلاً');
   const storageSrc = read('src/db/storage.ts');
-  assert.ok(storageSrc.includes("encodeBackupEnvelope(innerJson, { kind: 'auto', profitHash })"),
+  assert.ok(storageSrc.includes("encodeBackupEnvelopeParts(innerParts, { kind: 'auto', profitHash })"),
     'Band B: writeSafetyBackup بيشفر بكلمة سر البرنامج');
 }
 

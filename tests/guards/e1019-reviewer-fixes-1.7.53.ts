@@ -11,7 +11,8 @@ const storage = src('src/db/storage.ts');
 const app = src('src/store/AppContext.tsx');
 
 // 1) قسم التسويات ضمن أقسام الاستيراد المحفوظة عند الغياب
-ok(/'expenses', 'customerSettlements'/.test(storage), 'missing settlements section kept, not wiped');
+const importBlock = storage.slice(storage.indexOf('const IMPORT_SECTIONS'), storage.indexOf('const keptSections'));
+ok(importBlock.includes("'customerSettlements'"), 'settlements inside IMPORT_SECTIONS itself (behavior: e1021)');
 // زوج كلمة الأرباح/تجزئة الاسترجاع لا ينفصل عند حفظ كلمة الجهاز
 ok(storage.includes('delete mergedSettings.profitRecoveryHash'), 'recovery hash pair kept together');
 

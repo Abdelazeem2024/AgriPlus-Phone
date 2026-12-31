@@ -21,11 +21,12 @@ Math.random = () => 0.5;
 const app = await renderApp();
 for (let i = 0; i < 3; i++) {
   await app.act(async () => {
+    // E1037: ثلاث فواتير متطابقة مقصودة = ثلاثة نماذج بمفاتيح مختلفة
     app.ctx().addInvoice({
       customerId: 'c1', customerName: 'عميل',
       items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 20, total: 20 }],
       subtotal: 20, discount: 0, total: 20, notes: '', date: '2026-12-12'
-    });
+    }, 0, { requestId: 'e27-inv-' + i });
   });
 }
 const invoices = savedData().invoices;

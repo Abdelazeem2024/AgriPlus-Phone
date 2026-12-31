@@ -36,7 +36,9 @@ const invoice = (date: string) => ({
 });
 
 // ── ١) تاريخ قريب في المستقبل ⇒ تحذير، و«إلغاء» مايحفظش ──
-const future = '2027-03-01';
+// نسبي دائماً (الثابت كان يقلب أحمر بعد مروره) + بعيد خارج المدى نسبياً كمان
+const future = (() => { const d = new Date(); d.setDate(d.getDate() + 60); return d.toISOString().slice(0, 10); })();
+const far = `${new Date().getFullYear() + 3}-01-01`;
 let ok: any;
 await app.act(async () => { ok = store.addInvoice(invoice(future) as any, 0); });
 assert.strictEqual(ok, false, '«إلغاء» على تحذير المستقبل مايحفظش');
@@ -53,7 +55,7 @@ assert.strictEqual((savedData().invoices || []).length, 1, 'والفاتورة �
 answer = true;
 confirms.length = 0;
 alerts.length = 0;
-await app.act(async () => { ok = store.addInvoice(invoice('2030-01-01') as any, 0); });
+await app.act(async () => { ok = store.addInvoice(invoice(far) as any, 0); });
 assert.strictEqual(ok, false, '٢٠٣٠ مرفوض');
 assert.ok(alerts.some(a => /خارج المدى المقبول/.test(a)), `ورسالة بالمدى — ${alerts.join(' | ').slice(0, 160)}`);
 assert.strictEqual((savedData().invoices || []).length, 1, 'ومااتسجلش سطر زيادة');
@@ -61,7 +63,7 @@ assert.strictEqual((savedData().invoices || []).length, 1, 'ومااتسجلش �
 // ── ٤) مستند أول المدة بتاريخ ٢٠٣٠ ⇒ الاعتماد مرفوض برسالته ──
 {
   let docId = '';
-  await app.act(async () => { docId = store.createOpeningDoc({ date: '2030-01-01', createdBy: 'اختبار' }).id; });
+  await app.act(async () => { docId = store.createOpeningDoc({ date: far, createdBy: 'اختبار' }).id; });
   await app.act(async () => {
     store.updateOpeningDoc(docId, {
       lines: [{ id: 'l1', productId: 'p1', productName: 'صنف', unit: 'عبوة', quantity: 5, unitCost: 60,
@@ -73,7 +75,7 @@ assert.strictEqual((savedData().invoices || []).length, 1, 'ومااتسجلش �
   assert.strictEqual(res.ok, false, 'اعتماد مستند بتاريخ ٢٠٣٠ مرفوض');
   assert.ok(res.errors.some((e: string) => /خارج المدى المقبول/.test(e)),
     `ورسالة بتقول المدى — ${JSON.stringify(res.errors).slice(0, 200)}`);
-  const layers = (savedData().inventoryLayers || []).filter((l: any) => l.date === '2030-01-01');
+  const layers = (savedData().inventoryLayers || []).filter((l: any) => l.date === far);
   assert.strictEqual(layers.length, 0, 'ومافيش طبقة دخلت بتاريخ ٢٠٣٠');
 }
 await app.unmount();

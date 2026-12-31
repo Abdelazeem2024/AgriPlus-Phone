@@ -384,8 +384,10 @@ const cases = {
       globalThis.localStorage.setItem(`agri-plus-recovery-local-2026-12-0${i + 1}T00:00:00.000Z`, big);
       globalThis.localStorage.setItem(`agri-plus-data-corrupt-2026-12-0${i + 1}T00-00-00-000Z`, big);
     }
-    const preUpdate = JSON.stringify(st.stripSecretsForExport(
-      makeData({ customers: [cust('cPre')] })));
+    // نسخة قبل التحديث الحقيقية داخلية: ما بتبلعش محتوى نسخ مساعدة
+    const preUpdate = JSON.stringify(await st.buildCompleteBackupAsync(
+      makeData({ customers: [cust('cPre')] }),
+      { includeSafetyFiles: false, includeSnapshotContent: false }));
     globalThis.localStorage.setItem('agri-plus-pre-update-2026-12-10T00-00-00-000Z', preUpdate);
     globalThis.localStorage.setItem('agri-plus-pre-update-latest',
       'agri-plus-pre-update-2026-12-10T00-00-00-000Z');

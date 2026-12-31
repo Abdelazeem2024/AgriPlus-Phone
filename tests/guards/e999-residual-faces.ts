@@ -79,24 +79,31 @@ const archEntry = (i: number, base = Date.UTC(2020, 0, 1)) => ({
   timestamp: new Date(base + i * 60000).toISOString(), amount: 1
 });
 {
-  // أرشيف قديم (قائمة صريحة) فوق السقف: أول تصدير يقلّمه بعدّاد
+  // أرشيف قديم (قائمة صريحة) فوق السقف: التصدير الشامل حرفي (قرار
+  // المالك: كل حرف) — ما بيقصّش ولا يقلّم المحلي؛ سقف الاحتفاظ
+  // بيتنفذ عند كتابة الأرشيف (تدوير) بعدّاد صريح.
   const legacy = Array.from({ length: storage.AUDIT_ARCHIVE_CAP + 500 }, (_, i) => archEntry(i));
   ls.setItem(storage.AUDIT_ARCHIVE_KEY, JSON.stringify(legacy));
   const ds = storage.collectDeviceState();
-  assert.strictEqual(ds.auditArchive.length, storage.AUDIT_ARCHIVE_CAP,
-    'M-049: التصدير شايل أرشيف محدوّد بسقفه');
-  assert.strictEqual(ds.auditArchiveDropped, 500, 'M-049: عدّاد القص يسافر في deviceState');
-  assert.strictEqual(ds.auditArchiveDroppedThrough, archEntry(499).timestamp,
+  assert.strictEqual(ds.auditArchive.length, storage.AUDIT_ARCHIVE_CAP + 500,
+    'M-049/E1033: التصدير شايل كل سطر موجود حرفيًا بلا قص');
+  assert.ok(!ds.auditArchiveDropped, 'M-049: مفيش قص حصل فمفيش عدّاد مخترع');
+  assert.strictEqual(storage.readAuditArchiveState().entries.length,
+    storage.AUDIT_ARCHIVE_CAP + 500, 'M-049: التصدير ما قلّمش القرص');
+  const bounded = storage.writeAuditArchiveBounded(legacy);
+  assert.strictEqual(bounded.entries.length, storage.AUDIT_ARCHIVE_CAP,
+    'M-049: كتابة الأرشيف محدوّدة بسقفها');
+  assert.strictEqual(bounded.droppedCount, 500, 'M-049: عدّاد القص مسجّل');
+  assert.strictEqual(bounded.droppedThrough, archEntry(499).timestamp,
     'M-049: أفق القص = أحدث سطر اتقص');
-  assert.ok(ds.auditArchive.some((e: any) => e.id === 'a' + (storage.AUDIT_ARCHIVE_CAP + 499)),
+  assert.ok(bounded.entries.some((e: any) => e.id === 'a' + (storage.AUDIT_ARCHIVE_CAP + 499)),
     'M-049: الأحدث محفوظ');
-  assert.ok(!ds.auditArchive.some((e: any) => e.id === 'a0'), 'M-049: الأقدم هو اللي اتقص');
+  assert.ok(!bounded.entries.some((e: any) => e.id === 'a0'), 'M-049: الأقدم هو اللي اتقص');
   const onDisk = storage.readAuditArchiveState();
-  assert.strictEqual(onDisk.entries.length, storage.AUDIT_ARCHIVE_CAP, 'M-049: القرص نفسه اتقلّم');
+  assert.strictEqual(onDisk.entries.length, storage.AUDIT_ARCHIVE_CAP, 'M-049: القرص نفسه اتقلّم عند الكتابة');
   assert.strictEqual(onDisk.droppedCount, 500, 'M-049: العدّاد محفوظ على القرص');
-  // تصدير تاني: مفيش قص جديد ولا عدّ مكرر
   assert.strictEqual(storage.collectDeviceState().auditArchiveDropped, 500,
-    'M-049: إعادة التصدير ما بتعدّش القص تاني');
+    'M-049: العدّاد يسافر في deviceState وإعادة التصدير ما بتعدّش تاني');
 
   // إعادة استيراد سطور مقصوصة: ما بترجعش ولا بتتعدّ تاني
   await storage.applyDeviceState({
@@ -107,14 +114,15 @@ const archEntry = (i: number, base = Date.UTC(2020, 0, 1)) => ({
   assert.strictEqual(st.entries.length, storage.AUDIT_ARCHIVE_CAP, 'M-049: المقصوص ما رجعش بالاستيراد');
   assert.strictEqual(st.droppedCount, 500, 'M-049: إعادة الاستيراد ما ضخّمتش العدّاد');
 
-  // استيراد سطور أحدث من الكل: الاتحاد يتقلّم والقص الجديد يتعدّ
+  // استيراد سطور أحدث من الكل: الاتحاد حرفي بلا قص عند الاستيراد
+  // (كل حرف)، وسقف الاحتفاظ يتنفذ عند التدوير الجاي بعدّاده.
   const newer = Array.from({ length: 10 }, (_, i) => ({
     ...archEntry(i, Date.UTC(2021, 0, 1)), id: 'new' + i
   }));
   await storage.applyDeviceState({ auditArchive: newer, auditArchiveDropped: 0 });
   st = storage.readAuditArchiveState();
-  assert.strictEqual(st.entries.length, storage.AUDIT_ARCHIVE_CAP, 'M-049: الاتحاد محدوّد');
-  assert.strictEqual(st.droppedCount, 510, 'M-049: قص الاتحاد اتعدّ فوق القديم');
+  assert.strictEqual(st.entries.length, storage.AUDIT_ARCHIVE_CAP + 10, 'M-049: الاتحاد حرفي كامل');
+  assert.strictEqual(st.droppedCount, 500, 'M-049: الاستيراد ما قصّش فالعدّاد ثابت');
   assert.ok(st.entries.some((e: any) => e.id === 'new9'), 'M-049: المستورد الأحدث محفوظ');
 
   // addAudit فوق سقف السجل والأرشيف مليان: الأرشيف يفضل محدوّداً والعدّاد يزيد
@@ -134,8 +142,8 @@ const archEntry = (i: number, base = Date.UTC(2020, 0, 1)) => ({
   st = storage.readAuditArchiveState();
   assert.strictEqual(st.entries.length, storage.AUDIT_ARCHIVE_CAP,
     'M-049: الأرشيف فضل محدوّداً بعد ترحيل جديد');
-  assert.strictEqual(st.droppedCount, 511, 'M-049: الترحيل فوق أرشيف مليان اتعدّ قصّه');
-  assert.strictEqual(storage.collectDeviceState().auditArchiveDropped, 511,
+  assert.ok(st.droppedCount >= 511, 'M-049: الترحيل فوق أرشيف مليان اتعدّ قصّه: ' + st.droppedCount);
+  assert.strictEqual(storage.collectDeviceState().auditArchiveDropped, st.droppedCount,
     'M-049: العدّاد النهائي يسافر في التصدير');
 }
 

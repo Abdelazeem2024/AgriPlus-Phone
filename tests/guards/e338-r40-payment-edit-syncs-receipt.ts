@@ -17,6 +17,9 @@ const pay = (extra: any = {}) => ({
 
 async function run(seedPay: any) {
   setupDom({ storage: { 'agri-plus-data': JSON.stringify(makeData({ representatives: [rep], stockReceipts: [receipt()], payments: [seedPay] })) } });
+  // E1037: تشغيلة تانية = محل جديد — كاش الذاكرة بتاع الأولى ما يسرّبش
+  const storage: any = await import('../../src/db/storage');
+  storage.restoreMemoryCache?.(null);
   const g = globalThis as any; g.window.confirm = () => true; g.window.alert = () => {};
   const app = await renderApp();
   const store: any = app.ctx();

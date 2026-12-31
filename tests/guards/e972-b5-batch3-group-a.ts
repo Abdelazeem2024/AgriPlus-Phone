@@ -161,11 +161,12 @@ async function boot(seed: any) {
 
   // فاتورة مستقبلية: تعديل وصفي بنفس التاريخ لا يعيد تأكيد المستقبل
   const seedFuture = savedData();
-  seedFuture.invoices.push(inv('i-future', 'c1', 'نشط', '2026-12-31', 100));
+  const futureDay = (() => { const d = new Date(); d.setDate(d.getDate() + 30); return d.toISOString().slice(0, 10); })(); // نسبي: الثابت صار ماضياً من 2027-01-01
+  seedFuture.invoices.push(inv('i-future', 'c1', 'نشط', futureDay, 100));
   await app.unmount();
   const boot2 = await boot(seedFuture);
   let ok2: any;
-  await boot2.app.act(async () => { ok2 = boot2.store.updateInvoice('i-future', { date: '2026-12-31', notes: 'وصفي', items: inv('i-future', 'c1', 'نشط', '2026-12-31', 100).items }); });
+  await boot2.app.act(async () => { ok2 = boot2.store.updateInvoice('i-future', { date: futureDay, notes: 'وصفي', items: inv('i-future', 'c1', 'نشط', futureDay, 100).items }); });
   assert.strictEqual(ok2, true, `تعديل فاتورة مستقبلية بنفس تاريخها بلا إعادة تأكيد — confirms=${JSON.stringify(boot2.confirms)}`);
   assert.ok(!boot2.confirms.some(c => /في المستقبل/.test(c)), 'ومفيش تأكيد مستقبل اتطلب');
   await boot2.app.unmount();

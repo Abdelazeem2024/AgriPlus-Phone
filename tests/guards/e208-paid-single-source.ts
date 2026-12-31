@@ -21,7 +21,8 @@ async function fourInvoices() {
     await app.act(async () => {
       store.addInvoice({ customerId: 'c1', customerName: 'عميل',
         items: [{ productId: 'p1', productName: 'صنف', quantity: 10, unitPrice: 100, total: 1000 }],
-        subtotal: 1000, discount: 0, total: 1000, notes: '', date: '2026-12-02' });
+        subtotal: 1000, discount: 0, total: 1000, notes: '', date: '2026-12-02' },
+        0, { requestId: 'e208-inv-' + i });
     });
   }
   const ids = savedData().invoices.map((i: any) => i.id);

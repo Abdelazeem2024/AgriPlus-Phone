@@ -3,8 +3,11 @@ import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { stripSecretsForExport } from '../../src/db/storage';
 const src = readFileSync(new URL('../../src/store/AppContext.tsx', import.meta.url), 'utf8');
-assert.ok(/autoBackupMobileIfNeeded\(\s*JSON\.stringify\(await buildCompleteBackupAsync\(/.test(src),
-  'النسخة اليومية لازم تمرّ على buildCompleteBackupAsync');
+assert.ok(/autoBackupMobileIfNeeded\(\s*await exportBackupFileParts\('plain-json'/.test(src),
+  'النسخة اليومية لازم تمرّ على أجزاء التصدير الشامل');
+const storageSrc = readFileSync(new URL('../../src/db/storage.ts', import.meta.url), 'utf8');
+assert.ok(/export async function exportBackupFileParts[\s\S]{0,400}buildCompleteBackup/.test(storageSrc),
+  'وأجزاء التصدير نفسها مبنية من النسخة الشاملة');
 const data: any = {
   customers: [], products: [], invoices: [], collections: [], returns: [], payments: [],
   stockReceipts: [], representativeReturns: [], stockMovements: [], inventoryLayers: [], openingStockDocs: [],

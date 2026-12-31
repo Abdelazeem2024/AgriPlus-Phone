@@ -18,7 +18,8 @@ const today = (() => {
   const d = new Date();
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 })();
-const future = '2026-12-31'; // مستقبلي بالنسبة لـ2026-12-15 وجوه المدى المسموح
+// مستقبلي نسبياً دائماً (كان '2026-12-31' ثابتاً: من 2027-01-01 يصبح ماضياً والحارس يفرغ)
+const future = (() => { const d = new Date(); d.setDate(d.getDate() + 16); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); })();
 const cust = { id: 'c1', name: 'أحمد', phone: '', address: '', region: '', notes: '', status: 'active', openingBalance: 0, createdAt: now, updatedAt: now };
 const prod = { id: 'p1', name: 'يوريا', tradeName: '', activeIngredient: '', concentration: '', company: '', unit: 'شيكارة', purchasePrice: 60, salePrice: 100, minStock: 0, currentStock: 50, category: 'fertilizer', notes: '', createdAt: now, updatedAt: now };
 

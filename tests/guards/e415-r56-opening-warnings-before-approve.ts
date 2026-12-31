@@ -32,7 +32,7 @@ const app = await renderApp();
 
 // ── ١) محل نضيف: صفر تحذيرات في المعاينة ──
 let cleanId = '';
-await app.act(async () => { cleanId = app.ctx().createOpeningDoc({ date: '2026-01-01' }).id; });
+await app.act(async () => { cleanId = app.ctx().createOpeningDoc({ date: '2026-01-01', requestId: 'e415-clean' }).id; });
 await app.act(async () => { app.ctx().updateOpeningDoc(cleanId, { lines: [line()] }); });
 let cleanPv: any;
 await app.act(async () => { cleanPv = app.ctx().previewOpeningDoc(cleanId); });
@@ -48,7 +48,7 @@ await app.act(async () => {
   } as any);
 });
 let docId = '';
-await app.act(async () => { docId = app.ctx().createOpeningDoc({ date: '2026-01-01' }).id; });
+await app.act(async () => { docId = app.ctx().createOpeningDoc({ date: '2026-01-01', requestId: 'e415-working' }).id; });
 await app.act(async () => { app.ctx().updateOpeningDoc(docId, { lines: [line()] }); });
 
 const stockBefore = app.ctx().data.products.find((p: any) => p.id === 'p1')!.currentStock;
@@ -74,9 +74,9 @@ assert.deepStrictEqual(approved.warnings, pv.warnings,
   'التحذير اللي اتقرا قبل الدوسة هو نفسه اللي بيرجع بعدها — مفيش تحذير بيظهر بعد الاعتماد بس');
 
 // ── ٤) مستند بتاريخ مستقبلي: المعاينة بتقولها قبل الاعتماد وبتوسمه ──
-const future = '2099-01-01';
+const future = (() => { const d = new Date(); d.setDate(d.getDate() + 180); return d.toISOString().slice(0, 10); })(); // نسبي: الثابت 2099 كان خارج مدى القبول أصلاً ويقلب مع الوقت
 await app.act(async () => {
-  const id = app.ctx().createOpeningDoc({ date: future }).id;
+  const id = app.ctx().createOpeningDoc({ date: future, requestId: 'e415-future' }).id;
   app.ctx().updateOpeningDoc(id, { lines: [line()] });
   const fv = app.ctx().previewOpeningDoc(id);
   assert.strictEqual(fv.isFutureDoc, true, 'المعاينة بتعرف إن المستند بتاريخ مستقبلي');

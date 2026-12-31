@@ -32,7 +32,8 @@ for (let i = 0; i < 3; i++) {
   await app.act(async () => {
     ok = ctx.addReturn({ invoiceId: 'inv1', customerId: 'c1', customerName: 'عميل', date: '2026-12-05',
       items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 40, total: 40, lineIndex: 0 }],
-      subtotal: 40, total: 40, refundAmount: 0, notes: '' } as any);
+      subtotal: 40, total: 40, refundAmount: 0, notes: '' } as any,
+      { requestId: 'e396-ret-' + i });
     await new Promise(r => setTimeout(r, 30));
   });
   assert.strictEqual(ok, true, `المرتجع رقم ${i + 1} لازم ينجح — طلع ${JSON.stringify(ok)} / ${alerts.join(' | ')}`);

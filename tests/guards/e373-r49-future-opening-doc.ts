@@ -14,8 +14,10 @@ import { setupDom, renderApp, savedData, makeData } from './lib/harness';
 import { valueLayers } from '../../src/lib/stockValue';
 
 const now = '2026-12-14T00:00:00.000Z';
-const FUTURE = '2027-06-01';
-const TODAY = '2026-12-15';
+// نسبي دائماً (الثابت كان يقلب أحمر بعد 2027-06-01)
+const isoDay = (offset: number) => { const d = new Date(); d.setDate(d.getDate() + offset); return d.toISOString().slice(0, 10); };
+const FUTURE = isoDay(180);
+const TODAY = isoDay(0);
 
 async function boot(confirmAnswer: boolean) {
   const seeded = makeData({
@@ -76,7 +78,7 @@ async function boot(confirmAnswer: boolean) {
     `تقييم النهارده ما بيحسبش بضاعة لسه ما جتش — طلع ${todayVal.value}`);
   assert.strictEqual(todayVal.knownQty, 0, `وصفر وحدات معروفة النهارده — طلع ${todayVal.knownQty}`);
   assert.strictEqual(todayVal.futureQty, 5, `وبيسمّي ٥ وحدات بتاريخ مستقبلي — طلع ${todayVal.futureQty}`);
-  const later = valueLayers(layers, '2027-07-01');
+  const later = valueLayers(layers, isoDay(210));
   assert.strictEqual(later.value, 250, `وبعد تاريخ المستند بيتحسب (٥×٥٠ = ٢٥٠) — طلع ${later.value}`);
   assert.strictEqual(later.futureQty, 0, 'وما بقاش فيه مستقبلي');
 

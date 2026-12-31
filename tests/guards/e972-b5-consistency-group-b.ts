@@ -158,7 +158,7 @@ const dupInv = await act(() => store.addInvoice(
   { customerId: 'c1', customerName: 'عميل', items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 100, total: 100 }],
     subtotal: 100, discount: 0, total: 100, notes: '', date: '2026-12-10' }, 0, { requestId: 'req-inv-1' }));
 assert.strictEqual(dupInv, false);
-assert.ok(alerts.some(a => /اتسجلت بالفعل/.test(a)));
+assert.ok(alerts.some(a => /اتسجلت.*بالفعل/.test(a)));
 assert.strictEqual(savedData().invoices.length, 1);
 
 // U-095/U-087 مسار خفيف: خصم وحده يخسّر => تحذير، وإلغاؤه لا يحفظ؛
@@ -201,7 +201,7 @@ const dupRet = await act(() => store.addReturn(
     items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: 100, total: 100 }],
     total: 100, refundAmount: 0, date: '2026-12-12', notes: '' }, { requestId: 'req-ret-1' }));
 assert.strictEqual(dupRet, false, 'تكرار مرتجع لا يرجع نجاحًا صامتًا');
-assert.ok(alerts.some(a => /اتسجل بالفعل/.test(a)));
+assert.ok(alerts.some(a => /اتسجل.*بالفعل/.test(a)));
 assert.strictEqual(savedData().returns.length, 1);
 
 // وجه الإلغاء: بيع 1 من طبقة المرتجع (FIFO: تاريخها تاريخ الفاتورة الأقدم)

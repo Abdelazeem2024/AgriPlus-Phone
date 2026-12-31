@@ -40,15 +40,19 @@ const layerValue = (d.inventoryLayers || []).filter((l: any) => l.productId === 
 // بناء التعديل ما بترجّعهاش طبقة صفر تنافس طبقات حقيقية لاحقة (skipUnknown).
 // الوحدة الباقية مجهولة بصراحة: رصيد ١ بلا طبقة معروفة، والتقييم وتقرير
 // المخزون بيسمّوها مجهولة — مش ٤٠ مخترعة من سعر الشراء ولا ٨٠.
-assert.strictEqual(layerQty, 0, `مفيش طبقة معروفة مخترعة — فيها ${layerQty}`);
+// E1037: الوحدة الباقية طبقة مجهولة صريحة (gap-unknown) — مش معروفة مخترعة
+const knownLayerQty = (d.inventoryLayers || []).filter((l: any) => l.productId === 'p1' && l.quantity > 0 && Number(l.unitCost) > 0).reduce((s: number, l: any) => s + l.quantity, 0);
+assert.strictEqual(knownLayerQty, 0, `مفيش طبقة معروفة مخترعة — فيها ${knownLayerQty}`);
+assert.strictEqual(layerQty, 1, `وطبقة المجهول الصريحة وحدة واحدة — فيها ${layerQty}`);
 assert.strictEqual(layerValue, 0, `تقييم الطبقات ٠ بصراحة — طلع ${layerValue}`);
 const v: any = valuationSummary(d.products, d.inventoryLayers);
 assert.strictEqual(v.value, 0, `قيمة اللوحة ٠ — طلعت ${v.value}`);
 assert.strictEqual(v.hasUnknown, true, 'التقييم بيعلن إن فيه مجهول (hasUnknown)');
 const row: any = stockReportRows(d.products, d.inventoryLayers).find((r: any) => r.name === 'صنف');
 assert.ok(row, 'سطر الصنف في تقرير المخزون');
-assert.strictEqual(Number(row.noLayerQty), 1,
-  `تقرير المخزون بيسمّيها بلا تكلفة — ${JSON.stringify(row).slice(0, 200)}`);
+assert.strictEqual(Number(row.unknownQty), 1,
+  `تقرير المخزون بيسمّيها مجهولة التكلفة — ${JSON.stringify(row).slice(0, 200)}`);
+assert.strictEqual(row.status, 'بلا تكلفة', 'وحالتها في التقرير بلا تكلفة');
 const invItem = d.invoices[0].items[0];
 assert.ok(invItem.costUnknown === true || Number(invItem.costShortfallQty) > 0,
   'سطر الفاتورة المعدّلة موسوم تكلفة مجهولة، مش معروف بصفر');

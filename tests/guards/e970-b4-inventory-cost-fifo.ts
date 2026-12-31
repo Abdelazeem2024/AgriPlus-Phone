@@ -242,7 +242,7 @@ const matrix = (d: any) => {
   const doc = { id: 'od1', number: 'افتتاحي 1', status: 'approved', date: '2026-12-01', lines: [], adjustments: [], createdAt: now, updatedAt: now };
   const { app, ctx } = await boot({ products: [prod(5, 55)], openingStockDocs: [doc], inventoryLayers: [layer('a', 5, 60, '2026-12-01')] });
   const act = async (fn: () => any) => { let v: any; await app.act(async () => { v = fn(); }); return v; };
-  let res: any = await act(() => ctx().addOpeningStocktake('od1', [{ productId: 'p1', newQty: 8 }], { date: '2026-12-05' }));
+  let res: any = await act(() => ctx().addOpeningStocktake('od1', [{ productId: 'p1', newQty: 8 }], { date: '2026-12-05', confirmUnknownIncrease: true }));
   assert.strictEqual(res.ok, true, JSON.stringify(res));
   let d = savedData();
   const unk = d.inventoryLayers.find((l: any) => l.costUnknown);

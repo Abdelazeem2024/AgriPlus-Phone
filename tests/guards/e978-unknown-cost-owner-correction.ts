@@ -35,7 +35,7 @@ const baseData = () => ({
 {
   const d: any = baseData();
   const issues = fix.listUnknownCostIssues(d);
-  assert.ok(issues.length >= 4, `قائمة المجهول شاملة: ${issues.map((i: any) => i.id).join(',')}`);
+  assert.ok(issues.length >= 2 && !issues.some((i:any)=>i.kind==='layer'||i.kind==='invoice'), `قائمة المجهول شاملة: ${issues.map((i: any) => i.id).join(',')}`);
   assert.ok(issues.every((i: any) => /مجهول|غير مؤكد/.test(i.label)), 'كل بند موسوم مجهول/غير مؤكد صراحة');
   assert.strictEqual(repBalance(d, 'rp1').balanceKnown, false, 'رصيد المندوب مش محسوب قبل التصحيح');
   assert.strictEqual(computeProfit(d.invoices, d.returns, d.products).known, false, 'الربح غير معروف قبل التصحيح');

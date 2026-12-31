@@ -86,7 +86,7 @@ const rescueCalls = (src.match(/rescueCorruptRaw\(raw\)/g) || []).length;
 assert.strictEqual(rescueCalls, 1, `إنقاذ البيانات بيتنادى من مكان واحد — طلع ${rescueCalls}`);
 const asyncStart = src.indexOf('async function loadDataAsyncInner');
 assert.ok(asyncStart > 0, 'فيه مسار تحميل تاني (SQLite)');
-assert.ok(/const local = loadData\(\);/.test(src.slice(asyncStart, asyncStart + 400)),
+assert.ok(/let local = loadData\(\);/.test(src.slice(asyncStart, asyncStart + 400)),
   'والمسار التاني بيمر على loadData الأول ⇒ نفس الإنقاذ واللافتة، مش نسخة تانية');
 
 // ٥) مفيش ميكانيزم استرجاع تاني في الكود (لا دالة، لا إصلاح أقواس، لا زرار)

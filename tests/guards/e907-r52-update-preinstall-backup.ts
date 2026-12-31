@@ -67,10 +67,15 @@ assert.strictEqual((globalThis as any).localStorage.getItem('agri-plus-pre-updat
   'وفيه مؤشر على آخر نسخة');
 
 for (let i = 0; i < 8; i++) await us.writePreUpdateBackup({ customers: [] });
-const keys = us.updateBackupIo.keys().filter((k: string) =>
+const allKeys = us.updateBackupIo.keys().filter((k: string) =>
   k.startsWith('agri-plus-pre-update-') && k !== 'agri-plus-pre-update-latest');
+// E1037: السقف على النسخ المنطقية — مفاتيح الأجزاء (#pN) تابعة لنسختها
+const keys = allKeys.filter((k: string) => !/#p\d+$/.test(k));
 assert.ok(keys.length <= us.MAX_UPDATE_BACKUPS,
   `سقف النسخ ${us.MAX_UPDATE_BACKUPS} — الموجود: ${keys.length}`);
+assert.ok(allKeys.filter((k: string) => /#p\d+$/.test(k))
+  .every((k: string) => keys.includes(k.replace(/#p\d+$/, ''))),
+  'ولا جزء يتيم بلا نسخته');
 
 // ── ٥) الشاشة بتربط الكاتب بالبيانات الحالية ──────────────────────────
 const settings = read('src/pages/Settings.tsx');

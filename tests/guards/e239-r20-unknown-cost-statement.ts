@@ -46,7 +46,7 @@ assert.ok(!/حركة ملغاة — فواتير محذوفة — مش محسو�
 const storage = readFileSync(new URL('../../src/db/storage.ts', import.meta.url), 'utf8');
 assert.ok(/function syncInvoiceRemaining/.test(storage), 'فيه مكان واحد بيزامن الحقل');
 assert.ok(/syncInvoiceRemaining\(payload\);/.test(storage), 'وبيتنادى قبل كل كتابة');
-assert.ok(/syncInvoiceRemaining\(JSON\.parse/.test(storage), 'وعلى نسخة التصدير كمان');
+assert.ok(/syncInvoiceRemaining\(\{ \.\.\.\(data as any\) \}\)/.test(storage), 'وعلى نسخة التصدير كمان');
 // المسار اللي كسره المراجع: ٣٠٠ · تحصيل ٥٠ · مرتجع ١٠٠ ⇒ الحقيقة ١٥٠
 const exp1 = stripSecretsForExport({
   invoices: [{ id: 'i1', total: 300, paid: 50, remaining: 250 }],
