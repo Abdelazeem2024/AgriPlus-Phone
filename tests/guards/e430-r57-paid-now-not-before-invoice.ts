@@ -9,17 +9,15 @@
  */
 import assert from 'node:assert';
 import { setupDom, renderApp, makeData, savedData } from './lib/harness';
+import { localDay } from './lib/localDay';
 
 const now = new Date().toISOString();
 // AGP-091 ملاحظة: كان بياخد تاريخ UTC، والتطبيق بيستخدم `localDateString()`.
 // بين نص الليل المحلي ونص الليل UTC (ساعتين كل يوم) الحارس كان بيفشل غلط —
 // مقاس على r59d نفسه. بقى التاريخ المحلي زي التطبيق.
-const today = (() => {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-})();
+const today = localDay(0);
 // مستقبلي نسبياً دائماً (كان '2026-12-31' ثابتاً: من 2027-01-01 يصبح ماضياً والحارس يفرغ)
-const future = (() => { const d = new Date(); d.setDate(d.getDate() + 16); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); })();
+const future = localDay(16);
 const cust = { id: 'c1', name: 'أحمد', phone: '', address: '', region: '', notes: '', status: 'active', openingBalance: 0, createdAt: now, updatedAt: now };
 const prod = { id: 'p1', name: 'يوريا', tradeName: '', activeIngredient: '', concentration: '', company: '', unit: 'شيكارة', purchasePrice: 60, salePrice: 100, minStock: 0, currentStock: 50, category: 'fertilizer', notes: '', createdAt: now, updatedAt: now };
 

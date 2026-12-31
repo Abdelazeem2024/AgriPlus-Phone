@@ -4,15 +4,15 @@
 import assert from 'node:assert';
 import React from 'react';
 import { setupDom, renderApp, makeData, savedData, STORAGE_KEY } from './lib/harness';
+import { localDay } from './lib/localDay';
 import Expenses from '../../src/pages/Expenses';
 import OpeningStock from '../../src/pages/OpeningStock';
 (globalThis as any).React = React;
 let n = 0; const ok = (v: any, l: string) => { n++; assert.ok(v, l); };
 const eq = (a: any, b: any, l: string) => { n++; assert.strictEqual(a, b, `${l}: ${a} !== ${b}`); };
 const now = new Date().toISOString();
-const today = new Date(); const iso = (d: Date) => d.toISOString().slice(0, 10);
-const future = iso(new Date(today.getTime() + 30 * 86400000));
-const todayStr = iso(today);
+const future = localDay(30);
+const todayStr = localDay(0);
 
 const shop = makeData({
   customers: [{ id: 'c1', name: 'عميل', openingBalance: 0, createdAt: now }],

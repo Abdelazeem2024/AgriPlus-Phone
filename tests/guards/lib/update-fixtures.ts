@@ -31,8 +31,10 @@ export async function makeSignedUpdate(opts: { version?: string; versionCode?: n
     platform: 'android',
     version,
     versionCode: opts.versionCode || 1070500,
-    publishedAt: '2026-12-15T00:00:00Z',
-    expiresAt: '2027-06-01T00:00:00Z',
+    // نسبي دائماً: المستهلكون (e905/e907) بيفحصوا بوقت حقيقي بلا now محقون،
+    // فالثابت كان ينفجر يوم انتهائه (2027-06-01) ويقلب البناء أحمر بلا عيب.
+    publishedAt: new Date(Date.now() - 16 * 86400000).toISOString(),
+    expiresAt: new Date(Date.now() + 180 * 86400000).toISOString(),
     url: `${MANIFEST_ORIGIN}/Agri-plus-updates-/android/agri-plus-${version}.apk`,
     size: apk.length,
     sha256

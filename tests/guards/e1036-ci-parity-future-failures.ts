@@ -17,12 +17,18 @@
  *  ٦) .gitattributes يثبّت LF (وCRLF للـ.bat) حتى لا تقلب بصمات/نصوص
  *     حمراء بعد رفع/استنساخ ويندوز.
  *  ٧) مفاتيح YAML مكررة في الـworkflows وأفعال بلا تثبيت إصدار (@main).
+ *  ٨) تاريخ UTC بدل المحلي في تركيبات الحراس: بناء 1.7.59 (2027-01-01
+ *     ٠٠:٣١ القاهرة) قلب e984/e1033/e21 حمراء لأن «النهارده/بكرة» اتاخدت
+ *     من toISOString (يوم UTC = امبارح محلياً أول ساعتين، وعند حد الشهر
+ *     الشهر اللي فات) بينما المنتج بيحسب محلياً. القاعدة: localDay/localYmd
+ *     من lib/localDay بس؛ e130 مستثنى لأنه بيقيس يوم UTC نفسه قصداً.
  */
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { localDay, localYmd } from './lib/localDay';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '../..');
@@ -43,6 +49,64 @@ for (const f of fs.readdirSync(here).filter(x => /^e\d+.*\.ts$/.test(x))) {
   const text = read('tests/guards/' + f);
   const bomb = text.match(/\b(?:future|FUTURE|futureDay)\s*=\s*'\d{4}-\d{2}-\d{2}/);
   assert.ok(!bomb, `${f}: تاريخ مستقبل ثابت «${bomb?.[0]}» — لازم نسبي لليوم وإلا يفرغ/يقلب أحمر مع مرور الوقت`);
+}
+
+// ١ج) ممنوع تاريخ UTC في تركيبات الحراس (الفئة ٨ فوق). النمط مبني
+// بأجزاء حتى لا يطابق هذا الملف نفسه، وe130 مستثنى بالاسم لقياسه المرجعي.
+{
+  const utcDay = new RegExp('toISOString\\(\\)\\s*\\.\\s*(?:slice\\(\\s*0\\s*,\\s*(?:7|10)\\s*\\)|substring\\(\\s*0\\s*,\\s*10\\s*\\)|substr\\(\\s*0\\s*,\\s*10\\s*\\)|split\\(\\s*[' + "'\u0022]" + 'T[' + "'\u0022]" + '\\s*\\)\\[0\\])');
+  // المسح يشمل lib وb* وtests العليا وb1-storage: قنبلة e1003 (expiresAt
+  // ثابت انفجر ٠٢:٠٠ القاهرة 2027-01-01) عدّت لأن المسح كان e*.ts بس.
+  const scanFiles = [
+    ...fs.readdirSync(here).filter(x => /^(?:e\d+|b\d+).*\.ts$/.test(x)).map(x => 'tests/guards/' + x),
+    ...fs.readdirSync(path.join(here, 'lib')).filter(x => x.endsWith('.ts')).map(x => 'tests/guards/lib/' + x),
+    ...fs.readdirSync(path.join(root, 'tests')).filter(x => x.endsWith('.ts')).map(x => 'tests/' + x),
+    ...fs.readdirSync(path.join(root, 'tests/b1-storage')).filter(x => x.endsWith('.mjs')).map(x => 'tests/b1-storage/' + x)
+  ];
+  // حرفيات expiresAt المسموحة بالحرف فقط: منتهية قصداً، أو وقت محقون في
+  // الحارس، أو مقارنة نصية. أي حرفية جديدة تفشل حتى تبقى نسبية أو تُبرَّر هنا.
+  const allowedExpiryLiterals = new Set([
+    '2020-01-01', // e1003: منتهٍ قصداً
+    '2026-12-01T00:00:00Z', // e136/e910: منتهٍ قصداً بوقت محقون
+    '2027-01-01', // e1005: مقارنة نصية لمرآة الإقلاع
+    '2027-03-01T00:00:00Z', // e910/e974/e977/e980: وقت محقون
+    '2027-03-14T10:00:00Z', // e161: تنزيل بلا فحص انتهاء
+    '2027-03-17T00:00:00Z', // e984: وقت محقون
+    '2027-03-17T10:00:00Z', // e987: وقت محقون
+    '2027-03-18T00:00:00Z', // e995/e998: وقت محقون
+    '2027-06-01T00:00:00Z', // e137: وقت محقون
+    '2031-12-10T00:00:00Z' // e910: رفض قصدي لانتهاء بعيد
+  ]);
+  for (const f of scanFiles) {
+    const text = read(f);
+    if (!f.endsWith('e130-local-document-date.ts')) {
+      const hit = text.match(utcDay);
+      assert.ok(!hit, `${f}: تاريخ يوم من UTC «${hit?.[0]}» — استخدم localDay/localYmd من lib/localDay (المنتج بيحسب محلياً، وUTC بيقلب عند حد اليوم/الشهر)`);
+    }
+    // trialStart حرفي: قنبلة e29b (ثابت 2026-12-12 يقفل التجربة بعد ٣٠ يوم
+    // فيفشل حذف سليم). المسموح بالحرف: منتهٍ قصداً أو حساب بوقت محقون.
+    const allowedTrialLiterals = new Set([
+      '1970-01-01', '2000-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z',
+      '2026-01-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z',
+      '2026-12-01T00:00:00Z', '2999-01-01'
+    ]);
+    for (const m of text.matchAll(/trialStart:\s*'([0-9]{4}-[0-9]{2}-[0-9]{2}[^']*)'/g)) {
+      assert.ok(allowedTrialLiterals.has(m[1]),
+        `${f}: trialStart حرفي «${m[1]}» — التجربة هتقفل بعد مدتها ويقلب الحارس أحمر؛ خلّيه نسبياً (new Date().toISOString()) أو برّره في قائمة e1036`);
+    }
+    for (const m of text.matchAll(/expiresAt:\s*'([0-9]{4}-[0-9]{2}-[0-9]{2}[^']*)'/g)) {
+      assert.ok(allowedExpiryLiterals.has(m[1]),
+        `${f}: expiresAt حرفي «${m[1]}» — قنبلة تاريخ تنفجر يوم انتهائها؛ خلّيه نسبياً (localDay/Date.now) أو برّره في قائمة e1036`);
+    }
+  }
+  // قياس سلوكي عند حد الشهر والسنة: ١ يناير ٠٠:٣٠ محلياً
+  const edge = new Date(2027, 0, 1, 0, 30);
+  assert.strictEqual(localDay(0, edge), '2027-01-01', 'localDay عند حد السنة = اليوم المحلي');
+  assert.strictEqual(localDay(1, edge), '2027-01-02', 'localDay(+1) عند حد السنة');
+  assert.strictEqual(localDay(-1, edge), '2026-12-31', 'localDay(-1) عند حد السنة');
+  assert.strictEqual(localYmd(0, edge), '20270101', 'localYmd عند حد السنة');
+  const monthEdge = new Date(2027, 2, 1, 0, 30);
+  assert.strictEqual(localDay(-1, monthEdge), '2027-02-28', 'localDay(-1) عند حد الشهر');
 }
 
 // ١ب) جرد الملفات المخفية: كل ملف يبدأ بنقطة في الشجرة لازم يكون في
@@ -106,4 +170,4 @@ for (const f of fs.readdirSync(path.join(root, '.github/workflows')).filter(x =>
   assert.ok(!/run:\s*npm install\b/.test(text), `${f}: npm ci مش install`);
 }
 
-console.log(`PASS E1036: CI parity — بلا قنابل تاريخ، مسارات تشغيل كاملة، بيان سلامة محسوب (${Object.keys(manifest).length} ملف)، أسطح إصدار ${pkg.version} متطابقة، GUARDS.txt=${actual.length}، LF مثبت`);
+console.log(`PASS E1036: CI parity — بلا قنابل تاريخ ولا تاريخ UTC في الحراس، مسارات تشغيل كاملة، بيان سلامة محسوب (${Object.keys(manifest).length} ملف)، أسطح إصدار ${pkg.version} متطابقة، GUARDS.txt=${actual.length}، LF مثبت`);

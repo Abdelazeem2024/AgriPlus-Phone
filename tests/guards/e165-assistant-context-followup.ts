@@ -7,6 +7,7 @@ import { unlockProfit } from '../../src/lib/profitGate';
 unlockProfit(); // U-15
 import { assistantTurn, emptyAssistantContext, MAX_HISTORY } from '../../src/lib/assistantContext';
 import { computeProfit } from '../../src/lib/profit';
+import { localDateString } from './lib/localDay';
 
 const item = (name: string, qty: number, price: number, cost: number) => ({
   productId: 'p1', productName: name, quantity: qty, unitPrice: price, total: qty * price, costAtSale: cost
@@ -15,6 +16,11 @@ const inv = (id: string, customerId: string, customerName: string, date: string,
   id, number: 'INV-' + id, customerId, customerName, items: [item('صنف', 1, total, cost)],
   subtotal: total, discount: 0, total, notes: '', date, createdAt: date + 'T00:00:00.000Z', updatedAt: date + 'T00:00:00.000Z'
 });
+const _now = new Date();
+const thisMonthDay = localDateString(new Date(_now.getFullYear(), _now.getMonth(), 1));
+const lastMonthDay = localDateString(new Date(_now.getFullYear(), _now.getMonth() - 1, 1));
+const thisMonthEnd = localDateString(new Date(_now.getFullYear(), _now.getMonth() + 1, 0));
+const lastMonthEnd = localDateString(new Date(_now.getFullYear(), _now.getMonth(), 0));
 const data: any = {
   customers: [
     { id: 'c1', name: 'أحمد علي', phone: '0100', openingBalance: 0 },
@@ -23,9 +29,10 @@ const data: any = {
   representatives: [],
   products: [{ id: 'p1', name: 'صنف', purchasePrice: 10, salePrice: 20, currentStock: 100, minStock: 0 }],
   // الشهر ده: 400 تكلفتها 100 ⇒ ربح 300 · الشهر اللي فات: 200 تكلفتها 150 ⇒ ربح 50
+  // نسبي للشهر الحالي دائماً: الثابت (ديسمبر 2026) انفجر أول يناير 2027.
   invoices: [
-    inv('d1', 'c1', 'أحمد علي', '2026-12-05', 400, 100),
-    inv('d2', 'c2', 'أحمد محمد', '2026-11-05', 200, 150)
+    inv('d1', 'c1', 'أحمد علي', thisMonthDay, 400, 100),
+    inv('d2', 'c2', 'أحمد محمد', lastMonthDay, 200, 150)
   ],
   returns: [], collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
   stockMovements: [], auditLogs: [], settings: { profitPassword: 'pbkdf2$seed' }, license: {}, trialStart: ''
@@ -40,13 +47,13 @@ const profitOf = (from: string, to: string) => {
 let ctx = emptyAssistantContext();
 const t1 = assistantTurn('كام صافي الربح الشهر ده؟', ctx, data);
 assert.ok(t1.reply.understood, 'السؤال الأول مفهوم: ' + JSON.stringify(t1.reply));
-assert.ok(t1.reply.summary!.includes(money(profitOf('2026-12-01', '2026-12-31'))), 'رقم الشهر ده من نفس دالة شاشة الأرباح: ' + t1.reply.summary);
+assert.ok(t1.reply.summary!.includes(money(profitOf(thisMonthDay, thisMonthEnd))), 'رقم الشهر ده من نفس دالة شاشة الأرباح: ' + t1.reply.summary);
 
 const t2 = assistantTurn('وطب الشهر اللي فات؟', t1.context, data);
 assert.ok(t2.reply.understood, 'المتابعة مفهومة من غير تكرار كلمة «ربح»: ' + JSON.stringify(t2.reply));
-const lastMonth = profitOf('2026-11-01', '2026-11-30');
+const lastMonth = profitOf(lastMonthDay, lastMonthEnd);
 assert.ok(t2.reply.summary!.includes(money(lastMonth)), 'رقم الشهر اللي فات = دالة الشاشة (' + money(lastMonth) + '): ' + t2.reply.summary);
-assert.ok(!t2.reply.summary!.includes(money(profitOf('2026-12-01', '2026-12-31'))), 'مش بيرجع لرقم الشهر ده');
+assert.ok(!t2.reply.summary!.includes(money(profitOf(thisMonthDay, thisMonthEnd))), 'مش بيرجع لرقم الشهر ده');
 assert.strictEqual(t2.reply.intent, 'profit_summary', 'نوع السؤال فضل زي ما هو');
 
 // ٢) خمس رسائل عن نفس العميل، وآخرها إشارة ضميرية

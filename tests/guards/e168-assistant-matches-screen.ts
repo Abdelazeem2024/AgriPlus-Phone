@@ -8,6 +8,7 @@ import assert from 'node:assert';
 import { setupDom, renderApp } from './lib/harness';
 import Profits from '../../src/pages/Profits';
 import { assistantTurn, emptyAssistantContext } from '../../src/lib/assistantContext';
+import { localDateString } from './lib/localDay';
 
 const now = '2026-12-12T00:00:00.000Z';
 const inv = (id: string, total: number, cost: number, day: string) => ({
@@ -15,12 +16,15 @@ const inv = (id: string, total: number, cost: number, day: string) => ({
   items: [{ productId: 'p1', productName: 'صنف', quantity: 1, unitPrice: total, total, costAtSale: cost }],
   subtotal: total, discount: 0, total, paid: total, notes: '', date: day, createdAt: now, updatedAt: now
 });
+const _now = new Date();
+const firstOfMonth = localDateString(new Date(_now.getFullYear(), _now.getMonth(), 1));
 const base: any = {
   customers: [{ id: 'c1', name: 'عميل', phone: '', address: '', region: '', notes: '', status: 'active', openingBalance: 0, createdAt: now, updatedAt: now }],
   products: [{ id: 'p1', name: 'صنف', tradeName: '', activeIngredient: '', concentration: '', company: '', unit: 'عبوة',
     purchasePrice: 100, salePrice: 20, minStock: 0, currentStock: 100, category: 'insecticide', notes: '', createdAt: now, updatedAt: now }],
-  // الشهر ده: 400 مبيعات بتكلفة 100 ⇒ ربح 300
-  invoices: [inv('i1', 250, 60, '2026-12-01'), inv('i2', 150, 40, '2026-12-02')],
+  // الشهر ده: 400 مبيعات بتكلفة 100 ⇒ ربح 300 — أول الشهر الحالي نسبياً
+  // دائماً (الثابت ديسمبر 2026 انفجر أول يناير 2027: المساعد 0 والشاشة 300)
+  invoices: [inv('i1', 250, 60, firstOfMonth), inv('i2', 150, 40, firstOfMonth)],
   returns: [], collections: [], stockReceipts: [], inventoryLayers: [], representativeReturns: [], payments: [],
   stockMovements: [], auditLogs: [],
   settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '9977', profitRecoveryHash: 'pbkdf2$seed' },

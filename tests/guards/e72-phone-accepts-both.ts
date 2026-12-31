@@ -4,6 +4,7 @@
  */
 import assert from 'node:assert';
 import crypto from 'node:crypto';
+import { localDateString } from './lib/localDay';
 
 process.env.NODE_ENV = 'test';
 const { verifyMobileLicenseCode } = await import('../../src/lib/mobileLicense');
@@ -21,7 +22,7 @@ const products = [
 ];
 const machine = 'DEADBEEFDEADBEEFDEADBEEFDEADBEEF';
 const today = new Date();
-const ymd = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
+const ymd = (d: Date) => localDateString(d).replace(/-/g, '');
 const sign = (kp: any, fields: string[]) => {
   const payload = fields.join('|');
   const sig = crypto.sign(null, Buffer.from(payload, 'utf8'), kp.privateKey);

@@ -9,6 +9,7 @@
  */
 import assert from 'node:assert';
 import { setupDom, renderApp, makeData, savedData } from './lib/harness';
+import { localDay } from './lib/localDay';
 const storeMod: any = await import('../../src/db/storage');
 const { repBalance } = await import('../../src/lib/repBalance');
 const { understandAndExecute } = await import('../../src/lib/aiEngine');
@@ -161,7 +162,7 @@ async function boot(seed: any) {
 
   // فاتورة مستقبلية: تعديل وصفي بنفس التاريخ لا يعيد تأكيد المستقبل
   const seedFuture = savedData();
-  const futureDay = (() => { const d = new Date(); d.setDate(d.getDate() + 30); return d.toISOString().slice(0, 10); })(); // نسبي: الثابت صار ماضياً من 2027-01-01
+  const futureDay = localDay(30); // نسبي ومحلي: الثابت صار ماضياً من 2027-01-01
   seedFuture.invoices.push(inv('i-future', 'c1', 'نشط', futureDay, 100));
   await app.unmount();
   const boot2 = await boot(seedFuture);

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Module, { createRequire } from 'node:module';
 import { loadDb, emptyData } from './lib/dbload';
+import { localDateString } from './lib/localDay';
 
 process.env.NODE_ENV = 'test';
 const require = createRequire(import.meta.url);
@@ -43,7 +44,7 @@ const der = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
 const pubHex = der.subarray(der.length - 32).toString('hex');
 const override = { publicKeyHex: pubHex };
 const today = new Date();
-const ymd = (d: Date) => d.toISOString().slice(0, 10).replace(/-/g, '');
+const ymd = (d: Date) => localDateString(d).replace(/-/g, '');
 const sign = (machine: string, type = 'PERM', expiry = 'PERM') => {
   const payload = ['PROD-002', machine, type, expiry, ymd(today), '0', ymd(today)].join('|');
   const sig = crypto.sign(null, Buffer.from(payload, 'utf8'), privateKey);

@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { localYmd } from './lib/localDay';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '../..');
@@ -33,7 +34,7 @@ assert.strictEqual(phone!.publicKeyHex.toLowerCase(), folderPubHex.toLowerCase()
   'المفتاح المضمَّن = المفتاح في المجلد (وإلا أكواد الهاتف هتترفض)');
 
 // توقيع فعلي بالمفتاح الخاص + تحقق بالمفتاح المضمَّن
-const payload = ['PROD-002', 'DEADBEEFDEADBEEFDEADBEEFDEADBEEF', 'YEAR', '20271212', '20261212', '0', '20261212'].join('|');
+const payload = ['PROD-002', 'DEADBEEFDEADBEEFDEADBEEFDEADBEEF', 'YEAR', localYmd(365), '20261212', '0', '20261212'].join('|');
 const sig = crypto.sign(null, Buffer.from(payload, 'utf8'), privatePem);
 const embedded = crypto.createPublicKey({
   key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(phone!.publicKeyHex, 'hex')]),

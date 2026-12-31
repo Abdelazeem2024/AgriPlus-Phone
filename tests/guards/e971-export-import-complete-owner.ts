@@ -72,7 +72,7 @@ function seedSideState() {
 }
 
 // ── ١) رحلة كاملة: تصدير شامل → مسح → استيراد (كود اصطناعي غير حقيقي) ──
-const synthLicense = { activated: true, type: 'yearly', machineId: 'SYNTH-MACHINE-1', expiresAt: '2027-12-31T00:00:00.000Z', activatedAt: now, licenseCode: 'AGRI2.SYNTHETIC-ONLY.SYNTHETIC-SIG' };
+const synthLicense = { activated: true, type: 'yearly', machineId: 'SYNTH-MACHINE-1', expiresAt: new Date(Date.now() + 365 * 86400000).toISOString(), activatedAt: now, licenseCode: 'AGRI2.SYNTHETIC-ONLY.SYNTHETIC-SIG' };
 const original = synth(synthLicense);
 seedSideState();
 (globalThis as any).localStorage.setItem('agri-plus-data', JSON.stringify(original));

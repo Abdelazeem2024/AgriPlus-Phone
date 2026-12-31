@@ -7,6 +7,7 @@
  * تشغيل قسم واحد: tsx e1029... 3|11|12|15|17 (للضبط السلبي). */
 import assert from 'node:assert';
 import { setupDom, renderApp, makeData, savedData, STORAGE_KEY, forceNativeForTest } from './lib/harness';
+import { localDay } from './lib/localDay';
 let n = 0; const ok = (v: any, l: string) => { n++; assert.ok(v, l); };
 const eq = (a: any, b: any, l: string) => { n++; assert.strictEqual(a, b, `${l}: ${a} !== ${b}`); };
 const only = process.argv[2] || '';
@@ -375,7 +376,7 @@ if (run('15')) {
   // تكامل: نسخة اليوم موجودة بالكلمة القديمة، تغيير الكلمة يعيدها بالجديدة
   const hash1 = await pw.hashPassword('كلمة-أولى-123');
   const hash2 = await pw.hashPassword('كلمة-ثانية-456');
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = localDay(0); // تاريخ نسخة اليوم محلي زي المنتج
   const shop = makeData({
     customers: [{ id: 'c1', name: 'عميل', openingBalance: 0, createdAt: now }],
     settings: { name: 'محل', currency: 'ج.م', profitPassword: hash1,

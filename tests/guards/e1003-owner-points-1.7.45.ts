@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { setupDom, renderApp, makeData } from './lib/harness';
+import { localDay } from './lib/localDay';
 import NotificationBell from '../../src/components/NotificationBell';
 import Expenses from '../../src/pages/Expenses';
 
@@ -72,7 +73,7 @@ ok(expensesSrc.includes('data-testid="expense-add-category"') && expensesSrc.inc
 const { licenseBadge } = await import('../../src/lib/licenseDisplay');
 eq(licenseBadge({ activated: true, type: 'permanent' }, 999).kind, 'activated', 'دائم بلا عدّاد');
 eq(licenseBadge({ activated: true, type: 'permanent' }, 999).days, null, 'لا 999 للدائم');
-eq(licenseBadge({ activated: true, type: 'yearly', expiresAt: '2027-01-01' }, 12).kind, 'temporary', 'سنوي بعدّاد');
+eq(licenseBadge({ activated: true, type: 'yearly', expiresAt: localDay(12) }, 12).kind, 'temporary', 'سنوي بعدّاد'); // نسبي: الثابت 2027-01-01 كان ينفجر ٠٢:٠٠ القاهرة يومها
 eq(licenseBadge({ activated: true, type: 'yearly', expiresAt: '2020-01-01' }, 0).kind, 'activation-expired', 'مؤقت منتهٍ');
 eq(licenseBadge({ activated: false, type: 'trial' }, 30).days, 30, 'تجريبي 30');
 eq(licenseBadge({ activated: false, type: 'trial' }, 0).kind, 'expired', 'تجريبي منتهٍ');

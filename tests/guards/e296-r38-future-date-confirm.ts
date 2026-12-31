@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert';
 import { setupDom, renderApp, savedData, makeData } from './lib/harness';
+import { localDay } from './lib/localDay';
 const storeMod: any = await import('../../src/db/storage');
 
 const now = '2026-12-14T00:00:00.000Z';
@@ -37,7 +38,7 @@ const invoice = (date: string) => ({
 
 // ── ١) تاريخ قريب في المستقبل ⇒ تحذير، و«إلغاء» مايحفظش ──
 // نسبي دائماً (الثابت كان يقلب أحمر بعد مروره) + بعيد خارج المدى نسبياً كمان
-const future = (() => { const d = new Date(); d.setDate(d.getDate() + 60); return d.toISOString().slice(0, 10); })();
+const future = localDay(60);
 const far = `${new Date().getFullYear() + 3}-01-01`;
 let ok: any;
 await app.act(async () => { ok = store.addInvoice(invoice(future) as any, 0); });

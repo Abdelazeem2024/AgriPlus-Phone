@@ -1,9 +1,10 @@
 /** E1024: بقايا بنود 14/15/18 بعد تحكيم PDF 1.7.55 */
 import assert from 'node:assert'; import fs from 'node:fs';
+import { localDay } from './lib/localDay';
 const ex:any=await import('../../src/lib/expenses');
 let n=0;const ok=(v:any,l:string)=>{n++;assert.ok(v,l)};
 ok(ex.validateExpense({category:'نقل',amount:10,date:'2099-01-01'}).ok===false,'expense 2099 rejected');
-const tomorrow=new Date(Date.now()+86400000).toISOString().slice(0,10);
+const tomorrow=localDay(1);
 ok(ex.validateExpense({category:'نقل',amount:10,date:tomorrow}).ok===true,'tomorrow in range, store confirms');
 const src=(p:string)=>fs.readFileSync(new URL('../../'+p,import.meta.url),'utf8');
 const app=src('src/store/AppContext.tsx');

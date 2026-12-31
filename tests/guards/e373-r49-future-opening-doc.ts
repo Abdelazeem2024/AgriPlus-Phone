@@ -11,11 +11,12 @@
  */
 import assert from 'node:assert';
 import { setupDom, renderApp, savedData, makeData } from './lib/harness';
+import { localDay } from './lib/localDay';
 import { valueLayers } from '../../src/lib/stockValue';
 
 const now = '2026-12-14T00:00:00.000Z';
 // نسبي دائماً (الثابت كان يقلب أحمر بعد 2027-06-01)
-const isoDay = (offset: number) => { const d = new Date(); d.setDate(d.getDate() + offset); return d.toISOString().slice(0, 10); };
+const isoDay = (offset: number) => localDay(offset);
 const FUTURE = isoDay(180);
 const TODAY = isoDay(0);
 

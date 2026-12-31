@@ -4,6 +4,7 @@ import assert from 'node:assert';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { setupDom } from './lib/harness';
+import { localDay, localYmd } from './lib/localDay';
 
 setupDom({});
 process.env.NODE_ENV = 'test';
@@ -136,7 +137,7 @@ assert.strictEqual((await lic.verifyMobileLicenseCode(makeCode('DAYS0', '0'), ma
 assert.strictEqual((await lic.verifyMobileLicenseCode(makeCode('DAYS7', '30'), machine, { publicKeyHex: pubHex })).valid, false, 'DAYS7 بمدة غير مطابقة مرفوض');
 assert.strictEqual((await lic.verifyMobileLicenseCode(makeCode('DAYS3651', '3651'), machine, { publicKeyHex: pubHex })).valid, false, 'DAYS3651 فوق الحد مرفوض');
 assert.strictEqual((await lic.verifyMobileLicenseCode(makeCode('PERM', 'PERM'), machine, { publicKeyHex: pubHex })).valid, true, 'PERM كما هو');
-assert.strictEqual((await lic.verifyMobileLicenseCode(makeCode('YEAR', '20271217'), machine, { publicKeyHex: pubHex })).valid, true, 'YEAR كما هو');
+assert.strictEqual((await lic.verifyMobileLicenseCode(makeCode('YEAR', localYmd(365)), machine, { publicKeyHex: pubHex })).valid, true, 'YEAR كما هو');
 
 
 // ── ٦) المصروفات: إدخال/تعديل/حذف × كل الصفحات + فترة + تصدير/استيراد ──
@@ -172,11 +173,12 @@ assert.strictEqual(exp.validateExpense({ category: '', amount: 10, date: '2026-1
 assert.strictEqual(exp.validateExpense({ category: 'إيجار', amount: 10.999, date: '2026-12-01' }).ok, false, '٣ خانات مرفوض');
 assert.strictEqual(exp.validateExpense({ category: 'إيجار', amount: 10, date: '2026-13-01' }).ok, false, 'تاريخ فاسد مرفوض');
 // المساعد: صافي ربح الشهر بعد المصروفات بنفس الرقم
+const todayLocal = localDay(0); // يوم محلي لا UTC: عند حد الشهر فاتورة «النهارده» لازم تقع في شهر المساعد الحالي
 const aiData: any = { ...emptyData,
   settings: { profitPassword: 'pbkdf2$seed$hash', profitRecoveryHash: 'pbkdf2$seed' },
   expenses: [
-  { id: 'x9', category: 'إيجار', amount: 500, date: new Date().toISOString().slice(0, 10), note: '', createdAt: '' }
-], invoices: [{ id: 'i9', customerId: 'c1', customerName: 'ع', date: new Date().toISOString().slice(0, 10),
+  { id: 'x9', category: 'إيجار', amount: 500, date: todayLocal, note: '', createdAt: '' }
+], invoices: [{ id: 'i9', customerId: 'c1', customerName: 'ع', date: todayLocal,
   total: 3000, discount: 0, items: [{ productId: 'p1', quantity: 10, unitPrice: 300, total: 3000, costAtSale: 100 }] }] };
 // U-15: مقفول الأول، وبعد الفتح نفس الرقم
 const gate984: any = await import('../../src/lib/profitGate');

@@ -14,6 +14,7 @@
  */
 import assert from 'node:assert';
 import crypto from 'node:crypto';
+import { localYmd } from './lib/localDay';
 
 process.env.NODE_ENV = 'test';
 const { verifyMobileLicenseCode, ACCEPTED_PRODUCTS } = await import('../../src/lib/mobileLicense');
@@ -35,8 +36,8 @@ for (const old of OLD_MOBILE_KEYS) assert.ok(!keys.includes(old), 'المفتا�
 
 // ── أدوات التوقيع ──
 const machine = 'DEADBEEFDEADBEEFDEADBEEFDEADBEEF';
-const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-const future = new Date(Date.now() + 200 * 86400000).toISOString().slice(0, 10).replace(/-/g, '');
+const today = localYmd(0);
+const future = localYmd(200);
 const sign = (privateKey: crypto.KeyObject, fields: string[]) => {
   const payload = fields.join('|');
   const sig = crypto.sign(null, Buffer.from(payload, 'utf8'), privateKey);

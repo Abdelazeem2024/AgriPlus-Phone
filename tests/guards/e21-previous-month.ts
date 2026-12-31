@@ -4,11 +4,12 @@
 import assert from 'node:assert';
 import { understandAndExecute } from '../../src/lib/aiEngine';
 import { lockProfit, unlockProfit, profitGateLocked, PROFIT_LOCKED_LABEL } from '../../src/lib/profitGate';
+import { localDateString } from './lib/localDay';
 
 const today = new Date();
 const prevFrom = new Date(today.getFullYear(), today.getMonth() - 1, 1);
 const prevTo = new Date(today.getFullYear(), today.getMonth(), 0);
-const d = (x: Date) => x.toISOString().slice(0, 10);
+const d = (x: Date) => localDateString(x); // محلي: UTC كان بينقل أول الشهر للشهر اللي فات
 const prevDay = d(new Date(prevFrom.getFullYear(), prevFrom.getMonth(), 5));
 const thisDay = d(new Date(today.getFullYear(), today.getMonth(), Math.min(today.getDate(), 2)));
 

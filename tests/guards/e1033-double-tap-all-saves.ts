@@ -21,6 +21,7 @@
 import assert from 'node:assert';
 import crypto from 'node:crypto';
 import { setupDom, renderApp, makeData, savedData } from './lib/harness';
+import { localDay } from './lib/localDay';
 
 let checks = 0;
 const eq = (a: any, b: any, m: string) => { checks++; assert.strictEqual(a, b, `${m}: ${a} ≠ ${b}`); };
@@ -261,7 +262,7 @@ ok(D().auditLogs.length <= auditBefore + 16, 'تدقيق بلا سطور مكر�
 
 // إلغاء تحذير ثم إعادة محاولة بتأكيد = تتسجل (الإلغاء لا يستهلك الحارس)
 {
-  const future = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const future = localDay(1); // بكرة محلياً: UTC كان بيرجع «النهارده» أول ساعتين بعد نص الليل فالتحذير ما يظهرش
   confirmAnswer = false;
   r = await run(c => c.addExpense({ category: 'نقل', amount: 500, date: future, note: 'مستقبلي', requestId: 'form-exp-future' }));
   eq(r, false, 'مصروف مستقبلي ملغي لا يتسجل');

@@ -7,6 +7,7 @@
  */
 import assert from 'node:assert';
 import { stockReportRows, valuationSummary } from '../../src/lib/stockValue';
+import { localDay } from './lib/localDay';
 console.log('E395 · AGP-117 · الطبقة المستقبلية: التقرير والكارت رقم واحد');
 
 const now = '2026-12-15T00:00:00.000Z';
@@ -25,7 +26,7 @@ assert.ok(/أكبر من الرصيد/.test(String(rows1[0].status)),
 
 // ── ٢) طبقة بتاريخ مستقبلي ──────────────────────────────────────────────
 const p2 = prod('p2', 5);
-const futureDay = (() => { const d = new Date(); d.setDate(d.getDate() + 180); return d.toISOString().slice(0, 10); })(); // نسبي: الثابت كان يقلب أحمر بعد مروره
+const futureDay = localDay(180); // نسبي ومحلي: الثابت كان يقلب أحمر بعد مروره، وUTC بيقلب عند حد اليوم
 const l2 = [{ id: 'f1', productId: 'p2', quantity: 5, unitCost: 60, date: futureDay, createdAt: now }] as any;
 const rows2 = stockReportRows([p2], l2);
 assert.strictEqual(rows2[0].value, 0,

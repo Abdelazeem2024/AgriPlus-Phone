@@ -23,6 +23,7 @@
  */
 import assert from 'node:assert';
 import crypto from 'node:crypto';
+import { localYmd } from './lib/localDay';
 
 const APPROVED_KEY = 'e53fa712bc399238772fb0166a0e40d667d13e188f54265aba4a691a097fcb3b';
 
@@ -53,8 +54,8 @@ assert.ok(!lic.ACCEPTED_PRODUCTS.some(p => p.productId === 'PROD-006'),
 
 // ── مسار التفعيل الحقيقي ──
 const machine = 'DEADBEEFDEADBEEFDEADBEEFDEADBEEF';
-const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-const future = new Date(Date.now() + 200 * 86400000).toISOString().slice(0, 10).replace(/-/g, '');
+const today = localYmd(0);
+const future = localYmd(200);
 const sign = (privateKey: crypto.KeyObject, fields: string[]) => {
   const payload = fields.join('|');
   const sig = crypto.sign(null, Buffer.from(payload, 'utf8'), privateKey);

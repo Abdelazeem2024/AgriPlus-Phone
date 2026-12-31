@@ -34,7 +34,7 @@ const seeded: any = {
   ],
   stockMovements: [], auditLogs: [], representativeReturns: [],
   settings: { name: 'شركة', phone: '', address: '', currency: 'ج.م', profitPassword: '1234' },
-  license: { activated: false, type: 'trial', machineId: '' }, trialStart: now
+  license: { activated: false, type: 'trial', machineId: '' }, trialStart: new Date().toISOString() // نسبي: الثابت 2026-12-12 كان بيقفل التجربة ~2027-01-11 فيفشل الحذف
 };
 
 // مسار التحميل المشترك (نفس الدالة اللي بيستخدمها الموبايل والحاسوب)

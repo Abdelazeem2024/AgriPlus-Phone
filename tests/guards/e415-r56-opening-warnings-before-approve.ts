@@ -13,6 +13,7 @@
  */
 import assert from 'node:assert';
 import { setupDom, renderApp, makeData } from './lib/harness';
+import { localDay } from './lib/localDay';
 
 const now = '2026-12-01T00:00:00.000Z';
 const product = (id: string, name: string) => ({
@@ -74,7 +75,7 @@ assert.deepStrictEqual(approved.warnings, pv.warnings,
   'التحذير اللي اتقرا قبل الدوسة هو نفسه اللي بيرجع بعدها — مفيش تحذير بيظهر بعد الاعتماد بس');
 
 // ── ٤) مستند بتاريخ مستقبلي: المعاينة بتقولها قبل الاعتماد وبتوسمه ──
-const future = (() => { const d = new Date(); d.setDate(d.getDate() + 180); return d.toISOString().slice(0, 10); })(); // نسبي: الثابت 2099 كان خارج مدى القبول أصلاً ويقلب مع الوقت
+const future = localDay(180); // نسبي ومحلي: الثابت 2099 كان خارج مدى القبول أصلاً ويقلب مع الوقت
 await app.act(async () => {
   const id = app.ctx().createOpeningDoc({ date: future, requestId: 'e415-future' }).id;
   app.ctx().updateOpeningDoc(id, { lines: [line()] });
