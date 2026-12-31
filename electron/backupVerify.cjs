@@ -29,8 +29,17 @@ function verifyBackupJson(json) {
     }
   }
   // نفس الفحص الكامل اللي الهاتف بيعمله (روابط يتيمة، مبالغ سالبة، تواريخ، بنود…)
+  // E1040: صنف محذوف مستنداته باقية يُصلَح عند الاستيراد، فالفحص
+  // هنا يحكم على الشكل بعد الإصلاح زي الهاتف بالحرف.
+  let effective = parsed;
+  let repaired = [];
+  if (importRules && typeof importRules.repairOrphanProducts === 'function') {
+    const repair = importRules.repairOrphanProducts(parsed);
+    effective = repair.data;
+    repaired = repair.repaired || [];
+  }
   if (importRules && typeof importRules.validateImportData === 'function') {
-    const problems = importRules.validateImportData(parsed);
+    const problems = importRules.validateImportData(effective);
     if (problems && problems.length) {
       const message = importRules.describeImportProblems
         ? importRules.describeImportProblems(problems)
@@ -40,10 +49,11 @@ function verifyBackupJson(json) {
   }
   return {
     ok: true,
-    message: 'النسخة تُقرأ',
+    message: 'النسخة تُقرأ' + (repaired.length && importRules.describeRepairedProducts
+      ? ' — ' + importRules.describeRepairedProducts(repaired) : ''),
     counts: {
       customers: parsed.customers.length,
-      products: parsed.products.length,
+      products: effective.products.length,
       invoices: parsed.invoices.length
     }
   };

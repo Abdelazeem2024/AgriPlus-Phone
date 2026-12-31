@@ -31,9 +31,7 @@ const goodReceipt = { id: 'sr1', number: 'SR-1', representativeId: 'rep1', date:
 const CASES: Array<{ name: string; mutate: (d: any) => void; ref: RegExp }> = [
   { name: 'عميل فاتورة مش موجود', mutate: d => { d.invoices = [invoice([goodItem])]; d.invoices[0].customerId = 'cX'; d.invoices[0].customerName = 'عميل وهمي'; }, ref: /cX/ },
   { name: 'تحصيل على فاتورة مش موجودة', mutate: d => { d.collections = [{ id: 'col1', invoiceId: 'invX', customerId: 'c1', customerName: 'عميل', amount: 50, date: '2026-12-02', notes: '', createdAt: now }]; }, ref: /invX/ },
-  { name: 'بند استلام على صنف مش موجود', mutate: d => { d.stockReceipts = [{ ...goodReceipt, items: [{ productId: 'pX', productName: 'وهمي', quantity: 1, unitCost: 10 }] }]; }, ref: /pX/ },
   { name: 'مرتجع مندوب على استلام مش موجود', mutate: d => { d.representativeReturns = [{ id: 'rr1', number: 'RR-1', representativeId: 'rep1', representativeName: 'مندوب', receiptId: 'srX', date: '2026-12-02', items: [{ productId: 'p1', productName: 'مبيد', quantity: 1, unitPrice: 150 }], totalValue: 150, totalCost: 0, createdAt: now }]; }, ref: /srX/ },
-  { name: 'سطر فاتورة على صنف مش موجود', mutate: d => { d.invoices = [invoice([{ ...goodItem, productId: 'pY' }])]; }, ref: /pY/ },
   { name: 'دفعة مربوطة باستلام مش موجود', mutate: d => { d.payments = [{ id: 'pay1', representativeId: 'rep1', amount: 50, date: '2026-12-02', stockReceiptId: 'srY', createdAt: now }]; }, ref: /srY/ },
   { name: 'حركة مخزون على صنف مش موجود', mutate: d => { d.stockMovements = [{ id: 'mv1', productId: 'pZ', type: 'in', quantity: 1, date: '2026-12-02', createdAt: now }]; }, ref: /pZ/ }
 ];
@@ -50,6 +48,24 @@ for (const c of CASES) {
 }
 assert.strictEqual(rejected, CASES.length, `كل أنواع الكتالوج اتقاست (${rejected}/${CASES.length})`);
 
+// E1040: صنف محذوف باسم لقطة في مستنداته ما عادش يرفض الملف كله —
+// يتعاد إنشاؤه متوقفًا ويتعلن بالاسم (صورة المالك: 11 حركة يتيمة).
+// الحركة بلا اسم وبمعرّف قصير فوق فضلت مرفوضة في الكتالوج.
+const REPAIRED: Array<{ name: string; mutate: (d: any) => void; id: string; label: string }> = [
+  { name: 'بند استلام على صنف محذوف', mutate: d => { d.stockReceipts = [{ ...goodReceipt, totalValue: 10, items: [{ productId: 'pX', productName: 'وهمي', quantity: 1, unitCost: 10 }] }]; }, id: 'pX', label: 'وهمي' },
+  { name: 'سطر فاتورة على صنف محذوف', mutate: d => { d.invoices = [invoice([{ ...goodItem, productId: 'pY', productName: 'صنف قديم' }])]; }, id: 'pY', label: 'صنف قديم' }
+];
+for (const c of REPAIRED) {
+  const d = valid();
+  c.mutate(d);
+  const r = await storage.importFromJSON(JSON.stringify(d), { allowEmpty: true, acknowledgeMissing: true });
+  assert.strictEqual(r.success, true, `${c.name}: يُصلَح لا يُرفض — ${r.message}`);
+  assert.ok(r.message.includes(c.label), `${c.name}: والإعلان بالاسم — ${r.message}`);
+  const back = (savedData().products || []).find((p: any) => p.id === c.id);
+  assert.ok(back && back.active === false && back.name === c.label,
+    `${c.name}: والصنف رجع متوقفًا باسمه`);
+}
+
 // وملف سليم بالمراجع الموجودة كلها بيعدّي
 {
   const d = valid();
@@ -60,4 +76,4 @@ assert.strictEqual(rejected, CASES.length, `كل أنواع الكتالوج ا�
   const r = await storage.importFromJSON(JSON.stringify(d), { allowEmpty: true, acknowledgeMissing: true });
   assert.strictEqual(r.success, true, `ملف سليم بيعدّي — ${r.message}`);
 }
-console.log(`PASS E348: كتالوج الروابط اليتيمة (${CASES.length} نوع) كلهم مرفوضين بمرجع مسمّى، والملف السليم بيعدّي`);
+console.log(`PASS E348: كتالوج الروابط اليتيمة (${CASES.length} نوع) مرفوضين بمرجع مسمّى، وصنف محذوف باسم لقطة يُصلَح متوقفًا (E1040)، والملف السليم بيعدّي`);

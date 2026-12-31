@@ -22,7 +22,9 @@ var importValidation_exports = {};
 __export(importValidation_exports, {
   IMPORT_SECTION_LABELS_AR: () => IMPORT_SECTION_LABELS_AR,
   MAX_IMPORT_FILE_BYTES: () => MAX_IMPORT_FILE_BYTES,
+  collectProductRefs: () => collectProductRefs,
   describeImportProblems: () => describeImportProblems,
+  describeRepairedProducts: () => describeRepairedProducts,
   importAliasProblems: () => importAliasProblems,
   importFileTooLarge: () => importFileTooLarge,
   importTooLargeMessage: () => importTooLargeMessage,
@@ -31,6 +33,7 @@ __export(importValidation_exports, {
   normalizeImportAliases: () => normalizeImportAliases,
   normalizeImportAmounts: () => normalizeImportAmounts,
   parseImportNumber: () => parseImportNumber,
+  repairOrphanProducts: () => repairOrphanProducts,
   sectionLabelAr: () => sectionLabelAr,
   validateImportData: () => validateImportData
 });
@@ -50,6 +53,306 @@ function normalizeDateStr(value) {
   const dt = new Date(Date.UTC(y, mo - 1, d));
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
   return `${String(y).padStart(4, "0")}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+// src/lib/movements.ts
+function movementSignedQuantity(m) {
+  const qty = Number(m.quantity) || 0;
+  if (m.type === "in" || m.type === "return_in" || m.type === "opening") return qty;
+  if (m.type === "out" || m.type === "return_out") return -qty;
+  if (m.direction) return m.direction === "in" ? qty : -qty;
+  const m2 = String(m.notes || "").match(/(-?\d+(?:\.\d+)?)\s*←\s*(-?\d+(?:\.\d+)?)/);
+  if (m2) {
+    const before = Number(m2[1]);
+    const after = Number(m2[2]);
+    if (Number.isFinite(before) && Number.isFinite(after) && Math.abs(after - before) > 1e-5) {
+      return after > before ? Math.abs(after - before) : -Math.abs(after - before);
+    }
+  }
+  return null;
+}
+
+// src/lib/orphanProducts.ts
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var canonicalProductId = (id) => {
+  const t = String(id ?? "").trim();
+  return UUID_RE.test(t) ? t.toLowerCase() : t;
+};
+var dateOf = (row) => /^\d{4}-\d{2}-\d{2}/.test(String(row?.date || row?.createdAt || "")) ? String(row.date || row.createdAt).slice(0, 10) : "";
+function collectProductRefs(data) {
+  const refs = /* @__PURE__ */ new Map();
+  const round6 = (n) => Math.round(n * 1e6) / 1e6;
+  const note = (id, row, item, kind, delta = 0, supply = 0) => {
+    const pid = canonicalProductId(id);
+    if (!pid) return;
+    let info = refs.get(pid);
+    if (!info) {
+      info = {
+        refs: 0,
+        name: "",
+        nameDate: "",
+        nameRank: 0,
+        nameAt: "",
+        salePrice: 0,
+        saleDate: "",
+        purchasePrice: 0,
+        purchaseDate: "",
+        unit: "",
+        firstDate: "",
+        lastDate: "",
+        movementNet: 0,
+        hasMovements: false,
+        docSupply: 0,
+        docNet: 0,
+        layerQty: 0,
+        openingAdjustNet: 0,
+        hasOpeningAdjustments: false
+      };
+      refs.set(pid, info);
+    }
+    info.refs += 1;
+    if (kind === "movement") {
+      info.hasMovements = true;
+      const signed = movementSignedQuantity(row);
+      if (signed != null) {
+        info.movementNet = round6(info.movementNet + signed);
+        if (String(row?.type || "") === "opening_adjust") {
+          info.openingAdjustNet = round6(info.openingAdjustNet + signed);
+        }
+        if (String(row?.type || "") === "adjust") {
+          info.docNet = round6(info.docNet + signed);
+          if (signed > 0) info.docSupply = round6(info.docSupply + signed);
+        }
+      }
+    } else {
+      info.docNet = round6(info.docNet + delta);
+      info.docSupply = round6(info.docSupply + supply);
+      if (kind === "layer") info.layerQty = round6(info.layerQty + Math.max(0, Number(item?.quantity) || 0));
+    }
+    const date = dateOf(row);
+    if (date && (!info.firstDate || date < info.firstDate)) info.firstDate = date;
+    if (date && date > info.lastDate) info.lastDate = date;
+    const name = String(item?.productName ?? row?.productName ?? "").trim();
+    const rank = kind === "movement" || kind === "layer" ? 1 : 2;
+    const at = String(row?.createdAt || date || "");
+    if (name && (at > info.nameAt || at === info.nameAt && rank >= info.nameRank)) {
+      info.name = name;
+      info.nameDate = date;
+      info.nameRank = rank;
+      info.nameAt = at;
+    }
+    const unit = String(item?.unit ?? "").trim();
+    if (unit && !info.unit) info.unit = unit;
+    const price = Number(item?.unitPrice);
+    if (Number.isFinite(price) && price > 0 && date >= info.saleDate) {
+      info.salePrice = price;
+      info.saleDate = date;
+    }
+    const cost = Number(item?.unitCost);
+    if (Number.isFinite(cost) && cost > 0 && item?.costUnknown !== true && date >= info.purchaseDate) {
+      info.purchasePrice = cost;
+      info.purchaseDate = date;
+    }
+  };
+  const qty = (it) => Math.max(0, Number(it?.quantity) || 0);
+  const items = (rows, kind, deltaOf) => {
+    for (const row of Array.isArray(rows) ? rows : []) {
+      for (const it of Array.isArray(row?.items) ? row.items : []) {
+        const [delta, supply] = deltaOf(row, it);
+        note(it?.productId, row, it, kind, delta, supply);
+      }
+    }
+  };
+  items(data?.invoices, "sale", (r, it) => [r?.cancelledAt ? 0 : -qty(it), 0]);
+  items(data?.returns, "sale", (r, it) => r?.cancelledAt ? [0, 0] : [qty(it), qty(it)]);
+  items(data?.stockReceipts, "purchase", (_r, it) => [qty(it), qty(it)]);
+  items(data?.representativeReturns, "other", (r, it) => [r?.cancelledAt ? 0 : -qty(it), 0]);
+  for (const m of Array.isArray(data?.stockMovements) ? data.stockMovements : []) {
+    note(m?.productId, m, m, "movement");
+  }
+  for (const l of Array.isArray(data?.inventoryLayers) ? data.inventoryLayers : []) {
+    note(l?.productId, l, l, "layer");
+  }
+  for (const doc of Array.isArray(data?.openingStockDocs) ? data.openingStockDocs : []) {
+    const approved = doc?.status === "approved";
+    for (const line of Array.isArray(doc?.lines) ? doc.lines : []) {
+      note(
+        line?.productId,
+        doc,
+        line,
+        "purchase",
+        approved ? qty(line) : 0,
+        approved ? qty(line) : 0
+      );
+    }
+    for (const adj of Array.isArray(doc?.adjustments) ? doc.adjustments : []) {
+      const adjRow = { ...doc, date: adj?.date || doc.date };
+      for (const line of Array.isArray(adj?.lines) ? adj.lines : []) {
+        note(
+          line?.productId,
+          adjRow,
+          line,
+          "purchase",
+          approved ? qty(line) : 0,
+          approved ? qty(line) : 0
+        );
+      }
+      for (const row of Array.isArray(adj?.stocktake) ? adj.stocktake : []) {
+        const diff = Number(row?.diff) || 0;
+        note(
+          row?.productId,
+          adjRow,
+          row,
+          "purchase",
+          approved ? diff : 0,
+          approved ? Math.max(0, diff) : 0
+        );
+      }
+    }
+  }
+  for (const doc of Array.isArray(data?.openingStockDocs) ? data.openingStockDocs : []) {
+    for (const adj of Array.isArray(doc?.adjustments) ? doc.adjustments : []) {
+      for (const row of [
+        ...Array.isArray(adj?.lines) ? adj.lines : [],
+        ...Array.isArray(adj?.stocktake) ? adj.stocktake : []
+      ]) {
+        const info = refs.get(canonicalProductId(row?.productId));
+        if (info) info.hasOpeningAdjustments = true;
+      }
+    }
+  }
+  return refs;
+}
+function rewriteProductIds(data, targetOf) {
+  let out = data;
+  const fixRow = (row) => {
+    if (!row || typeof row !== "object") return row;
+    const target = targetOf(row.productId);
+    return target && target !== row.productId ? { ...row, productId: target } : row;
+  };
+  const fixItems = (rows) => {
+    if (!Array.isArray(rows)) return rows;
+    let changed = false;
+    const next = rows.map((row) => {
+      if (!row || !Array.isArray(row.items)) return row;
+      let rowChanged = false;
+      const items = row.items.map((it) => {
+        const fixed = fixRow(it);
+        if (fixed !== it) rowChanged = true;
+        return fixed;
+      });
+      if (rowChanged) {
+        changed = true;
+        return { ...row, items };
+      }
+      return row;
+    });
+    return changed ? next : rows;
+  };
+  const fixFlat = (rows) => {
+    if (!Array.isArray(rows)) return rows;
+    let changed = false;
+    const next = rows.map((row) => {
+      const fixed = fixRow(row);
+      if (fixed !== row) changed = true;
+      return fixed;
+    });
+    return changed ? next : rows;
+  };
+  for (const key of ["invoices", "returns", "stockReceipts", "representativeReturns"]) {
+    const next = fixItems(out[key]);
+    if (next !== out[key]) out = { ...out, [key]: next };
+  }
+  for (const key of ["stockMovements", "inventoryLayers"]) {
+    const next = fixFlat(out[key]);
+    if (next !== out[key]) out = { ...out, [key]: next };
+  }
+  if (Array.isArray(out.openingStockDocs)) {
+    let changed = false;
+    const docs = out.openingStockDocs.map((doc) => {
+      if (!doc || typeof doc !== "object") return doc;
+      let next = doc;
+      const lines = fixFlat(doc.lines);
+      if (lines !== doc.lines) next = { ...next, lines };
+      if (Array.isArray(doc.adjustments)) {
+        let adjChanged = false;
+        const adjustments = doc.adjustments.map((adj) => {
+          if (!adj || typeof adj !== "object") return adj;
+          let a = adj;
+          const al = fixFlat(adj.lines);
+          if (al !== adj.lines) a = { ...a, lines: al };
+          const st = fixFlat(adj.stocktake);
+          if (st !== adj.stocktake) a = { ...a, stocktake: st };
+          if (a !== adj) adjChanged = true;
+          return a;
+        });
+        if (adjChanged) next = { ...next, adjustments };
+      }
+      if (next !== doc) changed = true;
+      return next;
+    });
+    if (changed) out = { ...out, openingStockDocs: docs };
+  }
+  return out;
+}
+function repairOrphanProducts(data) {
+  if (!data || typeof data !== "object" || !Array.isArray(data.products)) {
+    return { data, repaired: [] };
+  }
+  const existingByCanonical = /* @__PURE__ */ new Map();
+  for (const p of data.products) {
+    const exact = String(p?.id ?? "");
+    if (exact && !existingByCanonical.has(canonicalProductId(exact))) {
+      existingByCanonical.set(canonicalProductId(exact), exact);
+    }
+  }
+  const repaired = [];
+  const added = [];
+  for (const [pid, info] of collectProductRefs(data)) {
+    if (existingByCanonical.has(pid)) continue;
+    if (!info.name && !UUID_RE.test(pid)) continue;
+    const name = info.name || `\u0635\u0646\u0641 \u0645\u062D\u0630\u0648\u0641 ${pid.slice(0, 8)}`;
+    const effectiveMovementNet = info.hasOpeningAdjustments ? Math.round((info.movementNet - info.openingAdjustNet) * 1e6) / 1e6 : info.movementNet;
+    const deficit = info.docSupply > 1e-5 && info.docNet < -1e-5 ? info.docNet : info.hasMovements && effectiveMovementNet < -1e-5 && info.docNet <= 1e-5 && info.layerQty <= 1e-5 ? effectiveMovementNet : null;
+    added.push({
+      id: pid,
+      name,
+      tradeName: "",
+      activeIngredient: "",
+      concentration: "",
+      company: "",
+      unit: info.unit || "\u0648\u062D\u062F\u0629",
+      purchasePrice: info.purchasePrice,
+      salePrice: info.salePrice,
+      minStock: 0,
+      // currentStock غائب عمدًا: rebuildMissingStock يعيد بناء
+      // الرصيد والطبقات من المستندات/الحركات، لا رقم مخترع هنا —
+      // إلا العجز السالب فوق فيُثبَّت كما هو.
+      ...deficit != null ? { currentStock: deficit } : {},
+      category: "insecticide",
+      notes: "\u0623\u064F\u0639\u064A\u062F \u0625\u0646\u0634\u0627\u0624\u0647 \u0639\u0646\u062F \u0627\u0644\u0627\u0633\u062A\u064A\u0631\u0627\u062F \u2014 \u0631\u0627\u062C\u0639 \u0628\u064A\u0627\u0646\u0627\u062A\u0647",
+      active: false,
+      repairedOrphan: true,
+      repairedStockPending: true,
+      createdAt: info.firstDate ? `${info.firstDate}T00:00:00.000Z` : "",
+      updatedAt: info.lastDate ? `${info.lastDate}T00:00:00.000Z` : ""
+    });
+    repaired.push({ id: pid, name, refs: info.refs });
+  }
+  const addedIds = new Set(added.map((p) => p.id));
+  const rewritten = rewriteProductIds(data, (raw) => {
+    const canonical = canonicalProductId(raw);
+    if (!canonical) return null;
+    return existingByCanonical.get(canonical) || (addedIds.has(canonical) ? canonical : null);
+  });
+  if (!added.length) return { data: rewritten, repaired };
+  return { data: { ...rewritten, products: [...data.products, ...added] }, repaired };
+}
+function describeRepairedProducts(repaired) {
+  if (!repaired.length) return "";
+  const names = repaired.slice(0, 12).map((r) => `\xAB${r.name}\xBB`).join("\u060C ") + (repaired.length > 12 ? ` \u0648\u0643\u0645\u0627\u0646 ${repaired.length - 12}` : "");
+  const refs = repaired.reduce((s, r) => s + r.refs, 0);
+  return `${repaired.length} \u0635\u0646\u0641 \u0643\u0627\u0646 \u0645\u062D\u0630\u0648\u0641\u064B\u0627 \u0648\u0645\u0633\u062A\u0646\u062F\u0627\u062A\u0647 \u0628\u0627\u0642\u064A\u0629 (${names} \u2014 ${refs} \u0645\u0631\u062C\u0639) \u0623\u064F\u0639\u064A\u062F \u0625\u0646\u0634\u0627\u0624\u0647 \u0645\u062A\u0648\u0642\u0641\u064B\u0627 \u0628\u0646\u0641\u0633 \u0627\u0633\u0645\u0647 \u0648\u0631\u0635\u064A\u062F\u0647 \u0645\u0646 \u0645\u0633\u062A\u0646\u062F\u0627\u062A\u0647\u060C \u0628\u0644\u0627 \u0641\u0642\u062F \u0623\u064A \u0645\u0633\u062A\u0646\u062F. \u0631\u0627\u062C\u0639 \u0628\u064A\u0627\u0646\u0627\u062A\u0647 \u0645\u0646 \u0634\u0627\u0634\u0629 \u0627\u0644\u0623\u0635\u0646\u0627\u0641.`;
 }
 
 // src/db/importValidation.ts
@@ -450,9 +753,10 @@ function validateImportData(input) {
       rows.forEach((row, i) => {
         const id = row?.id == null ? "" : String(row.id);
         if (!id) return;
-        if (seen.has(id)) {
+        const canonical = canonicalProductId(id);
+        if (seen.has(canonical)) {
           problems.push({ path: `${key}[${i}]`, message: `${label} \u0628\u0645\u0639\u0631\u0651\u0641 \u0645\u0643\u0631\u0631 \xAB${id}\xBB` });
-        } else seen.add(id);
+        } else seen.add(canonical);
       });
     }
     for (const [key, label] of ID_LISTS) {
@@ -464,9 +768,10 @@ function validateImportData(input) {
           problems.push({ path: `${key}[${i}]`, message: `${label} \u0628\u062F\u0648\u0646 \u0645\u0639\u0631\u0651\u0641` });
           return;
         }
-        if (seen.has(id)) {
-          problems.push({ path: `${key}[${i}]`, message: `${label} \u0628\u0645\u0639\u0631\u0651\u0641 \u0645\u0643\u0631\u0631 \xAB${id}\xBB (\u0623\u0648\u0644 \u0645\u0631\u0629 \u0641\u064A ${key}[${seen.get(id)}])` });
-        } else seen.set(id, i);
+        const canonical = canonicalProductId(id);
+        if (seen.has(canonical)) {
+          problems.push({ path: `${key}[${i}]`, message: `${label} \u0628\u0645\u0639\u0631\u0651\u0641 \u0645\u0643\u0631\u0631 \xAB${id}\xBB (\u0623\u0648\u0644 \u0645\u0631\u0629 \u0641\u064A ${key}[${seen.get(canonical)}])` });
+        } else seen.set(canonical, i);
       });
     }
     const customerIds = new Set((d.customers || []).map((c) => String(c?.id ?? "")));
@@ -964,7 +1269,9 @@ function normalizeImportAmounts(d) {
 0 && (module.exports = {
   IMPORT_SECTION_LABELS_AR,
   MAX_IMPORT_FILE_BYTES,
+  collectProductRefs,
   describeImportProblems,
+  describeRepairedProducts,
   importAliasProblems,
   importFileTooLarge,
   importTooLargeMessage,
@@ -973,6 +1280,7 @@ function normalizeImportAmounts(d) {
   normalizeImportAliases,
   normalizeImportAmounts,
   parseImportNumber,
+  repairOrphanProducts,
   sectionLabelAr,
   validateImportData
 });

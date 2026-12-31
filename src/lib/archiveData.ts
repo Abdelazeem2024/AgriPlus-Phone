@@ -16,6 +16,8 @@
  */
 import { customerBalance } from './statement';
 import { invoiceSeqFloorByDay, generateId } from './utils';
+import { repairOrphanProducts, alignRepairedStock, collectProductRefs, canonicalProductId } from './orphanProducts';
+import { rebuildMissingStock, reconcileStockLayers } from './importStockRebuild';
 
 export interface ArchivePlan {
   cutoff: string;
@@ -198,7 +200,14 @@ export function planPaidInvoiceArchive(data:any, cutoff=paidInvoiceArchiveCutoff
     stockMovements:(data.stockMovements||[]).filter((m:any)=>ids.has(String(m.reference||'').replace(/-REV$/,''))),
     expenses:archivedExpenses,
     counts:{},totals:{},
-    customers:(data.customers||[]).filter((c:any)=>eligible.some((i:any)=>String(i.customerId)===String(c.id)))};
+    customers:(data.customers||[]).filter((c:any)=>eligible.some((i:any)=>String(i.customerId)===String(c.id))),
+    // E1040: لقطات الأصناف المذكورة في المؤرشف — الصنف ممكن يتحذف
+    // بعد الأرشفة (مستنداته خرجت)، واسترجاع الأرشيف من غيره كان
+    // بيزرع فواتير وحركات يتيمة تكسر التصدير الجاي.
+    products:(()=>{const pids=new Set<string>();
+      for(const inv of eligible) for(const it of inv.items||[]) if(it?.productId) pids.add(String(it.productId));
+      for(const m of (data.stockMovements||[])) if(ids.has(String(m?.reference||'').replace(/-REV$/,'')) && m?.productId) pids.add(String(m.productId));
+      return (data.products||[]).filter((p:any)=>pids.has(String(p.id)));})()};
   const remaining={...data}; delete remaining.integrityHash;
   const counts:Record<string,number>={};
   for(const key of ['invoices','collections','returns','customerSettlements','stockMovements','expenses']){
@@ -215,7 +224,7 @@ export function planPaidInvoiceArchive(data:any, cutoff=paidInvoiceArchiveCutoff
   const counters={...((data.settings?.invoiceSeq||{}) as Record<string,number>)};
   for(const [day,seq] of Object.entries(floor)) counters[day]=Math.max(Number(counters[day])||0,seq);
   remaining.settings={...(data.settings||{}),invoiceSeq:counters};
-  archive.counts={...counts}; archive.totals={sales:eligible.reduce((a:any,i:any)=>a+(Number(i.total)||0),0),
+  archive.counts={...counts,products:archive.products.length}; archive.totals={sales:eligible.reduce((a:any,i:any)=>a+(Number(i.total)||0),0),
     collections:archive.collections.reduce((a:any,r:any)=>a+(Number(r.amount)||0),0),
     expenses:archivedExpenses.reduce((a:any,r:any)=>a+(Number(r.amount)||0),0)};
   // E1038/D5: snapshot أرصدة العملاء اتشالت — كانت بتتحسب ومحدش
@@ -251,6 +260,9 @@ export function verifyPaidInvoiceArchiveParsed(parsed:any, expected:any): {ok:bo
     const want=Array.isArray(expected?.[key])?expected[key].length:0;
     if(got!==want) return fail(`عدد ${key} في الملف المكتوب ${got} والمفروض ${want}`);
   }
+  if(Array.isArray(expected?.products)
+    && (Array.isArray(parsed.products)?parsed.products.length:0)!==expected.products.length)
+    return fail('عدد أصناف الأرشيف في الملف المكتوب مش مطابق للخطة');
   const sales=(parsed.invoices||[]).reduce((a:any,i:any)=>a+(Number(i.total)||0),0);
   const coll=(parsed.collections||[]).reduce((a:any,r:any)=>a+(Number(r.amount)||0),0);
   if(Math.abs(sales-(Number(expected?.totals?.sales)||0))>0.005)
@@ -284,6 +296,14 @@ export function mergePaidInvoiceArchive(data:any, archive:any){
     if(Number(archive.counts?.[key])!==(archive[key]||[]).length) throw new Error('ملف الأرشيف تالف: عدد '+key+' لا يطابق محتواه. لم يتم تغيير أي حاجة.');
   if(Array.isArray(archive.expenses)&&Number(archive.counts?.expenses)!==archExpenses.length)
     throw new Error('ملف الأرشيف تالف: عدد expenses لا يطابق محتواه. لم يتم تغيير أي حاجة.');
+  // E1040: أرشيف جديد يحمل لقطات أصنافه؛ القديم بلا قسم أصناف
+  // بيندمج عادي والأصناف المفقودة تتعاد إنشاؤها من لقطات البنود.
+  const archProducts=Array.isArray(archive.products)?archive.products:[];
+  if(Array.isArray(archive.products)&&Number(archive.counts?.products)!==archProducts.length)
+    throw new Error('ملف الأرشيف تالف: عدد products لا يطابق محتواه. لم يتم تغيير أي حاجة.');
+  { const seen=new Set<string>(); for(const r of archProducts){
+      if(!r?.id||seen.has(String(r.id))) throw new Error('ملف الأرشيف تالف: صنف بلا معرّف أو مكرر داخل الملف. لم يتم تغيير أي حاجة.');
+      seen.add(String(r.id)); } }
   // E1038b: مصروف بمبلغ سالب/غير رقمي أو إجمالي مصروفات مش مطابق
   // كان بيندمج ويلوّث الربح — رفض كامل مسمّى بلا تغيير.
   if(Array.isArray(archive.expenses)){
@@ -425,15 +445,66 @@ export function mergePaidInvoiceArchive(data:any, archive:any){
     }
     out[key]=current;counts[key]=added;
   }
+  // E1040: صنف الأرشيف المحذوف من الحالي يرجع بلقطته متوقفًا
+  // (رصيده الحالي صفر — بضاعته اتباعت/اتأرشفت، والتاريخ بس اللي
+  // بيرجع)، والقديم بلا لقطات يتعاد إنشاؤه من أسماء البنود.
+  const currentProductIds=new Set((data.products||[]).map((p:any)=>String(p.id)));
+  // رصيد حي حالي لصنف محذوف (حركة 7/استلام 10/طبقة 6 باقية في
+  // الحالي وليست في الأرشيف) لا يمسحه الاسترجاع ولا يناقض طبقاته:
+  // يُحسب بمحاكاة مسار الاستيراد العادي نفسه على الحالي وحده
+  // (إصلاح يتيم ← إعادة بناء ← مصالحة طبقات ← محاذاة)، فالأرشيف
+  // والاستيراد العادي يعطيان الرقم نفسه بلا فئة استثناءات.
+  const liveSim=alignRepairedStock(reconcileStockLayers(
+    rebuildMissingStock(repairOrphanProducts(data).data)));
+  const liveStockById=new Map<string,number>();
+  for(const p of (liveSim.products||[]) as any[]){
+    if(p?.repairedOrphan && Number.isFinite(Number(p.currentStock))){
+      liveStockById.set(canonicalProductId(p.id),Number(p.currentStock));
+    }
+  }
+  const liveStockOf=(id:any)=>liveStockById.get(canonicalProductId(id)) ?? 0;
+  const restoredProducts=archProducts
+    .filter((p:any)=>!currentProductIds.has(String(p.id)))
+    .map((p:any)=>({...p,active:false,repairedOrphan:true,
+      currentStock:liveStockOf(p.id),notes:String(p.notes||'')||'أُعيد إنشاؤه عند استرجاع الأرشيف — راجع بياناته'}));
+  out.products=[...(data.products||[]),...restoredProducts];
+  counts.products=restoredProducts.length;
+  const repair=repairOrphanProducts(out);
+  const repairedProducts=[
+    ...restoredProducts.map((p:any)=>({id:String(p.id),name:String(p.name||p.id),
+      refs:collectProductRefs(out).get(canonicalProductId(p.id))?.refs||0})),
+    ...repair.repaired];
+  // الأرشيف القديم بلا لقطات: البيع المؤرشف انعكس على الرصيد وقت
+  // حذفه، فالمُعاد إنشاؤه رصيده صفر كتصميم الجديد لا سالبًا بقيمة
+  // البيع كله (بيع 25 كان بيرجع −25).
+  const legacyRepairedIds=new Set(repair.repaired.map((r:any)=>r.id));
+  const restoredIds=new Set([...legacyRepairedIds,
+    ...restoredProducts.map((p:any)=>String(p.id))]);
+  // طبقات المحاكاة تُحمل مع الرصيد لا الرصيد وحده: طبقة حية 6 +
+  // مرتجع عميل 3 كان بيخرج 3/6 متناقضًا والاستيراد العادي 3/3.
+  const simLayerIds=new Set([...restoredIds]
+    .filter((id)=>liveStockById.has(canonicalProductId(id)))
+    .map((id)=>canonicalProductId(id)));
+  const finalLayers=simLayerIds.size?[
+    ...((repair.data.inventoryLayers||[]) as any[])
+      .filter((l:any)=>!simLayerIds.has(canonicalProductId(l?.productId))),
+    ...((liveSim.inventoryLayers||[]) as any[])
+      .filter((l:any)=>simLayerIds.has(canonicalProductId(l?.productId))),
+  ]:(repair.data.inventoryLayers||[]);
+  const finalOut={...repair.data,inventoryLayers:finalLayers,
+    products:(repair.data.products||[]).map((p:any)=>
+      legacyRepairedIds.has(String(p.id))
+        ?{...p,currentStock:liveStockOf(p.id),repairedStockPending:undefined}:p)};
   const rejectedDuplicates=Object.values(skippedCounts).reduce((a,b)=>a+b,0);
   const totalAdded=Object.values(counts).reduce((a,b)=>a+b,0);
   // E1038b: استرجاع تانٍ بيضيف صفر — سطر تدقيق عنه ضوضاء بتكبر
   // السجل بلا حدث. السطر بس لما حاجة اتضافت فعلًا.
   if(totalAdded>0){
-    out.auditLogs=[archiveAuditEntry('paid_invoice_archive_restore', String(archive.cutoff||''),
+    finalOut.auditLogs=[archiveAuditEntry('paid_invoice_archive_restore', String(archive.cutoff||''),
       `استرجاع أرشيف قبل ${archive.cutoff||''}: أُضيف ${counts.invoices||0} فاتورة بإجمالي ${addedSales}`
-      +(rejectedDuplicates?` وتخطّى ${rejectedDuplicates} سجل مكرر`:''),
+      +(rejectedDuplicates?` وتخطّى ${rejectedDuplicates} سجل مكرر`:'')
+      +(repairedProducts.length?` وأُعيد إنشاء ${repairedProducts.length} صنف محذوف متوقفًا`:''),
       addedSales), ...(data.auditLogs||[])];
   }
-  return {data:out,counts,totalAdded,rejectedDuplicates,skippedCounts,filledCustomerIds};
+  return {data:finalOut,counts,totalAdded,rejectedDuplicates,skippedCounts,filledCustomerIds,repairedProducts};
 }

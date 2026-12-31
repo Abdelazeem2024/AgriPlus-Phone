@@ -1596,7 +1596,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!appConfirm(`⚠️ حذف الصنف «${product.name}»\n\nمفيش عليه مخزون ولا حركات ولا مستندات.\nهل أنت متأكد؟`)) return false;
     // PH-36: نتيجة الحفظ كانت بتتجاهل — الشاشة تقول «اتحذف» والصنف يرجع بعد
     // إعادة التشغيل لو الحفظ فشل. allowEmpty لأن حذف آخر صنف عملية مقصودة.
-    const savedProduct = persist({ ...data, products: dataRef.current.products.filter(p => p.id !== id) }, { allowEmpty: true });
+    // E1040: طبقات صفرية الكمية ما كانتش مانعًا وفضلت يتيمة بعد الحذف
+    // فكسرت استيراد التصدير الجاي — تتشال مع الصنف في نفس الحفظة
+    // (قيمتها صفر، لا بضاعة ولا فلوس بتضيع).
+    const savedProduct = persist({ ...data,
+      products: dataRef.current.products.filter(p => p.id !== id),
+      inventoryLayers: (dataRef.current.inventoryLayers || []).filter((l: any) =>
+        !(l.productId === id && !(Number(l.quantity) > 0.00001)))
+    }, { allowEmpty: true });
     if (!savedProduct) {
       appAlert('الصنف ما اتحذفش من الجهاز (تعذّر الحفظ). لسه موجود — جرّب تاني.');
       return false;

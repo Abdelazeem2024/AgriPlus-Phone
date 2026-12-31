@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { validateImportData } from '../../src/db/importValidation';
+import { validateImportData, repairOrphanProducts } from '../../src/db/importValidation';
 import fs from 'node:fs';
 
 const require = createRequire(import.meta.url);
@@ -39,12 +39,26 @@ const bad = {
     subtotal: 100, discount: 0, total: 100, paid: 0, createdAt: now, updatedAt: now }]
 };
 const phoneProblems = validateImportData(bad as any);
-assert.ok(phoneProblems.length > 0, 'الهاتف بيرفض الملف (بند على صنف مش موجود)');
+assert.ok(phoneProblems.length > 0, 'التحقق الخام يسمّي اليتيم (بند على صنف مش موجود)');
+// E1040: الحكم النهائي على الطرفين واحد — إصلاح معلن لا رفض الكل
+const phoneRepair = repairOrphanProducts(bad as any);
+assert.strictEqual(validateImportData(phoneRepair.data).length, 0,
+  'والهاتف يقبل بعد إصلاح الصنف المحذوف متوقفًا');
 
 const desktop = require('../../electron/backupVerify.cjs');
 const res = desktop.verifyBackupJson(JSON.stringify(bad));
-assert.strictEqual(res.ok, false, `وسطح المكتب بيرفضه كمان — طلع ${JSON.stringify(res).slice(0, 160)}`);
-assert.ok(/مش موجود في قائمة الأصناف/.test(res.message), `ونفس الرسالة — ${res.message}`);
+assert.strictEqual(res.ok, true, `وسطح المكتب يقبل بالإصلاح كمان — طلع ${JSON.stringify(res).slice(0, 160)}`);
+assert.ok(/أُعيد إنشاؤه متوقفًا/.test(res.message), `ونفس إعلان الإصلاح — ${res.message}`);
+
+// وملف غريب بلا اسم لقطة: الطرفان يرفضان بنفس الرسالة
+const foreign = JSON.parse(JSON.stringify(bad));
+foreign.invoices[0].items[0].productName = '';
+assert.ok(validateImportData(repairOrphanProducts(foreign).data).length > 0,
+  'الهاتف يرفض الغريب بلا اسم لقطة');
+const foreignRes = desktop.verifyBackupJson(JSON.stringify(foreign));
+assert.strictEqual(foreignRes.ok, false, 'وسطح المكتب يرفضه كمان');
+assert.ok(/مش موجود في قائمة الأصناف/.test(foreignRes.message),
+  `ونفس رسالة الرفض — ${foreignRes.message}`);
 
 const good = {
   ...bad,

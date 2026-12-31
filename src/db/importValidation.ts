@@ -12,6 +12,12 @@
  */
 
 import { normalizeDateStr } from '../lib/utils';
+import { canonicalProductId } from '../lib/orphanProducts';
+
+// E1040: إصلاح الصنف المحذوف اللي مستنداته باقية جزء من قواعد
+// الاستيراد المشتركة (هاتف + سطح مكتب) — مصدر واحد يولّد
+// shared/importRules.cjs، ففحص النسخة على الطرفين يحكم بنفس الحكم.
+export { repairOrphanProducts, describeRepairedProducts, collectProductRefs, type RepairedProduct } from '../lib/orphanProducts';
 
 export interface ImportProblem {
   /** المسار داخل الملف، مثل invoices[2].total */
@@ -468,9 +474,10 @@ export function validateImportData(input: any): ImportProblem[] {
       rows.forEach((row: any, i: number) => {
         const id = row?.id == null ? '' : String(row.id);
         if (!id) return;
-        if (seen.has(id)) {
+        const canonical = canonicalProductId(id);
+        if (seen.has(canonical)) {
           problems.push({ path: `${key}[${i}]`, message: `${label} بمعرّف مكرر «${id}»` });
-        } else seen.add(id);
+        } else seen.add(canonical);
       });
     }
     for (const [key, label] of ID_LISTS) {
@@ -479,9 +486,12 @@ export function validateImportData(input: any): ImportProblem[] {
       rows.forEach((row: any, i: number) => {
         const id = row?.id == null ? '' : String(row.id);
         if (!id) { problems.push({ path: `${key}[${i}]`, message: `${label} بدون معرّف` }); return; }
-        if (seen.has(id)) {
-          problems.push({ path: `${key}[${i}]`, message: `${label} بمعرّف مكرر «${id}» (أول مرة في ${key}[${seen.get(id)}])` });
-        } else seen.set(id, i);
+        // معرّفان يختلفان بحالة الأحرف أو مسافات الطرف هما نفس
+        // المعرّف — ازدواج صامت كان بيستقر بعد تصدير/إعادة استيراد.
+        const canonical = canonicalProductId(id);
+        if (seen.has(canonical)) {
+          problems.push({ path: `${key}[${i}]`, message: `${label} بمعرّف مكرر «${id}» (أول مرة في ${key}[${seen.get(canonical)}])` });
+        } else seen.set(canonical, i);
       });
     }
     const customerIds = new Set(((d.customers || []) as any[]).map(c => String(c?.id ?? '')));

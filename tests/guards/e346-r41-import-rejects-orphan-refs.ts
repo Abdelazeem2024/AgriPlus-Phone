@@ -24,14 +24,17 @@ const base = () => {
 const receipt = (items: any[]) => ({ id: 'sr1', number: 'SR-1', representativeId: 'rep1', date: '2026-12-01',
   items, totalValue: items.reduce((s, i) => s + i.quantity * i.unitCost, 0), paidAmount: 0, createdAt: now, updatedAt: now });
 
-// ── ١) بند استلام بيشاور على صنف مش موجود ⇒ مرفوض، والرسالة بتسمّي الصنف ──
+// ── ١) بند استلام على صنف محذوف باسم لقطة ⇒ E1040: يتصلّح متوقفًا
+// ويتعلن بالاسم، بدل رفض الملف كله (صورة المالك 2026-12-31) ──
 {
   const d = base();
   d.stockReceipts = [receipt([{ productId: 'pX', productName: 'صنف وهمي', quantity: 3, unitCost: 50 }])];
   const r = await storage.importFromJSON(JSON.stringify(d), { allowEmpty: true, acknowledgeMissing: true });
-  assert.strictEqual(r.success, false, `بند بصنف مش موجود مرفوض — ${r.message}`);
-  assert.ok(/pX/.test(r.message), `الرسالة بتسمّي الصنف — ${r.message.slice(0, 160)}`);
-  assert.strictEqual(((savedData() || {}) as any).stockReceipts?.length || 0, 0, 'ومااتخزنش');
+  assert.strictEqual(r.success, true, `بند بصنف محذوف يُصلَح — ${r.message}`);
+  assert.ok(r.message.includes('صنف وهمي'), `والإعلان بالاسم — ${r.message.slice(0, 200)}`);
+  const back = (savedData().products || []).find((p: any) => p.id === 'pX');
+  assert.ok(back && back.active === false && back.currentStock === 3,
+    'والصنف رجع متوقفًا برصيد استلامه 3');
 }
 // ── ٢) مرتجع مندوب مربوط باستلام مش موجود ⇒ مرفوض ──
 {
@@ -63,4 +66,4 @@ const receipt = (items: any[]) => ({ id: 'sr1', number: 'SR-1', representativeId
   const r = await storage.importFromJSON(JSON.stringify(d), { allowEmpty: true, acknowledgeMissing: true });
   assert.strictEqual(r.success, true, `ملف سليم بيعدّي — ${r.message}`);
 }
-console.log('PASS E346: الاستيراد بيرفض بند استلام بصنف مش موجود ومرتجع باستلام/مندوب مش موجود');
+console.log('PASS E346: صنف محذوف باسم لقطة يُصلَح متوقفًا (E1040)، ومرتجع باستلام/مندوب مش موجود مرفوض');

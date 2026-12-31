@@ -1,5 +1,6 @@
 import { validateImportData, describeImportProblems } from '../db/importValidation';
 import { verifyIntegrity } from './dataIntegrity';
+import { repairOrphanProducts, describeRepairedProducts } from './orphanProducts';
 /**
  * التحقق من نسخة احتياطية بعد كتابتها
  * ===================================
@@ -31,8 +32,11 @@ export function verifyBackupJson(json: string): BackupCheck {
   }
   // D-17 (المراجع): الفحص كان سطحي — نسخة فيها صفوف null أو إجمالي "abc" كانت
   // بتعدّي. بنمرّرها على نفس تحقق الاستيراد (D-06) قبل ما نقول إنها سليمة.
+  // E1040: نسخة فيها صنف محذوف ومستنداته باقية قابلة للاسترجاع
+  // بالإصلاح المعلن عند الاستيراد — فحص النسخة ما يرفضهاش كتالفة.
+  const repair = repairOrphanProducts(parsed);
   try {
-    const problems = validateImportData(parsed);
+    const problems = validateImportData(repair.data);
     if (problems.length) {
       return { ok: false, message: `النسخة فيها بيانات غير صالحة: ${describeImportProblems(problems).slice(0, 300)}` };
     }
@@ -50,10 +54,11 @@ export function verifyBackupJson(json: string): BackupCheck {
   return {
     ok: true,
     hashOk: integrity === 'ok',
-    message: integrity === 'ok' ? 'النسخة تُقرأ وبصمتها مطابقة' : 'النسخة تُقرأ (بلا بصمة تحقق)',
+    message: (integrity === 'ok' ? 'النسخة تُقرأ وبصمتها مطابقة' : 'النسخة تُقرأ (بلا بصمة تحقق)')
+      + (repair.repaired.length ? ' — ' + describeRepairedProducts(repair.repaired) : ''),
     counts: {
       customers: parsed.customers.length,
-      products: parsed.products.length,
+      products: repair.data.products.length,
       invoices: parsed.invoices.length
     }
   };

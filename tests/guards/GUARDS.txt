@@ -64,6 +64,7 @@ e1037-red-guards-adjudication.ts
 e1038-archive-review-1756.ts
 e1039-hidden-file-drop-named.ts
 e104-deleted-invoice-movements.ts
+e1040-orphan-product-repair.ts
 e105-product-delete-guard.ts
 e106-customer-delete-guard.ts
 e107-representative-delete-guard.ts

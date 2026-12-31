@@ -71,6 +71,8 @@ export interface Product {
   notes: string;
   /** E105: الصنف متوقّف — مايظهرش في فواتير جديدة، وتاريخه يفضل زي ما هو */
   active?: boolean;
+  /** E1040: أُعيد إنشاؤه عند الاستيراد/الاسترجاع لأن مستنداته باقية وهو محذوف */
+  repairedOrphan?: boolean;
   createdAt: string;
   updatedAt: string;
 }

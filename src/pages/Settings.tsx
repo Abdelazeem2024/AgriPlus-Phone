@@ -362,9 +362,9 @@ export default function Settings() {
       const parsedArchive = JSON.parse(rawJson);
       if (isPaidInvoiceArchive(parsedArchive)) {
         const merged = mergePaidInvoiceArchive(data, parsedArchive);
-        if (!appConfirm(`استرجاع أرشيف فيه ${parsedArchive.invoices.length} فاتورة بإجمالي ${parsedArchive.totals?.sales ?? ''} قبل ${parsedArchive.cutoff ?? ''}؟ هيتدمج مع البيانات الحالية من غير حذف أو استبدال، وبيانات العملاء الحالية لن تتغير.${merged.rejectedDuplicates ? `\n${merged.rejectedDuplicates} سجل مكرر موجود حاليًا هيتخطى ومش هيتكرر.` : ''}\nملحوظة: الفواتير المسترجعة قديمة ومسددة، فهتبقى مؤهلة للأرشفة تاني لو شغّلت الأرشفة بعد كده.`)) return;
+        if (!appConfirm(`استرجاع أرشيف فيه ${parsedArchive.invoices.length} فاتورة بإجمالي ${parsedArchive.totals?.sales ?? ''} قبل ${parsedArchive.cutoff ?? ''}؟ هيتدمج مع البيانات الحالية من غير حذف أو استبدال، وبيانات العملاء الحالية لن تتغير.${merged.rejectedDuplicates ? `\n${merged.rejectedDuplicates} سجل مكرر موجود حاليًا هيتخطى ومش هيتكرر.` : ''}${merged.repairedProducts?.length ? `\n${merged.repairedProducts.length} صنف محذوف مستنداته في الأرشيف هيتعاد إنشاؤه متوقفًا (${merged.repairedProducts.map((p: any) => p.name).join('، ')}).` : ''}\nملحوظة: الفواتير المسترجعة قديمة ومسددة، فهتبقى مؤهلة للأرشفة تاني لو شغّلت الأرشفة بعد كده.`)) return;
         const result = await importFromData(merged.data, { acknowledgeMissing: true, acknowledgeLocks: true });
-        if (result.success) { appAlert(`تم استرجاع الأرشيف: أُضيف ${merged.counts.invoices} فاتورة${merged.counts.expenses ? ` و${merged.counts.expenses} مصروف فترة` : ''}${merged.rejectedDuplicates ? `، وتخطّى ${merged.rejectedDuplicates} سجل مكرر` : ''}.`); window.location.reload(); }
+        if (result.success) { appAlert(`تم استرجاع الأرشيف: أُضيف ${merged.counts.invoices} فاتورة${merged.counts.expenses ? ` و${merged.counts.expenses} مصروف فترة` : ''}${merged.rejectedDuplicates ? `، وتخطّى ${merged.rejectedDuplicates} سجل مكرر` : ''}${merged.repairedProducts?.length ? `، وأُعيد إنشاء ${merged.repairedProducts.length} صنف محذوف متوقفًا` : ''}.`); window.location.reload(); }
         else appAlert('استرجاع الأرشيف ما اتطبقش: ' + result.message);
         return;
       }

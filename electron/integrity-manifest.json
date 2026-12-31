@@ -5,7 +5,7 @@
   "preload.cjs": "ebca8c957a48f0cbb22f96699b016a817ccf171683f1e2760e493094aa78c134",
   "electron/aiVoice.cjs": "ecb035e7920f07143bb36aa356c01813b394d3e69ceaf2826cce2b95837d4daf",
   "electron/backup.cjs": "48dd63cd70a590cbd70c18ceb8baca4e02b196d82253e8b986c8bbfd1369c4a6",
-  "electron/backupVerify.cjs": "e563f685eddb21667e3e95a3fe826191e29c7348f4b79eb807765763bbb4f966",
+  "electron/backupVerify.cjs": "314a2788902d41bf4ce874db7da26d0cc17051409141ee6c3d4bbefce79e50d3",
   "electron/db.cjs": "e5784db4eed799c2b8bacd2a35f072a473380ca315058fedb2d15b6718b6ce1e",
   "electron/integrity.cjs": "16a92d1c187aa064fb3c9bdccfbfc8f2d4f3812e7cac45108dafec6270e0f136",
   "electron/license.cjs": "134e0ca9f6d460ac545053717348d0e0cfee9df341b19c9aa1697d711b59368a",

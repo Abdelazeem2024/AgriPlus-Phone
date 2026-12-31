@@ -26,6 +26,7 @@ import { readProfitAttemptState, mergeProfitAttemptState } from '../lib/profitGa
 import { sanitizeLogoSource } from '../lib/imageSources';
 import { stringifyJsonParts } from '../lib/jsonParts';
 import { rebuildMissingStock, reconcileStockLayers } from '../lib/importStockRebuild';
+import { repairOrphanProducts, alignRepairedStock, describeRepairedProducts, collectProductRefs, type RepairedProduct } from '../lib/orphanProducts';
 import { licenseExpiryMs } from '../lib/licenseExpiry';
 
 /** AGP-091 (P-039 / U-042): رقم إصدار مخطط بيانات الهاتف.
@@ -1632,7 +1633,11 @@ export function normalizeData(
   // المخزون undefined وأول بيع بعده مجهول التكلفة — إعادة بناء الرف
   // والطبقات من المستندات هنا في مسار التطبيع المشترك (استيراد+تحميل)،
   // بلا لمس تكلفة أي بيع قديم مختومة.
-  const out = reconcileStockLayers(rebuildMissingStock(sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyReceiptPayments(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged))))))));
+  // E1040: صنف اتحذف في إصدار قديم ومستنداته/حركاته باقية كان بيخلي
+  // تصدير البرنامج نفسه غير قابل للاسترجاع. يُعاد إنشاؤه متوقفًا
+  // بنفس معرّفه واسمه اللقطة هنا في مسار التطبيع المشترك (تحميل+
+  // استيراد)، ورصيده يتعاد بناؤه من مستنداته في rebuildMissingStock.
+  const out = alignRepairedStock(reconcileStockLayers(rebuildMissingStock(repairOrphanProducts(sanitizeLoadedData(syncInvoiceRemaining(migrateLegacyReceiptPayments(migrateLegacyPaidField(normalizeLegacyDates(migrateCancelledReturnNotes(merged))))))).data)));
   // U-042: التاريخ المستحيل بيبقى زي ما هو (مفيش تخمين) بس لازم يوصل
   // للمستخدم على كل مسار تحميل — تقرير المرآة بيتعرض من loadData، وتقرير
   // القاعدة كان بيضيع لأن لافتة التواريخ بتتاخد قبل loadDataAsync. هنا
@@ -3952,6 +3957,8 @@ export interface ImportPreview {
   problems?: ImportProblem[]; present?: string[]; hasLicenseCode?: boolean;
   hasDeviceState?: boolean; lockChanges?: string[]; ceilingMessage?: string; warnings?: string[];
   unsigned?: boolean; kind?: string; needsPassword?: boolean;
+  /** E1040: أصناف محذوفة مستنداتها باقية — هتتعاد إنشاؤها متوقفة */
+  repairedProducts?: RepairedProduct[];
 }
 
 /** تحذيرات استيراد قبل الحفظ: مخزون ناقص/متناقض/سالب وتواريخ مستقبلية (PH-02/07/16، PDF-2/3/9) */
@@ -4012,20 +4019,64 @@ export function previewImportData(incoming: any): ImportPreview {
   if (integrity === 'tampered' || integrity === 'unverified') {
     return { success: false, message: 'الملف اتعدّل بعد ما اتصدّر (بصمة التحقق مش مطابقة) — مش هيتستورد. استخدم ملف التصدير الأصلي من البرنامج.' };
   }
-  const problems = validateImportData(incoming);
+  // E1040: البصمة اتفحصت على الملف كما هو أولًا، وبعدها الصنف
+  // المحذوف اللي مستنداته باقية يتعاد إنشاؤه متوقفًا بدل رفض
+  // الملف كله (11 حركة على صنف مفقود كانت بترفض النسخة كلها).
+  // قسم الأصناف غائب = الحالي يفضل، والإصلاح بيتحسب عليه تحت.
+  const repair = Array.isArray(incoming.products)
+    ? repairOrphanProducts(incoming) : { data: incoming, repaired: [] as RepairedProduct[] };
+  const effective = repair.data;
+  const problems = validateImportData(effective);
   if (problems.length) {
     return { success: false, message: describeImportProblems(problems), problems };
   }
   const currentData = loadData();
+  // الحكم على الناتج النهائي بعد الدمج: قسم غائب في الملف يفضل من
+  // الحالي، فمرجع يتيم ممكن ييجي من الحالي نفسه (حركات حالية على
+  // صنف محذوف وملف فيه أصناف بلا حركات) — الإعلان في المعاينة
+  // قبل الحفظ، لا في النتيجة بس.
+  const mergedView: any = { ...incoming };
+  for (const key of ['customers', 'representatives', 'products', 'invoices', 'collections',
+    'returns', 'stockReceipts', 'representativeReturns', 'payments', 'stockMovements',
+    'openingStockDocs', 'inventoryLayers', 'auditLogs', 'expenses',
+    'customerSettlements', 'requestLedger']) {
+    if (!Array.isArray(mergedView[key])) mergedView[key] = (currentData as any)[key] || [];
+  }
+  const mergedRepair = repairOrphanProducts(mergedView);
+  const repairedProducts = [...repair.repaired];
+  for (const r of mergedRepair.repaired) {
+    if (!repairedProducts.some(x => x.id === r.id)) repairedProducts.push(r);
+  }
   const present = Object.keys(countImport({})).filter(k => Array.isArray((incoming as any)[k]));
-  const ceiling = getDataCeilingState(incoming);
+  const ceiling = getDataCeilingState(effective);
+  const warnings = importDataWarnings(effective);
+  if (repairedProducts.length) {
+    // رصيد مُعاد بناؤه لا يطابق دفتر الحركات يُسمّى فرقه قبل الحفظ
+    const rebuilt = alignRepairedStock(rebuildMissingStock(mergedRepair.data));
+    const refs = collectProductRefs(mergedView);
+    for (const r of repairedProducts) {
+      const info = refs.get(r.id);
+      const stock = Number((rebuilt.products || [])
+        .find((p: any) => String(p.id) === r.id)?.currentStock);
+      if (info?.hasMovements && Number.isFinite(stock)
+        && Math.abs(stock - info.movementNet) > 0.00001) {
+        warnings.push(`رصيد «${r.name}» المُعاد بناؤه من مستنداته ${stock}، `
+          + `وصافي حركات مخزونه ${info.movementNet} — الفرق ${Math.round((stock - info.movementNet) * 100) / 100} وحدة، راجعه بجرد.`);
+      }
+    }
+    warnings.unshift(describeRepairedProducts(repairedProducts));
+  }
+  const incomingCounts = countImport(effective);
+  incomingCounts.products += repairedProducts
+    .filter(r => !(effective.products || []).some((p: any) => String(p.id) === r.id)).length;
   return {
-    success: true, message: '', incoming: countImport(incoming),
+    success: true, message: '', incoming: incomingCounts,
     current: countImport(currentData), present,
     hasLicenseCode: Boolean(String(incoming.license?.licenseCode || '').trim()),
     hasDeviceState: Boolean(incoming.deviceState && typeof incoming.deviceState === 'object'),
     lockChanges: describeLockChanges(incoming, currentData),
-    warnings: importDataWarnings(incoming),
+    warnings,
+    repairedProducts,
     ceilingMessage: ceiling.level === 'ok' ? '' : ceiling.message,
     unsigned: integrity === 'unsigned'
   };
@@ -4479,6 +4530,17 @@ async function importFromDataInner(incomingRaw: any, options?: ImportOptions): P
       savedAt: undefined
     };
     delete (sanitized as any).deviceState;
+    // E1040: بعد دمج الأقسام الغائبة مع الحالي، أي مرجع لصنف مش
+    // موجود في الناتج النهائي (استيراد جزئي بلا أصناف) يتعاد
+    // إنشاؤه متوقفًا قبل أي كتابة — لا يتيم يدخل القاعدة.
+    const postRepair = repairOrphanProducts(sanitized as any);
+    if (postRepair.repaired.length) {
+      sanitized = alignRepairedStock(reconcileStockLayers(rebuildMissingStock(postRepair.data))) as AppData;
+    }
+    const repairedAll: RepairedProduct[] = [...(preview.repairedProducts || [])];
+    for (const r of postRepair.repaired) {
+      if (!repairedAll.some(x => x.id === r.id)) repairedAll.push(r);
+    }
     // E94: قاعدة البيانات الأول. قبل كده كان التخزين المحلي بيتكتب الأول،
     // ونداء قاعدة البيانات بيتبعت من غير انتظار وبـ catch(() => {}) —
     // يعني لو القاعدة رفضت الملف، البرنامج كان بيقول «تم الاستيراد بنجاح»
@@ -4648,6 +4710,7 @@ async function importFromDataInner(incomingRaw: any, options?: ImportOptions): P
         + (keptSections.length
           ? ` — أقسام مش موجودة في الملف سابت زي ما هي: ${keptSections.map(k => IMPORT_SECTION_LABELS[k] || sectionLabelAr(k)).join('، ')}.`
           : '')
+        + (repairedAll.length ? '\n' + describeRepairedProducts(repairedAll) : '')
         + (resolvedLicense.note ? '\n' + resolvedLicense.note : ''),
       summary: counts, backupKey
     };
